@@ -1,0 +1,214 @@
+---World shapes drawn with ImGui by projecting them to the screen, in the look of
+---`projectedWireframe`. That module asks the game to project each point, which suits a box or a
+---spline; a navmesh view has thousands of points, so this one reads the camera once a frame and
+---projects with arithmetic.
+
+local navmeshOverlay = {}
+
+-- projectedWireframe's defaults, so the navmesh reads like every other World Builder overlay.
+local LINE_THICKNESS = 1.5
+local FADE_LIMIT = 0.8
+local MIN_LINE_ALPHA = 0x44
+local MIN_FILL_ALPHA = 0x08
+local LABEL_COLOR = { 0xD1, 0xD8, 0xDC }
+local BADGE_FONT_RATIO = 0.8
+local BADGE_PAD_X, BADGE_PAD_Y, BADGE_ROUNDING = 5, 2, 4
+
+-- Anything nearer the camera plane than this is clipped away, in metres.
+local NEAR = 0.08
+
+-- Shapes drawn in one frame before the rest are skipped.
+local MAX_SHAPES = 9000
+
+-- Metres ahead of the camera of the point that measures the projection's scale.
+local CALIBRATION_DEPTH = 6
+
+---How many shapes the last frame drew.
+navmeshOverlay.lastShapes = 0
+
+---@class navmeshOverlayContext
+---@field m table Camera eye, axes and scales.
+---@field list table ImGui draw list.
+---@field cx number Half the screen width.
+---@field cy number Half the screen height.
+---@field fadeNear number Depth where fading starts.
+---@field fadeSpan number Depth over which fading reaches its limit.
+---@field fontSize number
+---@field shapes integer Shapes drawn so far this frame.
+
+local function clamp(v, lo, hi)
+    if v < lo then return lo end
+    if v > hi then return hi end
+    return v
+end
+
+---Packs a color the way ImGui expects it (alpha, blue, green, red from the top byte down).
+---@param r integer
+---@param g integer
+---@param b integer
+---@param a number
+---@return integer
+local function pack(r, g, b, a)
+    return clamp(math.floor(a + 0.5), 0, 255) * 0x1000000 + b * 0x10000 + g * 0x100 + r
+end
+
+---Reads the active camera as an eye point, three axes and two scales. `ProjectPoint` answers
+---after its perspective divide, so it cannot be sampled into a matrix; one call on a point one
+---metre right and one metre up at a known depth gives the horizontal and vertical scale.
+---@return table?
+local function readCamera()
+    local cam = Game.GetCameraSystem()
+    if not cam then return nil end
+
+    local transform = Transform.new()
+    if not cam:GetActiveCameraWorldTransform(transform) then return nil end
+
+    local e = transform:GetWorldPosition():ToVector4()
+    local f, r, u = cam:GetActiveCameraForward(), cam:GetActiveCameraRight(), cam:GetActiveCameraUp()
+    local d = CALIBRATION_DEPTH
+    local c = cam:ProjectPoint(Vector4.new(e.x + d * f.x + r.x + u.x, e.y + d * f.y + r.y + u.y, e.z + d * f.z + r.z + u.z, 1))
+    if not c or c.w <= 0 then return nil end
+
+    return {
+        ex = e.x, ey = e.y, ez = e.z,
+        fx = f.x, fy = f.y, fz = f.z,
+        rx = r.x, ry = r.y, rz = r.z,
+        ux = u.x, uy = u.y, uz = u.z,
+        sx = c.x * d, sy = c.y * d
+    }
+end
+
+---A world point in camera terms: x and y still to be divided by w, and w its depth in metres.
+local function clip(m, x, y, z)
+    local dx, dy, dz = x - m.ex, y - m.ey, z - m.ez
+    return m.sx * (dx * m.rx + dy * m.ry + dz * m.rz),
+        m.sy * (dx * m.ux + dy * m.uy + dz * m.uz),
+        dx * m.fx + dy * m.fy + dz * m.fz
+end
+
+---How much alpha is left at a depth: 1 up close, `1 - FADE_LIMIT` at the far end.
+local function fade(ctx, w)
+    return 1 - FADE_LIMIT * clamp((w - ctx.fadeNear) / ctx.fadeSpan, 0, 1)
+end
+
+---Starts a frame of drawing.
+---@param fadeNear number Depth in metres where shapes start to fade.
+---@param fadeFar number Depth in metres where they have faded the most.
+---@return navmeshOverlayContext? ctx Nil when there is no camera to project through.
+function navmeshOverlay.begin(fadeNear, fadeFar)
+    local m = readCamera()
+    if not m then return nil end
+
+    local width, height = GetDisplayResolution()
+    return {
+        m = m,
+        list = ImGui.GetBackgroundDrawList(),
+        cx = width / 2,
+        cy = height / 2,
+        fadeNear = fadeNear,
+        fadeSpan = math.max(fadeFar - fadeNear, 0.01),
+        fontSize = ImGui.GetFontSize(),
+        shapes = 0
+    }
+end
+
+---Ends the frame started by `begin`.
+---@param ctx navmeshOverlayContext
+function navmeshOverlay.finish(ctx)
+    navmeshOverlay.lastShapes = ctx.shapes
+end
+
+---Draws line pairs.
+---@param ctx navmeshOverlayContext
+---@param flat number[] x, y, z for each end, two ends a line.
+---@param rgb integer[] { r, g, b }
+---@param alpha number 0 to 255.
+---@param thickness number? Pixels.
+function navmeshOverlay.lines(ctx, flat, rgb, alpha, thickness)
+    local m, list, cx, cy = ctx.m, ctx.list, ctx.cx, ctx.cy
+    local r, g, b = rgb[1], rgb[2], rgb[3]
+    thickness = thickness or LINE_THICKNESS
+
+    for i = 1, #flat - 5, 6 do
+        if ctx.shapes >= MAX_SHAPES then return end
+
+        local x1, y1, w1 = clip(m, flat[i], flat[i + 1], flat[i + 2])
+        local x2, y2, w2 = clip(m, flat[i + 3], flat[i + 4], flat[i + 5])
+        if w1 >= NEAR or w2 >= NEAR then
+            -- One end behind the camera plane: cut the line where it crosses.
+            if w1 < NEAR then
+                local t = (NEAR - w1) / (w2 - w1)
+                x1, y1, w1 = x1 + (x2 - x1) * t, y1 + (y2 - y1) * t, NEAR
+            elseif w2 < NEAR then
+                local t = (NEAR - w2) / (w1 - w2)
+                x2, y2, w2 = x2 + (x1 - x2) * t, y2 + (y1 - y2) * t, NEAR
+            end
+
+            local sx1, sy1, sx2, sy2 = x1 / w1, y1 / w1, x2 / w2, y2 / w2
+            local off = (sx1 < -1 and sx2 < -1) or (sx1 > 1 and sx2 > 1) or (sy1 < -1 and sy2 < -1) or (sy1 > 1 and sy2 > 1)
+            if not off then
+                local a = math.max(alpha * fade(ctx, math.min(w1, w2)), math.min(alpha, MIN_LINE_ALPHA))
+                ImGui.ImDrawListAddLine(list, cx + sx1 * cx, cy - sy1 * cy, cx + sx2 * cx, cy - sy2 * cy, pack(r, g, b, a), thickness)
+                ctx.shapes = ctx.shapes + 1
+            end
+        end
+    end
+end
+
+---Draws filled triangles. One that reaches behind the camera plane is left out.
+---@param ctx navmeshOverlayContext
+---@param flat number[] x, y, z for each corner, three corners a triangle.
+---@param rgb integer[] { r, g, b }
+---@param alpha number 0 to 255.
+function navmeshOverlay.triangles(ctx, flat, rgb, alpha)
+    local m, list, cx, cy = ctx.m, ctx.list, ctx.cx, ctx.cy
+    local r, g, b = rgb[1], rgb[2], rgb[3]
+
+    for i = 1, #flat - 8, 9 do
+        if ctx.shapes >= MAX_SHAPES then return end
+
+        local x1, y1, w1 = clip(m, flat[i], flat[i + 1], flat[i + 2])
+        local x2, y2, w2 = clip(m, flat[i + 3], flat[i + 4], flat[i + 5])
+        local x3, y3, w3 = clip(m, flat[i + 6], flat[i + 7], flat[i + 8])
+        if w1 >= NEAR and w2 >= NEAR and w3 >= NEAR then
+            local sx1, sy1, sx2, sy2, sx3, sy3 = x1 / w1, y1 / w1, x2 / w2, y2 / w2, x3 / w3, y3 / w3
+            local off = (sx1 < -1 and sx2 < -1 and sx3 < -1) or (sx1 > 1 and sx2 > 1 and sx3 > 1)
+                or (sy1 < -1 and sy2 < -1 and sy3 < -1) or (sy1 > 1 and sy2 > 1 and sy3 > 1)
+            if not off then
+                local a = math.max(alpha * fade(ctx, math.min(w1, w2, w3)), math.min(alpha, MIN_FILL_ALPHA))
+                ImGui.ImDrawListAddTriangleFilled(list, cx + sx1 * cx, cy - sy1 * cy, cx + sx2 * cx, cy - sy2 * cy,
+                    cx + sx3 * cx, cy - sy3 * cy, pack(r, g, b, a))
+                ctx.shapes = ctx.shapes + 1
+            end
+        end
+    end
+end
+
+---Draws a text badge centred on a world point.
+---@param ctx navmeshOverlayContext
+---@param x number
+---@param y number
+---@param z number
+---@param text string
+---@param rgb integer[] Badge color, { r, g, b }.
+---@param scale number? Size multiplier.
+function navmeshOverlay.badge(ctx, x, y, z, text, rgb, scale)
+    local px, py, w = clip(ctx.m, x, y, z)
+    if w < NEAR then return end
+
+    local sx, sy = px / w, py / w
+    if sx < -1 or sx > 1 or sy < -1 or sy > 1 then return end
+
+    local ratio = BADGE_FONT_RATIO * (scale or 1)
+    local textWidth, textHeight = ImGui.CalcTextSize(text)
+    textWidth, textHeight = textWidth * ratio, textHeight * ratio
+
+    local left, top = ctx.cx + sx * ctx.cx - textWidth / 2, ctx.cy - sy * ctx.cy - textHeight / 2
+    local a = 255 * fade(ctx, w)
+    ImGui.ImDrawListAddRectFilled(ctx.list, left - BADGE_PAD_X, top - BADGE_PAD_Y, left + textWidth + BADGE_PAD_X,
+        top + textHeight + BADGE_PAD_Y, pack(rgb[1], rgb[2], rgb[3], a * 0.85), BADGE_ROUNDING)
+    ImGui.ImDrawListAddText(ctx.list, ctx.fontSize * ratio, left, top, pack(LABEL_COLOR[1], LABEL_COLOR[2], LABEL_COLOR[3], a), text)
+    ctx.shapes = ctx.shapes + 2
+end
+
+return navmeshOverlay

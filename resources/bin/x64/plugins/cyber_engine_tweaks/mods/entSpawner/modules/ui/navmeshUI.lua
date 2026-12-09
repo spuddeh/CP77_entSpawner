@@ -1,0 +1,116 @@
+local settings = require("modules/utils/core/settings")
+local style = require("modules/ui/style")
+local viewer = require("modules/utils/navmesh/navmeshViewer")
+
+---@class navmeshUI
+local navmeshUI = {}
+
+local agentLabels = { "People", "Vehicles" }
+local colorByLabels = { "Area", "Layer", "Tile", "Island" }
+
+---Draws a checkbox bound to a setting, with a tooltip.
+---@param label string
+---@param key string Field of `settings`.
+---@param tooltip string
+local function checkbox(label, key, tooltip)
+    local value, changed = ImGui.Checkbox(label, settings[key])
+    if changed then
+        settings[key] = value
+        settings.save()
+    end
+    style.tooltip(tooltip)
+end
+
+---Draws a float slider bound to a setting, with a tooltip.
+---@param label string
+---@param key string Field of `settings`.
+---@param min number
+---@param max number
+---@param format string
+---@param tooltip string
+local function slider(label, key, min, max, format, tooltip)
+    style.setNextItemWidth(160)
+    local value, changed = ImGui.SliderFloat(label, settings[key], min, max, format)
+    if changed then
+        settings[key] = value
+        settings.save()
+    end
+    style.tooltip(tooltip)
+end
+
+---Draws a combo bound to a setting that stores the 0-based index, with a tooltip.
+---@param label string
+---@param key string Field of `settings`.
+---@param labels string[]
+---@param tooltip string
+local function combo(label, key, labels, tooltip)
+    style.setNextItemWidth(160)
+    local index, changed = ImGui.Combo(label, settings[key], labels, #labels)
+    if changed then
+        settings[key] = index
+        settings.save()
+    end
+    style.tooltip(tooltip)
+end
+
+local function drawViewerSettings()
+    style.sectionHeaderStart("VIEWER", "Draws the navmesh the game has loaded round you.")
+    checkbox("Show navmesh", "navmeshShow", "Draw the navmesh that is loaded round the player.")
+    combo("Agent", "navmeshAgent", agentLabels, "Which navmesh to read: the one people walk or the one vehicles drive.")
+    combo("Color by", "navmeshColorBy", colorByLabels,
+        "Area: what the surface is.\nLayer: the game's tiles or added ones.\nTile: one color per tile.\nIsland: one color per joined group.")
+    slider("Radius", "navmeshRadius", 5, 100, "%.0f m", "How far round the player the navmesh is drawn.")
+    slider("Height", "navmeshHeight", 2, 60, "%.0f m", "How far above and below the player the navmesh is drawn.")
+    slider("Refresh", "navmeshRefresh", 0.5, 10, "%.1f s", "Seconds between reads of the navmesh while the player stands still.")
+
+    if ImGui.Button(IconGlyphs.Refresh .. " Read now") then
+        viewer.refresh()
+    end
+    style.tooltip("Read the navmesh again now.")
+    style.sectionHeaderEnd()
+
+    style.sectionHeaderStart("DISPLAY")
+    checkbox("Fill", "navmeshFill", "Fill each polygon as well as outlining the mesh.")
+    checkbox("Inner edges", "navmeshInnerEdges", "Draw the edges between polygons, not only the mesh outline.")
+    checkbox("Labels", "navmeshLabels", "Name each tile and each off-mesh connection in the world.")
+    checkbox("Links", "navmeshLinks", "Draw off-mesh connections as arrows. Grey ones are switched off.")
+    slider("Outline width", "navmeshLineWidth", 0.5, 5, "%.1f px", "Width of the mesh outline.")
+    slider("Fill opacity", "navmeshFillOpacity", 0.02, 1, "%.2f", "How solid the polygon fill is.")
+    slider("Inner edge opacity", "navmeshInnerOpacity", 0.05, 1, "%.2f", "How solid the edges between polygons are.")
+    slider("Label size", "navmeshLabelScale", 0.5, 2, "%.1f", "Size of the world labels.")
+    style.sectionHeaderEnd()
+end
+
+local function drawLoadedMesh()
+    style.sectionHeaderStart("LOADED MESH")
+
+    if viewer.status ~= "" then
+        style.styledTextWrapped(viewer.status, style.warnColor)
+    elseif not settings.navmeshShow then
+        style.mutedText("The viewer is off.")
+    else
+        ImGui.TextWrapped(viewer.summary)
+        for index, row in ipairs(viewer.legend) do
+            ImGui.PushID(index)
+            ImGui.ColorButton("##navmeshLegend", { row.rgb[1] / 255, row.rgb[2] / 255, row.rgb[3] / 255, 1 })
+            ImGui.SameLine()
+            ImGui.Text(string.format("%s  %d polygons", row.name, row.polys))
+            ImGui.PopID()
+        end
+    end
+
+    style.sectionHeaderEnd()
+
+    if viewer.status == "" and settings.navmeshShow then
+        style.sectionHeaderStart("UNDER YOU")
+        ImGui.TextWrapped(viewer.probe)
+        style.sectionHeaderEnd()
+    end
+end
+
+function navmeshUI.draw()
+    drawViewerSettings()
+    drawLoadedMesh()
+end
+
+return navmeshUI

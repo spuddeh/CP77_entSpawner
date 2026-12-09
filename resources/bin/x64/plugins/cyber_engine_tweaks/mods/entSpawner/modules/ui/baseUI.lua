@@ -21,6 +21,7 @@ baseUI = {
     spawnedUI = require("modules/ui/spawnedUI"),
     savedUI = require("modules/ui/savedUI"),
     exportUI = require("modules/ui/exportUI"),
+    navmeshUI = require("modules/ui/navmeshUI"),
     previewTimeline = require("modules/ui/previewTimeline"),
     speedSplineTimeline = require("modules/ui/speedSplineTimeline"),
     settingsUI = require("modules/ui/settingsUI"),
@@ -111,6 +112,14 @@ local tabs = {
         flags = ImGuiWindowFlags.None,
         defaultSize = { 600, 700 },
         draw = baseUI.exportUI.draw
+    },
+    {
+        id = "navmesh",
+        name = "Navmesh",
+        icon = IconGlyphs.VectorPolygon,
+        flags = ImGuiWindowFlags.None,
+        defaultSize = { 600, 900 },
+        draw = baseUI.navmeshUI.draw
     },
     {
         id = "settings",
