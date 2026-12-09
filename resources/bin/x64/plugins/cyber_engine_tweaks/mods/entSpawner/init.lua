@@ -37,6 +37,7 @@ local previewSyncManager = require("modules/utils/preview/previewSyncManager")
 local bendedPool = require("modules/utils/preview/bendedPool")
 local probePool = require("modules/utils/preview/probePool")
 local bendedCollisionPreview = require("modules/utils/preview/bendedCollisionPreview")
+local navmeshViewer = require("modules/utils/navmesh/navmeshViewer")
 
 ---@class spawner
 ---@field runtimeData {cetOpen: boolean, inGame: boolean, inMenu: boolean}
@@ -218,6 +219,7 @@ function spawner:new()
         style.initialize(true)
         self.editor.suspend(self.runtimeData.cetOpen)
         bendedCollisionPreview.onDraw(self.runtimeData.cetOpen)
+        navmeshViewer.onDraw()
 
         if self.runtimeData.cetOpen then
             self.editor.onDraw()

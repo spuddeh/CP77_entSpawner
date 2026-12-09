@@ -116,6 +116,20 @@ local config = require("modules/utils/core/config")
 ---@field public validateAssetTypes boolean Refuse to spawn an asset whose resource type the node cannot spawn.
 ---@field public savedSortMode integer Order of the Projects tab: 1 = alphabetically, 2 = last loaded first.
 ---@field public savedLoadOrder table<string, integer> Load rank per project file, higher is more recent. Only used by the "last loaded" sort mode.
+---@field public navmeshShow boolean Navmesh tab: draw the navmesh that is loaded round the player.
+---@field public navmeshAgent integer Navmesh tab: 0 = the mesh people walk, 1 = the mesh vehicles drive.
+---@field public navmeshRadius number Navmesh tab: metres round the player that are drawn.
+---@field public navmeshHeight number Navmesh tab: metres above and below the player that are drawn.
+---@field public navmeshColorBy integer Navmesh tab: 0 = area, 1 = layer, 2 = tile, 3 = island.
+---@field public navmeshFill boolean Navmesh tab: fill each polygon as well as outlining the mesh.
+---@field public navmeshInnerEdges boolean Navmesh tab: draw the edges between polygons.
+---@field public navmeshLabels boolean Navmesh tab: name each tile and each off-mesh connection.
+---@field public navmeshLinks boolean Navmesh tab: draw off-mesh connections.
+---@field public navmeshRefresh number Navmesh tab: seconds between reads of the mesh while the player stands still.
+---@field public navmeshLineWidth number Navmesh tab: outline width in pixels.
+---@field public navmeshFillOpacity number Navmesh tab: fill opacity, 0 to 1.
+---@field public navmeshInnerOpacity number Navmesh tab: opacity of the edges between polygons, 0 to 1.
+---@field public navmeshLabelScale number Navmesh tab: size of the labels.
 ---@field public savedLoadCounter integer Rank handed to the next loaded entry, so every load orders after all earlier ones.
 local settingsData = {
     spawnPos = 1,
@@ -244,6 +258,22 @@ local settingsData = {
 
     -- Resolved from the game language on first use, see previewControls.getBindings
     previewBindings = {},
+
+    -- Navmesh tab
+    navmeshShow = false,
+    navmeshAgent = 0, -- People
+    navmeshRadius = 30,
+    navmeshHeight = 12,
+    navmeshColorBy = 0, -- Area
+    navmeshFill = true,
+    navmeshInnerEdges = true,
+    navmeshLabels = true,
+    navmeshLinks = true,
+    navmeshRefresh = 2,
+    navmeshLineWidth = 1.5,
+    navmeshFillOpacity = 0.09,
+    navmeshInnerOpacity = 0.2,
+    navmeshLabelScale = 1,
 }
 
 local settingsFNs = {}

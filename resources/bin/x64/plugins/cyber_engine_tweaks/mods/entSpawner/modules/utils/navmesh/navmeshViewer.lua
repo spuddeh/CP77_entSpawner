@@ -1,0 +1,261 @@
+---Reads the navmesh that is loaded round the player from the WorldBuilderNavmesh plugin and
+---draws it. The plugin sorts the mesh into groups; this module colors and draws them.
+
+local settings = require("modules/utils/core/settings")
+local overlay = require("modules/utils/navmesh/navmeshOverlay")
+
+local navmeshViewer = {}
+
+-- The player has to move this share of the radius before the mesh is read again early.
+local MOVE_SHARE = 0.25
+
+-- Seconds between reads of what is under the player.
+local PROBE_INTERVAL = 0.25
+
+-- Point kinds of WBNavViewPoints and WBNavViewFloats.
+local KIND_OUTER, KIND_INNER, KIND_FILL, KIND_LINKS, KIND_LABELS = 0, 1, 2, 3, 4
+
+-- navNavAreaID names.
+local AREA_NAMES = {
+    [0] = "Unwalkable", [1] = "Terrain", [2] = "Crouchable", [3] = "Regular", [4] = "Road", [5] = "Pavement",
+    [10] = "Door", [11] = "Ladder", [12] = "Jump", [14] = "Elevator", [15] = "Stairs", [16] = "Drones",
+    [17] = "Exploration"
+}
+local AREA_COLORS = {
+    [1] = { 150, 110, 70 }, [2] = { 200, 120, 200 }, [3] = { 70, 200, 110 }, [4] = { 110, 140, 200 },
+    [5] = { 235, 210, 80 }, [10] = { 255, 140, 60 }, [11] = { 255, 90, 160 }, [12] = { 90, 220, 230 },
+    [14] = { 180, 120, 255 }, [15] = { 190, 100, 240 }
+}
+local PALETTE = {
+    { 70, 200, 110 }, { 110, 140, 200 }, { 235, 210, 80 }, { 255, 140, 60 }, { 255, 90, 160 }, { 90, 220, 230 },
+    { 180, 120, 255 }, { 150, 110, 70 }, { 200, 200, 200 }, { 240, 80, 80 }, { 120, 230, 60 }, { 60, 120, 255 }
+}
+local GAME_LAYER = { 50, 120, 255 }
+local ADDED_TILE = { 255, 120, 30 }
+local LINK_ON, LINK_OFF = { 90, 220, 230 }, { 130, 130, 130 }
+local LABEL_BADGE = { 45, 45, 55 }
+local LINK_HEAD = 0.6 -- metres, the arrow head's length
+local LINK_POST = 1.0 -- metres, the post at each end
+
+---@class navmeshLegendRow
+---@field name string
+---@field rgb integer[]
+---@field polys integer
+
+---One row per drawn group.
+---@type navmeshLegendRow[]
+navmeshViewer.legend = {}
+---The plugin's one-line account of the last read.
+navmeshViewer.summary = ""
+---What is under the player.
+navmeshViewer.probe = ""
+---Why nothing is drawn, or "" when the viewer works.
+navmeshViewer.status = ""
+
+local scene = { groups = {}, links = {}, labels = {} }
+local lastBuild = -1e9
+local lastPos = nil
+local lastKey = nil
+local probeAt = -1e9
+local shown = false
+
+---Whether the WorldBuilderNavmesh plugin's natives are there.
+---@return boolean
+function navmeshViewer.pluginReady()
+    local ok, text = pcall(function() return Game.WBNavStatus() end)
+    return ok and type(text) == "string"
+end
+
+---A group key from the plugin ("area:4 123") as a name, a color and a polygon count.
+---@param entry string
+---@param index integer
+---@return navmeshLegendRow
+local function describe(entry, index)
+    local key, count = entry:match("^(%S+) (%d+)$")
+    local kind, rest = (key or entry):match("^(%a+):(.*)$")
+    local name, rgb = key or entry, PALETTE[(index - 1) % #PALETTE + 1]
+
+    if kind == "area" then
+        local id = tonumber(rest)
+        name = (AREA_NAMES[id] or "Area") .. " (" .. rest .. ")"
+        rgb = AREA_COLORS[id] or rgb
+    elseif kind == "layer" then
+        name = "Game, layer " .. rest
+        rgb = rest == "0" and GAME_LAYER or PALETTE[(tonumber(rest) or 0) % #PALETTE + 1]
+    elseif kind == "tool" then
+        name = "Added, layer " .. rest
+        rgb = ADDED_TILE
+    elseif kind == "tile" then
+        name = "Tile " .. rest
+    elseif kind == "island" then
+        name = "Island " .. rest
+    end
+
+    return { name = name, rgb = rgb, polys = tonumber(count) or 0 }
+end
+
+---An off-mesh connection as flat line pairs: the line itself, a post at each end so it can be
+---found on the ground, and a head at the end it leads to (at both ends when it runs both ways).
+---@param a Vector4
+---@param b Vector4
+---@param twoWay boolean
+---@return number[]
+local function linkShape(a, b, twoWay)
+    local flat = {}
+    local function add(x1, y1, z1, x2, y2, z2)
+        local n = #flat
+        flat[n + 1], flat[n + 2], flat[n + 3], flat[n + 4], flat[n + 5], flat[n + 6] = x1, y1, z1, x2, y2, z2
+    end
+
+    add(a.x, a.y, a.z, b.x, b.y, b.z)
+    add(a.x, a.y, a.z, a.x, a.y, a.z + LINK_POST)
+    add(b.x, b.y, b.z, b.x, b.y, b.z + LINK_POST)
+
+    local dx, dy, dz = b.x - a.x, b.y - a.y, b.z - a.z
+    local length = math.sqrt(dx * dx + dy * dy + dz * dz)
+    if length < 0.01 then return flat end
+    dx, dy, dz = dx / length, dy / length, dz / length
+
+    -- A sideways direction for the head: level, and square to the line seen from above.
+    local sx, sy = -dy, dx
+    local level = math.sqrt(sx * sx + sy * sy)
+    if level < 0.01 then sx, sy = 1, 0 else sx, sy = sx / level, sy / level end
+
+    local head = math.min(LINK_HEAD, length / 3)
+    local function addHead(tip, sign)
+        local bx, by, bz = tip.x - sign * dx * head, tip.y - sign * dy * head, tip.z - sign * dz * head
+        add(tip.x, tip.y, tip.z, bx + sx * head / 2, by + sy * head / 2, bz)
+        add(tip.x, tip.y, tip.z, bx - sx * head / 2, by - sy * head / 2, bz)
+    end
+
+    addHead(b, 1)
+    if twoWay then addHead(a, -1) end
+
+    return flat
+end
+
+local function clear()
+    scene = { groups = {}, links = {}, labels = {} }
+    navmeshViewer.legend = {}
+end
+
+---Reads the mesh round a position and rebuilds what is drawn.
+---@param pos Vector4
+local function build(pos)
+    local keys = Game.WBNavViewBuild(pos, settings.navmeshRadius, settings.navmeshHeight, settings.navmeshAgent,
+        settings.navmeshColorBy, pos, 0)
+    clear()
+    navmeshViewer.summary = keys[1] or ""
+
+    for i = 2, #keys do
+        local row = describe(keys[i], i - 1)
+        local group = i - 2
+        table.insert(scene.groups, {
+            rgb = row.rgb,
+            outer = Game.WBNavViewFloats(group, KIND_OUTER),
+            inner = settings.navmeshInnerEdges and Game.WBNavViewFloats(group, KIND_INNER) or nil,
+            fill = settings.navmeshFill and Game.WBNavViewFloats(group, KIND_FILL) or nil
+        })
+        table.insert(navmeshViewer.legend, row)
+    end
+
+    if settings.navmeshLinks then
+        local points = Game.WBNavViewPoints(0, KIND_LINKS)
+        local texts = Game.WBNavViewTexts(KIND_LINKS)
+        for i = 1, #texts do
+            local a, b = points[2 * i - 1], points[2 * i]
+            table.insert(scene.links, {
+                rgb = texts[i]:find("  off", 1, true) and LINK_OFF or LINK_ON,
+                flat = linkShape(a, b, texts[i]:find("two-way", 1, true) ~= nil),
+                x = (a.x + b.x) / 2, y = (a.y + b.y) / 2, z = (a.z + b.z) / 2 + 0.3,
+                text = texts[i]
+            })
+        end
+    end
+
+    if settings.navmeshLabels then
+        local points = Game.WBNavViewPoints(0, KIND_LABELS)
+        local texts = Game.WBNavViewTexts(KIND_LABELS)
+        for i = 1, #texts do
+            table.insert(scene.labels, { x = points[i].x, y = points[i].y, z = points[i].z, text = texts[i] })
+        end
+    end
+end
+
+---Everything a rebuild depends on, as one string: a change in it means the mesh is read again.
+---@return string
+local function settingsKey()
+    return table.concat({
+        settings.navmeshAgent, settings.navmeshRadius, settings.navmeshHeight, settings.navmeshColorBy,
+        tostring(settings.navmeshFill), tostring(settings.navmeshInnerEdges), tostring(settings.navmeshLabels),
+        tostring(settings.navmeshLinks)
+    }, "|")
+end
+
+---Makes the next frame read the mesh again.
+function navmeshViewer.refresh()
+    lastBuild = -1e9
+end
+
+local function draw()
+    local ctx = overlay.begin(settings.navmeshRadius * 0.5, settings.navmeshRadius)
+    if not ctx then return end
+
+    for _, group in ipairs(scene.groups) do
+        if group.fill then overlay.triangles(ctx, group.fill, group.rgb, settings.navmeshFillOpacity * 255) end
+    end
+    for _, group in ipairs(scene.groups) do
+        if group.inner then overlay.lines(ctx, group.inner, group.rgb, settings.navmeshInnerOpacity * 255, 1) end
+    end
+    for _, group in ipairs(scene.groups) do
+        overlay.lines(ctx, group.outer, group.rgb, 255, settings.navmeshLineWidth)
+    end
+    for _, link in ipairs(scene.links) do
+        overlay.lines(ctx, link.flat, link.rgb, 255, settings.navmeshLineWidth + 1)
+        if settings.navmeshLabels then overlay.badge(ctx, link.x, link.y, link.z, link.text, LABEL_BADGE, settings.navmeshLabelScale) end
+    end
+    for _, label in ipairs(scene.labels) do
+        overlay.badge(ctx, label.x, label.y, label.z, label.text, LABEL_BADGE, settings.navmeshLabelScale)
+    end
+
+    overlay.finish(ctx)
+end
+
+---Called every frame, with the CET overlay open or closed. Reads the mesh again when a setting
+---changed, the player moved or the refresh time passed, then draws.
+function navmeshViewer.onDraw()
+    if not settings.navmeshShow then
+        if shown then clear() end
+        shown = false
+        navmeshViewer.status = ""
+        return
+    end
+
+    local player = Game.GetPlayer()
+    if not player then return end
+
+    if not navmeshViewer.pluginReady() then
+        navmeshViewer.status = "The WorldBuilderNavmesh plugin is not loaded. It needs RED4ext and game version 2.5."
+        return
+    end
+    navmeshViewer.status = ""
+
+    local now = os.clock()
+    local pos = player:GetWorldPosition()
+    local moved = lastPos and math.sqrt((pos.x - lastPos.x) ^ 2 + (pos.y - lastPos.y) ^ 2 + (pos.z - lastPos.z) ^ 2) or 1e9
+    local key = settingsKey()
+
+    if not shown or key ~= lastKey or now - lastBuild >= settings.navmeshRefresh or moved > settings.navmeshRadius * MOVE_SHARE then
+        build(pos)
+        lastBuild, lastPos, lastKey, shown = now, pos, key, true
+    end
+
+    if now - probeAt >= PROBE_INTERVAL then
+        navmeshViewer.probe = Game.WBNavProbe(pos, settings.navmeshAgent)
+        probeAt = now
+    end
+
+    draw()
+end
+
+return navmeshViewer
