@@ -63,7 +63,7 @@ local function readCamera()
     local transform = Transform.new()
     if not cam:GetActiveCameraWorldTransform(transform) then return nil end
 
-    local e = transform:GetWorldPosition():ToVector4()
+    local e = Transform.GetPosition(transform)
     local f, r, u = cam:GetActiveCameraForward(), cam:GetActiveCameraRight(), cam:GetActiveCameraUp()
     local d = CALIBRATION_DEPTH
     local c = cam:ProjectPoint(Vector4.new(e.x + d * f.x + r.x + u.x, e.y + d * f.y + r.y + u.y, e.z + d * f.z + r.z + u.z, 1))

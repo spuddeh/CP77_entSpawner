@@ -221,13 +221,15 @@ local function draw()
     overlay.finish(ctx)
 end
 
----Called every frame, with the CET overlay open or closed. Reads the mesh again when a setting
----changed, the player moved or the refresh time passed, then draws.
-function navmeshViewer.onDraw()
+---Reads the mesh again when a setting changed, the player moved or the refresh time passed, then
+---draws.
+local function update()
     if not settings.navmeshShow then
-        if shown then clear() end
+        if shown then
+            clear()
+            navmeshViewer.status = ""
+        end
         shown = false
-        navmeshViewer.status = ""
         return
     end
 
@@ -256,6 +258,18 @@ function navmeshViewer.onDraw()
     end
 
     draw()
+end
+
+---Called every frame, with the CET overlay open or closed. A fault in the viewer is shown in the
+---Navmesh tab and switches the viewer off, so it cannot stop the rest of World Builder drawing.
+function navmeshViewer.onDraw()
+    local ok, err = pcall(update)
+    if not ok then
+        settings.navmeshShow = false
+        clear()
+        shown = false
+        navmeshViewer.status = "The navmesh viewer stopped: " .. tostring(err)
+    end
 end
 
 return navmeshViewer
