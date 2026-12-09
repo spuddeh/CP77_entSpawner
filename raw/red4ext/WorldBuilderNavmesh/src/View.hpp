@@ -1,0 +1,43 @@
+// The live navmesh round a point, sorted into groups a viewer can draw.
+#pragma once
+
+#include <array>
+#include <string>
+#include <vector>
+
+namespace View {
+
+struct P3 {
+  float x, y, z; // game space
+};
+
+// How the polygons are sorted into groups.
+enum class Mode { Area = 0, Layer = 1, Tile = 2, Island = 3 };
+
+struct Group {
+  std::string key;        // what the group is, e.g. "area:4", "layer:1", "tool", "tile:18,-20,0", "island:2"
+  std::vector<P3> outer;  // line pairs: edges with nothing beyond them
+  std::vector<P3> inner;  // line pairs: edges shared by two polygons, and portals between tiles
+  std::vector<P3> fill;   // triangle corner triples
+  int polys = 0;
+};
+
+struct Build {
+  std::vector<Group> groups;
+  std::vector<P3> links;               // line pairs, start then end
+  std::vector<std::string> linkTexts;  // one per pair
+  std::vector<P3> labels;
+  std::vector<std::string> labelTexts; // one per label
+  std::string summary;
+};
+
+// Reads every tile within aRadius of the centre (and aHeight above or below it) for an agent size.
+// With aBias above 0 every point is moved toward aEye by that share of its distance (at least
+// 1 cm): a depth-tested drawer needs it, because the game jitters its depth buffer each frame and
+// a line lying on a surface otherwise wins and loses the depth test on alternate frames.
+Build Make(const P3 &aCenter, float aRadius, float aHeight, int aAgent, Mode aMode, const P3 &aEye, float aBias);
+
+// What is under a point: tile, layer, polygon, area, flags, type and whose tile it is. One line.
+std::string Probe(const P3 &aPoint, int aAgent);
+
+} // namespace View
