@@ -298,6 +298,80 @@ int32_t CutPolys(Tile &aTile, const std::function<bool(const Tile &, const Poly 
   return removed;
 }
 
+bool MakeSlab(const SlabSpec &aSpec, Tile &aOut, std::string &aError) {
+  const GamePoint &c = aSpec.center;
+  const int32_t tx = static_cast<int32_t>(std::floor(c.x / kCellSize));
+  const int32_t ty = static_cast<int32_t>(std::floor(c.y / kCellSize));
+  const float cellX = static_cast<float>(tx) * kCellSize, cellY = static_cast<float>(ty) * kCellSize;
+  const auto inCell = [&](float aX, float aY) {
+    return aX > cellX && aX < cellX + kCellSize && aY > cellY && aY < cellY + kCellSize;
+  };
+  const float x0 = c.x - aSpec.half, x1 = c.x + aSpec.half, y0 = c.y - aSpec.half, y1 = c.y + aSpec.half;
+  if (!(aSpec.half > 0.0F) || !inCell(x0, y0) || !inCell(x1, y1)) {
+    aError = "the square crosses a cell border";
+    return false;
+  }
+  if (aSpec.link && !inCell(aSpec.linkTo.x, aSpec.linkTo.y)) {
+    aError = "the link end is in another cell";
+    return false;
+  }
+
+  aOut = Tile{};
+  Header &h = aOut.header;
+  h.magic = kMagic;
+  h.version = kVersion;
+  h.x = tx;
+  h.y = ty;
+  h.walkableHeight = 1.8F;
+  h.walkableRadius = 0.3F;
+  h.walkableClimb = 0.6F;
+  const float low = aSpec.link ? std::min(c.z, aSpec.linkTo.z) : c.z;
+  const float high = aSpec.link ? std::max(c.z, aSpec.linkTo.z) : c.z;
+  h.bmin[0] = cellX;
+  h.bmin[1] = low - 2.0F;
+  h.bmin[2] = cellY;
+  h.bmax[0] = cellX + kCellSize;
+  h.bmax[1] = high + 2.0F;
+  h.bmax[2] = cellY + kCellSize;
+  h.bvQuantFactor = 10.0F;
+
+  // Triangles wind clockwise seen from above, as the game's do.
+  aOut.verts = {{x0, c.z, y0}, {x1, c.z, y0}, {x1, c.z, y1}, {x0, c.z, y1}};
+  constexpr uint16_t kWalkable = 3;
+  constexpr uint8_t kAreaRegular = 3;
+  Poly a{}, b{};
+  a.verts[0] = 0, a.verts[1] = 2, a.verts[2] = 1;
+  a.neis[0] = 2; // the diagonal, shared with the second triangle (index + 1)
+  b.verts[0] = 0, b.verts[1] = 3, b.verts[2] = 2;
+  b.neis[2] = 1;
+  a.flags = b.flags = kWalkable;
+  a.vertCount = b.vertCount = 3;
+  a.areaAndType = b.areaAndType = kAreaRegular;
+  aOut.polys = {a, b};
+
+  if (aSpec.link) {
+    aOut.verts.push_back({c.x, c.z, c.y});
+    aOut.verts.push_back({aSpec.linkTo.x, aSpec.linkTo.z, aSpec.linkTo.y});
+    Poly link{};
+    link.verts[0] = 4, link.verts[1] = 5;
+    link.flags = kWalkable;
+    link.vertCount = 2;
+    link.areaAndType = static_cast<uint8_t>(kAreaRegular | (1 << 6));
+    aOut.polys.push_back(link);
+
+    OffMeshCon con{};
+    con.pos[0] = c.x, con.pos[1] = c.z, con.pos[2] = c.y;
+    con.pos[3] = aSpec.linkTo.x, con.pos[4] = aSpec.linkTo.z, con.pos[5] = aSpec.linkTo.y;
+    con.radius = 0.5F;
+    con.poly = 2;
+    con.flags = aSpec.twoWay ? 1 : 0;
+    con.side = 0xFF; // the end is inside this tile's own cell
+    con.id = aSpec.linkId;
+    aOut.offMeshCons = {con};
+  }
+  return true;
+}
+
 std::vector<BVNode> BuildBVTree(const Tile &aTile) {
   const Header &h = aTile.header;
   std::vector<BVItem> items;
