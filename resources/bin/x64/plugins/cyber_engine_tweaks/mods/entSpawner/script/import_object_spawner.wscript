@@ -1,6 +1,6 @@
 // Imports an entitySpawner json export
 // @author keanuwheeze
-// @version 1.0.6
+// @version 1.0.7
 
 //////////////// Modify this //////////////////
 
@@ -10,7 +10,7 @@ const inputFilePathInRawFolder = "new_project_exported.json"
 
 import * as Logger from 'Logger.wscript';
 
-const version = "1.0.6"
+const version = "1.0.7"
 
 const DEFAULT_NODE_FLAGS = "FLAG_AllowForceStreamIn, FLAG_Building"
 const DEFAULT_STREAMING_PRIORITY = 50
@@ -287,6 +287,193 @@ const sortInstanceData = (data) => {
 	}
 }
 
+// Navmesh
+
+const NAVMESH_CELL_SIZE = 32.4
+// A tile resource covers 5 by 5 cells, and its node sits at the middle of them
+const NAVMESH_CELLS_PER_RESOURCE = 5
+const NAVMESH_STREAMING_DISTANCE = 274.923126
+// Height and half height every navigation node of the game uses, whatever its tiles hold
+const NAVMESH_NODE_HEIGHT = -345.100006
+const NAVMESH_NODE_HALF_HEIGHT = 475.899994
+const NAVMESH_NODE_FLAGS = "FLAG_AllowForceStreamIn, FLAG_2DCheck, FLAG_Culling_IsCullable, FLAG_Culling_IsForceCulledAlways"
+const NAVMESH_AGENT_SIZES = ["Human", "Vehicle"]
+const NAVMESH_TILE_MAGIC = 0x444E4156
+const NAVMESH_TILE_VERSION = 8
+const NAVMESH_BUFFER_FLAGS = 7471104
+
+const decodeBase64 = (text) => {
+	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+	const clean = text.replace(/[^A-Za-z0-9+/]/g, "")
+	const bytes = new Uint8Array(Math.floor(clean.length * 3 / 4))
+	let bits = 0
+	let bitCount = 0
+	let length = 0
+
+	for (let i = 0; i < clean.length; i++) {
+		bits = (bits << 6) | alphabet.indexOf(clean[i])
+		bitCount += 6
+		if (bitCount >= 8) {
+			bitCount -= 8
+			bytes[length++] = (bits >> bitCount) & 0xFF
+		}
+	}
+
+	return bytes.subarray(0, length)
+}
+
+// Reads the cell and the off-mesh connections of a navmesh tile from its own bytes, so the
+// sector's copy of them cannot disagree with the tile
+const readNavmeshTile = (base64) => {
+	const bytes = decodeBase64(base64)
+	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+
+	if (bytes.length < 100 || view.getInt32(0, true) !== NAVMESH_TILE_MAGIC || view.getInt32(4, true) !== NAVMESH_TILE_VERSION) {
+		throw new Error("A navmesh tile in the export is not a version 8 tile.")
+	}
+
+	const count = (offset) => view.getInt32(offset, true)
+	const polysAt = 100 + count(28) * 12
+	const connectionsAt = polysAt + count(24) * 20 + count(32) * 16 + count(36) * 12 + count(40) * 12 + count(44) * 4 + count(48) * 16
+	const connections = []
+
+	for (let i = 0; i < count(52); i++) {
+		const at = connectionsAt + i * 40
+		const polyAt = polysAt + view.getUint16(at + 28, true) * 20
+		const verts = []
+		for (let v = 0; v < 6; v++) {
+			verts.push(view.getFloat32(at + v * 4, true))
+		}
+
+		connections.push({
+			verts: verts,
+			radius: view.getFloat32(at + 24, true),
+			twoWay: (view.getUint8(at + 30) & 1) === 1,
+			id: view.getBigUint64(at + 32, true).toString(),
+			flags: view.getUint16(polyAt + 16, true),
+			area: view.getUint8(polyAt + 19) & 0x3F
+		})
+	}
+
+	return { x: count(8), y: count(12), connections: connections }
+}
+
+// Builds the navigation sector of an export: one node and one embedded tile resource per
+// 5 by 5 cells and agent size, as the game's own navigation sectors are laid out
+const addNavmeshSector = (block, navmesh, root) => {
+	const sectorName = `${root}_navigation`
+	let sector = createSectorFromData({ category: "Navigation", level: 3 })
+	// A new sector instance leaves these unset, and a navigation sector needs both
+	sector.Data.RootChunk.localInplaceResource = []
+	sector.Data.RootChunk.persistentNodes = []
+	let resources = new Map()
+
+	navmesh.tiles.forEach((tile) => {
+		const info = readNavmeshTile(tile.bytes)
+		const agent = tile.agent ?? 0
+		const resourceX = Math.floor(info.x / NAVMESH_CELLS_PER_RESOURCE)
+		const resourceY = Math.floor(info.y / NAVMESH_CELLS_PER_RESOURCE)
+		const key = `${resourceX}_${resourceY}_${agent}`
+
+		if (!resources.has(key)) {
+			resources.set(key, { x: resourceX, y: resourceY, agent: agent, key: key, tiles: [] })
+		}
+		resources.get(key).tiles.push({ bytes: tile.bytes, info: info })
+	})
+
+	const span = NAVMESH_CELL_SIZE * NAVMESH_CELLS_PER_RESOURCE
+	let min = { x: Infinity, y: Infinity, z: NAVMESH_NODE_HEIGHT - NAVMESH_STREAMING_DISTANCE }
+	let max = { x: -Infinity, y: -Infinity, z: NAVMESH_NODE_HEIGHT + NAVMESH_STREAMING_DISTANCE }
+	let bufferId = 1
+	// Node handles come first, one per resource; connection user data handles follow them
+	let handleId = resources.size
+
+	resources.forEach((entry) => {
+		const path = `${root}/navigation/navigation_${entry.key}.navmesh`
+		const depotPath = { "$type": "ResourcePath", "$storage": "string", "$value": path }
+		const center = { x: (entry.x + 0.5) * span, y: (entry.y + 0.5) * span, z: NAVMESH_NODE_HEIGHT }
+
+		let resource = JSON.parse(wkit.CreateInstanceAsJSON("worldNavigationTileResource"))
+		resource.agentSize = NAVMESH_AGENT_SIZES[entry.agent]
+		resource.cookingPlatform = "PLATFORM_PC"
+		resource.localBoundingBox.Min.X = -span / 2
+		resource.localBoundingBox.Min.Y = -span / 2
+		resource.localBoundingBox.Min.Z = -NAVMESH_NODE_HALF_HEIGHT
+		resource.localBoundingBox.Max.X = span / 2
+		resource.localBoundingBox.Max.Y = span / 2
+		resource.localBoundingBox.Max.Z = NAVMESH_NODE_HALF_HEIGHT
+		resource.tileBuffers = []
+		resource.tilesData = []
+
+		entry.tiles.forEach((tile, index) => {
+			resource.tileBuffers.push({ "BufferId": (bufferId++).toString(), "Flags": NAVMESH_BUFFER_FLAGS, "Bytes": tile.bytes })
+
+			let tileData = JSON.parse(wkit.CreateInstanceAsJSON("worldNavigationTileData"))
+			tileData.agentSize = NAVMESH_AGENT_SIZES[entry.agent]
+			tileData.bufferIndex = index
+			tileData.tileIndex = index
+			tileData.tileX = tile.info.x
+			tileData.tileY = tile.info.y
+			// The game fills this in when it loads the tile
+			tileData.tileRef = "18446744073709551615"
+			tileData.activeVariantIDs = []
+			tileData.allVariantIDs = []
+
+			let links = JSON.parse(wkit.CreateInstanceAsJSON("worldOffMeshConnectionsData"))
+			for (const key of ["areas", "directions", "flags", "globalNodeIDs", "ids", "radii", "tagIntervals", "tagsX", "userData", "verts"]) {
+				links[key] = []
+			}
+
+			tile.info.connections.forEach((connection) => {
+				links.areas.push(connection.area)
+				links.directions.push(connection.twoWay ? 1 : 0)
+				links.flags.push(connection.flags)
+				links.globalNodeIDs.push({ "$type": "worldGlobalNodeID", "hash": connection.id })
+				links.ids.push(connection.id)
+				links.radii.push(connection.radius)
+				// Start and count of the connection's tags in tagsX: none
+				links.tagIntervals.push(0, 0)
+				links.userData.push({ "HandleId": (handleId++).toString(), "Data": { "$type": "worldOffMeshUserData" } })
+				links.verts.push(...connection.verts)
+			})
+
+			tileData.offMeshConnections = links
+			resource.tilesData.push(tileData)
+		})
+
+		sector.Data.EmbeddedFiles.push({ "FileName": depotPath, "Content": resource })
+		sector.Data.RootChunk.localInplaceResource.push({ "DepotPath": depotPath, "Flags": "Embedded" })
+
+		let nodeData = getNewWorldNodeData()
+		nodeData.nodeIdx = sector.Data.RootChunk.nodes.length.toString()
+		nodeData.nodeFlags = NAVMESH_NODE_FLAGS
+		nodeData.streamingDistance = NAVMESH_STREAMING_DISTANCE
+		nodeData.streamingPriority = "1"
+		nodeData.secondaryRefPointDistance = 3.40282347e+38
+		nodeData.scale = { "$type": "Vector3", "X": 1, "Y": 1, "Z": 1 }
+		for (const point of [nodeData.transform.position, nodeData.streamingRefPoint, nodeData.preboostStreamingRefPoint]) {
+			point.X = center.x
+			point.Y = center.y
+			point.Z = center.z
+		}
+		sector.Data.RootChunk.nodeData.Data.push(nodeData)
+		sector.Data.RootChunk.persistentNodes.push(JSON.parse(JSON.stringify(nodeData)))
+
+		let node = JSON.parse(wkit.CreateInstanceAsJSON("worldNavigationNode"))
+		node.debugName.$value = `navNode_${root}_${entry.key}`
+		node.navigationTileResource = { "DepotPath": depotPath, "Flags": "Embedded" }
+		sector.Data.RootChunk.nodes.push({ HandleId: sector.Data.RootChunk.nodes.length.toString(), Data: node })
+
+		min.x = Math.min(min.x, center.x - NAVMESH_STREAMING_DISTANCE)
+		min.y = Math.min(min.y, center.y - NAVMESH_STREAMING_DISTANCE)
+		max.x = Math.max(max.x, center.x + NAVMESH_STREAMING_DISTANCE)
+		max.y = Math.max(max.y, center.y + NAVMESH_STREAMING_DISTANCE)
+	})
+
+	addSectorToBlock(block, { category: "Navigation", level: 3, name: sectorName, min: min, max: max }, root)
+	wkit.SaveToProject(`${root}/sectors/${sectorName}.streamingsector`, wkit.JsonToCR2W(JSON.stringify(sector)))
+}
+
 //TODO: Put these in a list
 // BufferID - Flags - Type - Data
 
@@ -366,6 +553,10 @@ export function RunEntitySpawnerImport(filePath = inputFilePathInRawFolder, call
 
 			wkit.SaveToProject(`${data.name}/sectors/${entry.name}.streamingsector`, wkit.JsonToCR2W(JSON.stringify(sector)))
 		})
+
+		if (data.navmesh !== undefined && data.navmesh.tiles !== undefined && data.navmesh.tiles.length > 0) {
+			addNavmeshSector(block, data.navmesh, data.name)
+		}
 
 		let hasDevices = data.devices !== undefined && Object.keys(data.devices).length > 0
 		let hasPS = data.psEntries !== undefined && Object.keys(data.psEntries).length > 0
