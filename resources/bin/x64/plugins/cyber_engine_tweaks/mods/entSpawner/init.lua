@@ -219,7 +219,7 @@ function spawner:new()
         style.initialize(true)
         self.editor.suspend(self.runtimeData.cetOpen)
         bendedCollisionPreview.onDraw(self.runtimeData.cetOpen)
-        navmeshViewer.onDraw()
+        navmeshViewer.onDraw(self.runtimeData.inGame and not self.runtimeData.inMenu and not self.GameUI.IsLoading())
 
         if self.runtimeData.cetOpen then
             self.editor.onDraw()

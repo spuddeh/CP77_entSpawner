@@ -262,7 +262,15 @@ end
 
 ---Called every frame, with the CET overlay open or closed. A fault in the viewer is shown in the
 ---Navmesh tab and switches the viewer off, so it cannot stop the rest of World Builder drawing.
-function navmeshViewer.onDraw()
+---@param inWorld boolean False in a menu, on a loading screen or with no session: nothing is drawn.
+function navmeshViewer.onDraw(inWorld)
+    if not inWorld then
+        -- The mesh read before a load belongs to a world that is gone.
+        if shown then clear() end
+        shown = false
+        return
+    end
+
     local ok, err = pcall(update)
     if not ok then
         settings.navmeshShow = false
