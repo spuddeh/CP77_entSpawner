@@ -1,9 +1,14 @@
 local settings = require("modules/utils/core/settings")
 local style = require("modules/ui/style")
 local viewer = require("modules/utils/navmesh/navmeshViewer")
+local navmeshSource = require("modules/utils/navmesh/navmeshSource")
+local spawnedUI = require("modules/ui/spawnedUI")
 
 ---@class navmeshUI
 local navmeshUI = {}
+
+-- Seconds between walks of the element tree for navmesh areas and links.
+local SOURCE_INTERVAL = 1
 
 local agentLabels = { "People", "Vehicles" }
 local colorByLabels = { "Area", "Layer", "Tile", "Island" }
@@ -108,7 +113,45 @@ local function drawLoadedMesh()
     end
 end
 
+---@type navmeshSourceData?
+local source = nil
+local sourceAt = -1e9
+
+---What the project's navmesh areas and links add up to.
+local function drawProject()
+    local now = os.clock()
+    if not source or now - sourceAt >= SOURCE_INTERVAL then
+        source = navmeshSource.collect(spawnedUI.root)
+        sourceAt = now
+    end
+
+    style.sectionHeaderStart("PROJECT", "Navmesh Area and Navmesh Link elements in the Spawned tab. Add them from Spawn New > AI.")
+
+    local walkable, cutOuts = 0, 0
+    for _, entry in ipairs(source.areas) do
+        if entry.cutOut then cutOuts = cutOuts + 1 else walkable = walkable + 1 end
+    end
+
+    if walkable + cutOuts + #source.links + #source.issues == 0 then
+        style.mutedText("No navmesh areas or links yet.")
+    else
+        ImGui.Text(string.format("%d walkable, %d cut-out, %d links", walkable, cutOuts, #source.links))
+        for _, issue in ipairs(source.issues) do
+            style.styledTextWrapped(IconGlyphs.AlertOutline .. " " .. issue, style.warnColor)
+        end
+    end
+
+    style.sectionHeaderEnd()
+end
+
+---The navmesh areas and links of the project, read from the element tree now.
+---@return navmeshSourceData
+function navmeshUI.collectSource()
+    return navmeshSource.collect(spawnedUI.root)
+end
+
 function navmeshUI.draw()
+    drawProject()
     drawViewerSettings()
     drawLoadedMesh()
 end
