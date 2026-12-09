@@ -21,6 +21,10 @@ target_include_directories(navtile PUBLIC src)
 add_executable(navtile_test test/navtile_test.cpp)
 target_link_libraries(navtile_test PRIVATE navtile)
 
+# Writes one test tile to a file, for checking that a tile from this writer loads from an archive.
+add_executable(navtile_slab test/navtile_slab.cpp)
+target_link_libraries(navtile_slab PRIVATE navtile)
+
 # RED4ext.SDK is used header-only. It defaults to the checkout WorldBuilderTools builds against.
 set(RED4EXT_SDK_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../WorldBuilder/vendor/RED4ext.SDK" CACHE PATH "RED4ext.SDK checkout")
 if (NOT EXISTS "${RED4EXT_SDK_DIR}/include/RED4ext/RED4ext.hpp")

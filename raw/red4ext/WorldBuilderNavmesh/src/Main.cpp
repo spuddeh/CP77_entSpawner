@@ -19,9 +19,6 @@ namespace {
 RED4ext::v1::PluginHandle g_handle = nullptr;
 const RED4ext::v1::Sdk *g_sdk = nullptr;
 
-// The navmesh grid: square cells this wide, cell index = floor(position / width).
-constexpr float kTileSize = 32.4F;
-
 void Log(const std::string &aText) {
   if (g_sdk && g_handle) {
     g_sdk->logger->Info(g_handle, aText.c_str());
@@ -33,80 +30,6 @@ void Return(RED4ext::CString *aOut, const std::string &aText) {
   if (aOut) {
     *aOut = RED4ext::CString(aText.c_str());
   }
-}
-
-// A flat square of two triangles centred on aCenter, in one cell, with an optional off-mesh
-// connection from its centre to aLinkTo. Returns false when the square or the link end leaves the cell.
-bool BuildSlab(const RED4ext::Vector4 &aCenter, float aHalf, bool aLink, const RED4ext::Vector4 &aLinkTo, bool aTwoWay,
-               navtile::Tile &aOut, std::string &aError) {
-  const int32_t tx = static_cast<int32_t>(std::floor(aCenter.X / kTileSize));
-  const int32_t ty = static_cast<int32_t>(std::floor(aCenter.Y / kTileSize));
-  const float cellX = static_cast<float>(tx) * kTileSize, cellY = static_cast<float>(ty) * kTileSize;
-  const auto inCell = [&](float aX, float aY) {
-    return aX > cellX && aX < cellX + kTileSize && aY > cellY && aY < cellY + kTileSize;
-  };
-  const float x0 = aCenter.X - aHalf, x1 = aCenter.X + aHalf, y0 = aCenter.Y - aHalf, y1 = aCenter.Y + aHalf;
-  if (!(aHalf > 0.0F) || !inCell(x0, y0) || !inCell(x1, y1)) {
-    aError = "the square crosses a cell border";
-    return false;
-  }
-  if (aLink && !inCell(aLinkTo.X, aLinkTo.Y)) {
-    aError = "the link end is in another cell";
-    return false;
-  }
-
-  navtile::Header &h = aOut.header;
-  h.magic = navtile::kMagic;
-  h.version = navtile::kVersion;
-  h.x = tx;
-  h.y = ty;
-  h.walkableHeight = 1.8F;
-  h.walkableRadius = 0.3F;
-  h.walkableClimb = 0.6F;
-  const float low = aLink ? std::min(aCenter.Z, aLinkTo.Z) : aCenter.Z;
-  const float high = aLink ? std::max(aCenter.Z, aLinkTo.Z) : aCenter.Z;
-  h.bmin[0] = cellX;
-  h.bmin[1] = low - 2.0F;
-  h.bmin[2] = cellY;
-  h.bmax[0] = cellX + kTileSize;
-  h.bmax[1] = high + 2.0F;
-  h.bmax[2] = cellY + kTileSize;
-  h.bvQuantFactor = 10.0F;
-
-  // Stored as x, up, y. Triangles wind clockwise seen from above, as the game's do.
-  aOut.verts = {{x0, aCenter.Z, y0}, {x1, aCenter.Z, y0}, {x1, aCenter.Z, y1}, {x0, aCenter.Z, y1}};
-  constexpr uint16_t kWalkable = 3;
-  constexpr uint8_t kAreaRegular = 3;
-  navtile::Poly a{}, b{};
-  a.verts[0] = 0, a.verts[1] = 2, a.verts[2] = 1;
-  a.neis[0] = 2; // the diagonal, shared with the second triangle (index + 1)
-  b.verts[0] = 0, b.verts[1] = 3, b.verts[2] = 2;
-  b.neis[2] = 1;
-  a.flags = b.flags = kWalkable;
-  a.vertCount = b.vertCount = 3;
-  a.areaAndType = b.areaAndType = kAreaRegular;
-  aOut.polys = {a, b};
-
-  if (aLink) {
-    aOut.verts.push_back({aCenter.X, aCenter.Z, aCenter.Y});
-    aOut.verts.push_back({aLinkTo.X, aLinkTo.Z, aLinkTo.Y});
-    navtile::Poly link{};
-    link.verts[0] = 4, link.verts[1] = 5;
-    link.flags = kWalkable;
-    link.vertCount = 2;
-    link.areaAndType = static_cast<uint8_t>(kAreaRegular | (1 << 6));
-    aOut.polys.push_back(link);
-
-    navtile::OffMeshCon con{};
-    con.pos[0] = aCenter.X, con.pos[1] = aCenter.Z, con.pos[2] = aCenter.Y;
-    con.pos[3] = aLinkTo.X, con.pos[4] = aLinkTo.Z, con.pos[5] = aLinkTo.Y;
-    con.radius = 0.5F;
-    con.poly = 2;
-    con.flags = aTwoWay ? 1 : 0;
-    con.side = 0xFF; // the end is inside this tile's own cell
-    aOut.offMeshCons = {con};
-  }
-  return true;
 }
 
 // native func WBNavStatus() -> String
@@ -129,7 +52,13 @@ void Native_AddTestSlab(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RE
 
   navtile::Tile tile;
   std::string error;
-  if (!BuildSlab(center, half, link, linkTo, twoWay, tile, error)) {
+  navtile::SlabSpec spec;
+  spec.center = {center.X, center.Y, center.Z};
+  spec.half = half;
+  spec.link = link;
+  spec.linkTo = {linkTo.X, linkTo.Y, linkTo.Z};
+  spec.twoWay = twoWay;
+  if (!navtile::MakeSlab(spec, tile, error)) {
     Return(aOut, error);
     return;
   }

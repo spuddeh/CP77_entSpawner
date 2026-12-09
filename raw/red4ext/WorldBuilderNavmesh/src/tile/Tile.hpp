@@ -96,8 +96,7 @@ struct OffMeshCon {
   uint16_t poly;
   uint8_t flags; // bit 0: two-way
   uint8_t side;
-  uint32_t userId;
-  uint32_t extra;
+  uint64_t id; // the connection's node id; a navigation sector lists the same number beside the tile
 };
 static_assert(sizeof(OffMeshCon) == 40);
 
@@ -134,6 +133,29 @@ void BuildDerived(Tile &aTile);
 // become outer edges, and off-mesh connections follow their polygons to the new indices. Vertices
 // stay. Returns how many went; call BuildDerived after.
 int32_t CutPolys(Tile &aTile, const std::function<bool(const Tile &, const Poly &)> &aRemove);
+
+// The navmesh grid: square cells this wide, cell index = floor(position / width).
+inline constexpr float kCellSize = 32.4F;
+
+// A point in game space (the tile stores it as x, up, y).
+struct GamePoint {
+  float x, y, z;
+};
+
+// What MakeSlab builds.
+struct SlabSpec {
+  GamePoint center;       // the square's middle, at its height
+  float half = 0.0F;      // half its side, in metres
+  bool link = false;      // add an off-mesh connection from the centre to linkTo
+  GamePoint linkTo{};
+  bool twoWay = false;
+  uint64_t linkId = 0;
+};
+
+// A flat square of two triangles in one cell, with an optional off-mesh connection, for the
+// people's mesh. The header's layer is left at 0 and the derived blocks are not built. Returns
+// false when the square or the link end leaves the cell.
+bool MakeSlab(const SlabSpec &aSpec, Tile &aOut, std::string &aError);
 
 // The bounding-volume tree over the ground polygons, as BuildDerived writes it.
 std::vector<BVNode> BuildBVTree(const Tile &aTile);
