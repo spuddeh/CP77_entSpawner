@@ -1,0 +1,55 @@
+cmake_minimum_required(VERSION 3.21)
+
+project(WorldBuilderNavmesh VERSION 0.1.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+# RED4ext plugins are loaded into the game process, so keep the CRT static: the game install must
+# not need a VC++ redistributable for this DLL to load.
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
+if (MSVC)
+    add_compile_options(/W4 /permissive- /utf-8)
+endif()
+
+# The tile format, with no game or SDK dependency, so it builds and tests anywhere.
+add_library(navtile STATIC src/tile/Tile.cpp)
+target_include_directories(navtile PUBLIC src)
+
+# Reads every tile buffer in a folder and writes it back: navtile_test <folder of .bin files>.
+add_executable(navtile_test test/navtile_test.cpp)
+target_link_libraries(navtile_test PRIVATE navtile)
+
+# RED4ext.SDK is used header-only. It defaults to the checkout WorldBuilderTools builds against.
+set(RED4EXT_SDK_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../WorldBuilder/vendor/RED4ext.SDK" CACHE PATH "RED4ext.SDK checkout")
+if (NOT EXISTS "${RED4EXT_SDK_DIR}/include/RED4ext/RED4ext.hpp")
+    message(FATAL_ERROR "RED4ext.SDK not found at ${RED4EXT_SDK_DIR}. Pass -DRED4EXT_SDK_DIR=<checkout>.")
+endif()
+
+add_library(WorldBuilderNavmesh SHARED
+    src/Main.cpp
+    src/Engine.cpp
+    src/LiveTiles.cpp
+    src/View.cpp
+)
+target_include_directories(WorldBuilderNavmesh PRIVATE "${RED4EXT_SDK_DIR}/include")
+target_link_libraries(WorldBuilderNavmesh PRIVATE navtile)
+target_compile_definitions(WorldBuilderNavmesh PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS)
+
+# RED4ext discovers plugins as red4ext/plugins/<dir>/<anything>.dll; the name is what shows up in
+# the RED4ext log, so keep it stable.
+set_target_properties(WorldBuilderNavmesh PROPERTIES
+    OUTPUT_NAME "WorldBuilderNavmesh"
+    PREFIX ""
+)
+
+# Drop the built DLL straight into the mod's deploy tree, so packing needs no extra copy step.
+set(WBN_DEPLOY_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../resources/red4ext/plugins/WorldBuilderNavmesh")
+
+add_custom_command(TARGET WorldBuilderNavmesh POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${WBN_DEPLOY_DIR}"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "$<TARGET_FILE:WorldBuilderNavmesh>" "${WBN_DEPLOY_DIR}/WorldBuilderNavmesh.dll"
+    COMMENT "Deploying WorldBuilderNavmesh.dll to resources/red4ext/plugins/WorldBuilderNavmesh"
+)

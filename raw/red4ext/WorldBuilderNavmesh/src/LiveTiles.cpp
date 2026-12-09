@@ -1,0 +1,234 @@
+// The tiles this tool has put into the running game's navmesh, and their buffers.
+#include "LiveTiles.hpp"
+
+#include "Engine.hpp"
+
+#include <cmath>
+#include <cstring>
+#include <memory>
+#include <mutex>
+#include <vector>
+
+namespace LiveTiles {
+
+namespace {
+
+// Highest layer tried in a cell before giving up.
+constexpr int kMaxLayer = 31;
+
+struct Held {
+  std::unique_ptr<uint8_t[]> buffer; // the live tile points into this
+  int agent;
+  int32_t x, y, layer;
+  std::vector<uint8_t> original; // the game's tile at this cell as first read, when this entry stands in its place
+  bool standIn = false;          // a copy of a game tile put back after a replacement: never removed
+};
+
+// The navmesh grid: square cells this wide.
+constexpr float kTileSize = 32.4F;
+
+std::mutex s_mutex;
+std::vector<Held> s_held;
+
+// The live tile that is this entry's, or null when the mesh no longer has it (a new world was
+// loaded, which builds a new mesh). The data pointer is the proof: a tile at the same cell and
+// layer with another buffer is someone else's.
+const void *Find(const void *aNavmesh, const Held &aHeld) {
+  const void *tile = Engine::TileAt(aNavmesh, aHeld.x, aHeld.y, aHeld.layer);
+  return tile && Engine::TileData(tile) == aHeld.buffer.get() ? tile : nullptr;
+}
+
+// Serialises the tile into a buffer of its own and adds it. On success the entry is held.
+uint32_t AddBytes(void *aNavmesh, const std::vector<uint8_t> &aBytes, Held aHeld, uint64_t &aRef) {
+  aHeld.buffer = std::make_unique<uint8_t[]>(aBytes.size());
+  std::memcpy(aHeld.buffer.get(), aBytes.data(), aBytes.size());
+  const uint32_t status = Engine::AddTile(aNavmesh, aHeld.buffer.get(), static_cast<int32_t>(aBytes.size()), &aRef);
+  if (!(status & 0x80000000U)) {
+    s_held.push_back(std::move(aHeld));
+  }
+  return status;
+}
+
+} // namespace
+
+std::string CutVanilla(float aX, float aY, float aZ, float aRadius, int aAgent) {
+  std::lock_guard guard(s_mutex);
+  Engine::ExclusiveLock lock;
+  void *navmesh = lock.Held() ? Engine::Navmesh(aAgent) : nullptr;
+  if (!navmesh) {
+    return "no navmesh: no world is loaded";
+  }
+  const int32_t tx = static_cast<int32_t>(std::floor(aX / kTileSize)), ty = static_cast<int32_t>(std::floor(aY / kTileSize));
+  const void *live = Engine::TileAt(navmesh, tx, ty, 0);
+  if (!live || !Engine::TileData(live) || Engine::TileDataSize(live) <= 0) {
+    return "no layer-0 tile in this cell";
+  }
+  // A layer-0 tile that is already this tool's (a cut, or a game tile put back) is cut again from
+  // the game's first bytes, which its entry holds.
+  auto mine = s_held.end();
+  for (auto it = s_held.begin(); it != s_held.end(); ++it) {
+    if (it->agent == aAgent && it->x == tx && it->y == ty && it->layer == 0 && Find(navmesh, *it) == live) {
+      mine = it;
+    }
+  }
+  const std::vector<uint8_t> original = mine != s_held.end()
+                                            ? mine->original
+                                            : std::vector<uint8_t>(Engine::TileData(live), Engine::TileData(live) + Engine::TileDataSize(live));
+  navtile::Tile tile;
+  std::string error;
+  if (!navtile::Parse(original, tile, error)) {
+    return "the game's tile does not parse: " + error;
+  }
+  const size_t before = tile.polys.size();
+  const int32_t cut = navtile::CutPolys(tile, [&](const navtile::Tile &t, const navtile::Poly &p) {
+    float x = 0, up = 0, y = 0;
+    for (int j = 0; j < p.vertCount; ++j) {
+      const navtile::Vert &v = t.verts[p.verts[j]];
+      x += v.x / p.vertCount, up += v.up / p.vertCount, y += v.y / p.vertCount;
+    }
+    return (x - aX) * (x - aX) + (y - aY) * (y - aY) < aRadius * aRadius && std::fabs(up - aZ) < 2.0F;
+  });
+  if (cut == 0) {
+    return "nothing to cut there";
+  }
+  navtile::BuildDerived(tile);
+  const std::string fault = navtile::Validate(tile);
+  if (!fault.empty()) {
+    return "cut tile is not sound: " + fault;
+  }
+
+  const uint32_t removed = Engine::RemoveTile(navmesh, Engine::TileRef(navmesh, live));
+  if (removed & 0x80000000U) {
+    return "removeTile of the game's tile failed";
+  }
+  if (mine != s_held.end()) {
+    s_held.erase(mine); // out of the mesh now, so its buffer can go
+  }
+  uint64_t ref = 0;
+  Held held{nullptr, aAgent, tx, ty, 0, original, false};
+  uint32_t status = AddBytes(navmesh, navtile::Serialize(tile), std::move(held), ref);
+  if (status & 0x80000000U) {
+    // Put a copy of the game's tile back so the cell is not left empty.
+    status = AddBytes(navmesh, original, Held{nullptr, aAgent, tx, ty, 0, original, true}, ref);
+    return status & 0x80000000U ? "addTile failed and the game's tile could not be put back" : "addTile of the cut tile failed; the game's tile is back";
+  }
+  char text[160];
+  snprintf(text, sizeof(text), "ok tile (%d, %d) layer 0: cut %d of %zu polygons, ref 0x%llX", tx, ty, cut, before,
+           static_cast<unsigned long long>(ref));
+  return text;
+}
+
+std::string Add(navtile::Tile aTile, int aAgent, int aFirstLayer) {
+  std::lock_guard guard(s_mutex);
+  Engine::ExclusiveLock lock;
+  void *navmesh = lock.Held() ? Engine::Navmesh(aAgent) : nullptr;
+  if (!navmesh) {
+    return "no navmesh: no world is loaded";
+  }
+  int layer = aFirstLayer;
+  while (layer <= kMaxLayer && Engine::TileAt(navmesh, aTile.header.x, aTile.header.y, layer)) {
+    ++layer;
+  }
+  if (layer > kMaxLayer) {
+    return "no free layer in this cell";
+  }
+  aTile.header.layer = layer;
+  navtile::BuildDerived(aTile);
+  const std::string fault = navtile::Validate(aTile);
+  if (!fault.empty()) {
+    return "tile is not sound: " + fault;
+  }
+  const std::vector<uint8_t> bytes = navtile::Serialize(aTile);
+  Held held{std::make_unique<uint8_t[]>(bytes.size()), aAgent, aTile.header.x, aTile.header.y, layer};
+  std::memcpy(held.buffer.get(), bytes.data(), bytes.size());
+
+  uint64_t ref = 0;
+  const uint32_t status = Engine::AddTile(navmesh, held.buffer.get(), static_cast<int32_t>(bytes.size()), &ref);
+  if (status & 0x80000000U) {
+    char text[64];
+    snprintf(text, sizeof(text), "addTile failed, status 0x%08X", status);
+    return text;
+  }
+  s_held.push_back(std::move(held));
+  char text[160];
+  snprintf(text, sizeof(text), "ok tile (%d, %d) layer %d, %zu bytes, %zu polygons, ref 0x%llX", aTile.header.x,
+           aTile.header.y, layer, bytes.size(), aTile.polys.size(), static_cast<unsigned long long>(ref));
+  return text;
+}
+
+std::string RemoveAll() {
+  std::lock_guard guard(s_mutex);
+  int removed = 0, gone = 0, failed = 0, restored = 0;
+  {
+    Engine::ExclusiveLock lock;
+    std::vector<Held> standIns;
+    for (auto it = s_held.begin(); it != s_held.end();) {
+      void *navmesh = lock.Held() ? Engine::Navmesh(it->agent) : nullptr;
+      const void *tile = navmesh ? Find(navmesh, *it) : nullptr;
+      if (!tile) {
+        ++gone; // not in any live mesh, so nothing points at the buffer
+        it = s_held.erase(it);
+        continue;
+      }
+      if (it->standIn) {
+        ++it;
+        continue;
+      }
+      const uint32_t status = Engine::RemoveTile(navmesh, Engine::TileRef(navmesh, tile));
+      if (status & 0x80000000U) {
+        ++failed; // still in the mesh: the buffer has to stay
+        ++it;
+        continue;
+      }
+      ++removed;
+      if (!it->original.empty()) {
+        Held standIn{std::make_unique<uint8_t[]>(it->original.size()), it->agent, it->x, it->y, it->layer, it->original, true};
+        std::memcpy(standIn.buffer.get(), it->original.data(), it->original.size());
+        uint64_t ref = 0;
+        const uint32_t back = Engine::AddTile(navmesh, standIn.buffer.get(), static_cast<int32_t>(it->original.size()), &ref);
+        if (back & 0x80000000U) {
+          ++failed;
+        } else {
+          ++restored;
+          standIns.push_back(std::move(standIn));
+        }
+      }
+      it = s_held.erase(it);
+    }
+    for (Held &standIn : standIns) {
+      s_held.push_back(std::move(standIn));
+    }
+  }
+  char text[120];
+  snprintf(text, sizeof(text), "%s removed %d, game tiles put back %d, already gone %d, failed %d",
+           failed == 0 ? "ok" : "fail", removed, restored, gone, failed);
+  return text;
+}
+
+std::set<const uint8_t *> OwnedBuffers() {
+  std::lock_guard guard(s_mutex);
+  std::set<const uint8_t *> out;
+  for (const Held &held : s_held) {
+    out.insert(held.buffer.get());
+  }
+  return out;
+}
+
+std::string Status() {
+  std::lock_guard guard(s_mutex);
+  int live = 0;
+  {
+    Engine::ExclusiveLock lock;
+    for (const Held &held : s_held) {
+      void *navmesh = lock.Held() ? Engine::Navmesh(held.agent) : nullptr;
+      if (navmesh && Find(navmesh, held)) {
+        ++live;
+      }
+    }
+  }
+  char text[96];
+  snprintf(text, sizeof(text), "held %zu, in the live mesh %d", s_held.size(), live);
+  return text;
+}
+
+} // namespace LiveTiles

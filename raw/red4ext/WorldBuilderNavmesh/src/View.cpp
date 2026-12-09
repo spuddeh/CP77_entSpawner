@@ -1,0 +1,344 @@
+// The live navmesh round a point, sorted into groups a viewer can draw.
+#include "View.hpp"
+
+#include "Engine.hpp"
+#include "LiveTiles.hpp"
+#include "tile/Tile.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <map>
+#include <numeric>
+#include <set>
+#include <unordered_map>
+
+namespace View {
+
+namespace {
+
+constexpr float kTileSize = 32.4F;
+constexpr int kMaxLayers = 32;
+constexpr uint32_t kNullLink = 0xFFFFFFFF;
+
+// Lines and fills sit this far above the surface they outline.
+constexpr float kLift = 0.03F;
+
+struct Seen {
+  Engine::LiveTile tile;
+  uint32_t poly;
+  int group = -1;
+};
+
+P3 Game(const navtile::Vert &aV, float aLift = kLift) { return {aV.x, aV.y, aV.up + aLift}; }
+
+uint64_t Key(const Engine::LiveTile &aTile, uint32_t aPoly) {
+  return (reinterpret_cast<uint64_t>(aTile.tile) << 20) ^ aPoly;
+}
+
+struct UnionFind {
+  std::vector<int> parent;
+  explicit UnionFind(size_t aSize) : parent(aSize) { std::iota(parent.begin(), parent.end(), 0); }
+  int Find(int aX) {
+    while (parent[static_cast<size_t>(aX)] != aX) {
+      parent[static_cast<size_t>(aX)] = parent[static_cast<size_t>(parent[static_cast<size_t>(aX)])];
+      aX = parent[static_cast<size_t>(aX)];
+    }
+    return aX;
+  }
+  void Join(int aA, int aB) { parent[static_cast<size_t>(Find(aA))] = Find(aB); }
+};
+
+std::string TileName(const navtile::Header &aH) {
+  char text[48];
+  snprintf(text, sizeof(text), "%d,%d,%d", aH.x, aH.y, aH.layer);
+  return text;
+}
+
+// Whether a point lies inside a triangle seen from above.
+bool Inside(const navtile::Vert &aA, const navtile::Vert &aB, const navtile::Vert &aC, float aX, float aY) {
+  const auto side = [&](const navtile::Vert &p, const navtile::Vert &q) {
+    return (q.x - p.x) * (aY - p.y) - (q.y - p.y) * (aX - p.x);
+  };
+  const float d0 = side(aA, aB), d1 = side(aB, aC), d2 = side(aC, aA);
+  return !((d0 < 0 || d1 < 0 || d2 < 0) && (d0 > 0 || d1 > 0 || d2 > 0));
+}
+
+} // namespace
+
+Build Make(const P3 &aCenter, float aRadius, float aHeight, int aAgent, Mode aMode, const P3 &aEye, float aBias) {
+  Build out;
+  // Read before the navigation lock is taken: LiveTiles takes its own lock first, then that one.
+  const std::set<const uint8_t *> owned = LiveTiles::OwnedBuffers();
+  Engine::SharedLock lock;
+  const void *navmesh = lock.Held() ? Engine::Navmesh(aAgent) : nullptr;
+  if (!navmesh) {
+    out.summary = "no navmesh: no world is loaded";
+    return out;
+  }
+  aRadius = std::clamp(aRadius, 1.0F, 150.0F);
+  const int tx0 = static_cast<int>(std::floor((aCenter.x - aRadius) / kTileSize));
+  const int tx1 = static_cast<int>(std::floor((aCenter.x + aRadius) / kTileSize));
+  const int ty0 = static_cast<int>(std::floor((aCenter.y - aRadius) / kTileSize));
+  const int ty1 = static_cast<int>(std::floor((aCenter.y + aRadius) / kTileSize));
+  const float r2 = aRadius * aRadius;
+
+  // Every ground polygon in range, and where each sits in the list.
+  std::vector<Seen> seen;
+  std::unordered_map<uint64_t, int> index;
+  std::vector<Engine::LiveTile> tiles;
+  for (int ty = ty0; ty <= ty1; ++ty) {
+    for (int tx = tx0; tx <= tx1; ++tx) {
+      Engine::LiveTile found[kMaxLayers];
+      const int n = Engine::TilesAt(navmesh, tx, ty, found, kMaxLayers);
+      for (int t = 0; t < n; ++t) {
+        const Engine::LiveTile &tile = found[t];
+        if (!tile || !tile.Polys() || !tile.Verts()) {
+          continue;
+        }
+        const navtile::Header &h = *tile.Header();
+        bool any = false;
+        for (int32_t i = 0; i < h.polyCount; ++i) {
+          const navtile::Poly &p = tile.Polys()[i];
+          if (p.Type() == 1 || p.vertCount != 3) {
+            continue;
+          }
+          bool isNear = false;
+          for (int j = 0; j < 3 && !isNear; ++j) {
+            if (p.verts[j] >= h.vertCount) {
+              break;
+            }
+            const navtile::Vert &v = tile.Verts()[p.verts[j]];
+            const float dx = v.x - aCenter.x, dy = v.y - aCenter.y;
+            isNear = dx * dx + dy * dy <= r2 && std::fabs(v.up - aCenter.z) <= aHeight;
+          }
+          if (isNear) {
+            index[Key(tile, static_cast<uint32_t>(i))] = static_cast<int>(seen.size());
+            seen.push_back({tile, static_cast<uint32_t>(i)});
+            any = true;
+          }
+        }
+        if (any) {
+          tiles.push_back(tile);
+        }
+      }
+    }
+  }
+
+  // Islands: polygons joined by any link, off-mesh connections included, among those in range.
+  UnionFind islands(seen.size());
+  if (aMode == Mode::Island) {
+    for (size_t s = 0; s < seen.size(); ++s) {
+      const Engine::LiveTile &tile = seen[s].tile;
+      // A walk over this polygon's links, and over the far side of any off-mesh connection it meets.
+      std::vector<std::pair<Engine::LiveTile, uint32_t>> from = {{tile, seen[s].poly}};
+      for (size_t f = 0; f < from.size() && f < 8; ++f) {
+        const Engine::LiveTile &ft = from[f].first;
+        const navtile::Header &fh = *ft.Header();
+        uint32_t link = ft.Polys()[from[f].second].firstLink;
+        for (int guard = 0; link != kNullLink && link < static_cast<uint32_t>(fh.maxLinkCount) && guard < 64; ++guard) {
+          const navtile::Link &l = ft.Links()[link];
+          link = l.next;
+          uint32_t poly = 0;
+          const Engine::LiveTile to = Engine::TileByRef(navmesh, l.ref, poly);
+          if (!to || poly >= static_cast<uint32_t>(to.Header()->polyCount)) {
+            continue;
+          }
+          if (to.Polys()[poly].Type() == 1) {
+            if (f == 0) {
+              from.push_back({to, poly}); // cross the connection: its other links are where it lands
+            }
+            continue;
+          }
+          const auto it = index.find(Key(to, poly));
+          if (it != index.end()) {
+            islands.Join(static_cast<int>(s), it->second);
+          }
+        }
+      }
+    }
+  }
+
+  // Sort into groups.
+  std::map<std::string, int> groupOf;
+  std::map<int, int> islandSize;
+  if (aMode == Mode::Island) {
+    for (size_t s = 0; s < seen.size(); ++s) {
+      ++islandSize[islands.Find(static_cast<int>(s))];
+    }
+  }
+  // Islands are named by size: island:1 is the largest.
+  std::map<int, int> islandRank;
+  {
+    std::vector<std::pair<int, int>> bySize(islandSize.begin(), islandSize.end());
+    std::sort(bySize.begin(), bySize.end(), [](const auto &a, const auto &b) { return a.second > b.second; });
+    for (size_t i = 0; i < bySize.size(); ++i) {
+      islandRank[bySize[i].first] = static_cast<int>(i) + 1;
+    }
+  }
+  for (size_t s = 0; s < seen.size(); ++s) {
+    const Engine::LiveTile &tile = seen[s].tile;
+    const navtile::Header &h = *tile.Header();
+    const navtile::Poly &p = tile.Polys()[seen[s].poly];
+    const bool tool = (owned.count(tile.Data()) != 0);
+    std::string key;
+    switch (aMode) {
+    case Mode::Area:
+      key = "area:" + std::to_string(p.Area());
+      break;
+    case Mode::Layer:
+      key = tool ? "tool:" + std::to_string(h.layer) : "layer:" + std::to_string(h.layer);
+      break;
+    case Mode::Tile:
+      key = "tile:" + TileName(h);
+      break;
+    case Mode::Island:
+      key = "island:" + std::to_string(islandRank[islands.Find(static_cast<int>(s))]);
+      break;
+    }
+    auto it = groupOf.find(key);
+    if (it == groupOf.end()) {
+      it = groupOf.emplace(key, static_cast<int>(out.groups.size())).first;
+      out.groups.push_back({key});
+    }
+    seen[s].group = it->second;
+    Group &g = out.groups[static_cast<size_t>(it->second)];
+    ++g.polys;
+    const navtile::Vert *v[3];
+    bool sound = true;
+    for (int j = 0; j < 3; ++j) {
+      sound = sound && p.verts[j] < h.vertCount;
+      v[j] = &tile.Verts()[sound ? p.verts[j] : 0];
+    }
+    if (!sound) {
+      continue;
+    }
+    for (int j = 0; j < 3; ++j) {
+      g.fill.push_back(Game(*v[j], kLift / 2));
+      const uint16_t nei = p.neis[j];
+      const bool shared = nei != 0;
+      // An edge two polygons of one tile share is drawn from the lower index only.
+      if (shared && !(nei & navtile::kExtLink) && static_cast<uint32_t>(nei - 1) < seen[s].poly) {
+        continue;
+      }
+      auto &lines = shared ? g.inner : g.outer;
+      lines.push_back(Game(*v[j]));
+      lines.push_back(Game(*v[(j + 1) % 3]));
+    }
+  }
+
+  // Tile labels, at the middle of what was read of each tile.
+  for (const Engine::LiveTile &tile : tiles) {
+    const navtile::Header &h = *tile.Header();
+    double x = 0, y = 0, z = 0;
+    int n = 0;
+    for (const Seen &s : seen) {
+      if (s.tile.tile == tile.tile) {
+        const navtile::Vert &v = tile.Verts()[tile.Polys()[s.poly].verts[0]];
+        x += v.x, y += v.y, z += v.up;
+        ++n;
+      }
+    }
+    if (n == 0) {
+      continue;
+    }
+    out.labels.push_back({static_cast<float>(x / n), static_cast<float>(y / n), static_cast<float>(z / n) + 1.5F});
+    char text[96];
+    snprintf(text, sizeof(text), "tile %d, %d  layer %d  %s  %d polys", h.x, h.y, h.layer,
+             (owned.count(tile.Data()) != 0) ? "tool" : "game", h.polyCount);
+    out.labelTexts.emplace_back(text);
+  }
+
+  // Off-mesh connections of the tiles in range.
+  for (const Engine::LiveTile &tile : tiles) {
+    const navtile::Header &h = *tile.Header();
+    for (int32_t i = 0; i < h.offMeshConCount; ++i) {
+      const navtile::OffMeshCon &c = tile.OffMeshCons()[i];
+      const float dx = c.pos[0] - aCenter.x, dy = c.pos[2] - aCenter.y;
+      if (dx * dx + dy * dy > r2 || std::fabs(c.pos[1] - aCenter.z) > aHeight || c.poly >= h.polyCount) {
+        continue;
+      }
+      const navtile::Poly &p = tile.Polys()[c.poly];
+      out.links.push_back({c.pos[0], c.pos[2], c.pos[1] + kLift});
+      out.links.push_back({c.pos[3], c.pos[5], c.pos[4] + kLift});
+      char text[128];
+      snprintf(text, sizeof(text), "%s  area %d  flags %d  radius %.1f  tile %s%s", (c.flags & 1) ? "two-way" : "one-way",
+               p.Area(), p.flags, c.radius, TileName(h).c_str(), p.flags == 0 ? "  off" : "");
+      out.linkTexts.emplace_back(text);
+    }
+  }
+
+  if (aBias > 0.0F) {
+    const auto toEye = [&](std::vector<P3> &aPoints) {
+      for (P3 &p : aPoints) {
+        const float dx = aEye.x - p.x, dy = aEye.y - p.y, dz = aEye.z - p.z;
+        const float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+        if (dist < 0.05F) {
+          continue;
+        }
+        const float move = std::max(0.01F, aBias * dist) / dist;
+        p.x += dx * move, p.y += dy * move, p.z += dz * move;
+      }
+    };
+    for (Group &g : out.groups) {
+      toEye(g.outer);
+      toEye(g.inner);
+      toEye(g.fill);
+    }
+  }
+
+  char text[160];
+  snprintf(text, sizeof(text), "ok %zu tiles, %zu polygons, %zu groups, %zu links", tiles.size(), seen.size(),
+           out.groups.size(), out.links.size() / 2);
+  out.summary = text;
+  return out;
+}
+
+std::string Probe(const P3 &aPoint, int aAgent) {
+  const std::set<const uint8_t *> owned = LiveTiles::OwnedBuffers();
+  Engine::SharedLock lock;
+  const void *navmesh = lock.Held() ? Engine::Navmesh(aAgent) : nullptr;
+  if (!navmesh) {
+    return "no navmesh";
+  }
+  const int tx = static_cast<int>(std::floor(aPoint.x / kTileSize)), ty = static_cast<int>(std::floor(aPoint.y / kTileSize));
+  Engine::LiveTile found[kMaxLayers];
+  const int n = Engine::TilesAt(navmesh, tx, ty, found, kMaxLayers);
+  float best = 2.0F; // the polygon nearest in height within this many metres
+  std::string out = "none";
+  for (int t = 0; t < n; ++t) {
+    const Engine::LiveTile &tile = found[t];
+    if (!tile || !tile.Polys() || !tile.Verts()) {
+      continue;
+    }
+    const navtile::Header &h = *tile.Header();
+    for (int32_t i = 0; i < h.polyCount; ++i) {
+      const navtile::Poly &p = tile.Polys()[i];
+      if (p.Type() == 1 || p.vertCount != 3 || p.verts[0] >= h.vertCount || p.verts[1] >= h.vertCount ||
+          p.verts[2] >= h.vertCount) {
+        continue;
+      }
+      const navtile::Vert &a = tile.Verts()[p.verts[0]], &b = tile.Verts()[p.verts[1]], &c = tile.Verts()[p.verts[2]];
+      if (!Inside(a, b, c, aPoint.x, aPoint.y)) {
+        continue;
+      }
+      // The triangle's height under the point, from its plane.
+      const float nx = (b.y - a.y) * (c.up - a.up) - (b.up - a.up) * (c.y - a.y);
+      const float ny = (b.up - a.up) * (c.x - a.x) - (b.x - a.x) * (c.up - a.up);
+      const float nz = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+      const float height = std::fabs(nz) < 1e-6F ? (a.up + b.up + c.up) / 3.0F
+                                                 : a.up - (nx * (aPoint.x - a.x) + ny * (aPoint.y - a.y)) / nz;
+      const float off = std::fabs(height - aPoint.z);
+      if (off < best) {
+        best = off;
+        char text[160];
+        snprintf(text, sizeof(text), "tile %d, %d  layer %d  %s  poly %d  area %d  flags %d  type %d  height %.2f", h.x, h.y,
+                 h.layer, (owned.count(tile.Data()) != 0) ? "tool" : "game", i, p.Area(), p.flags, p.Type(), height);
+        out = text;
+      }
+    }
+  }
+  return out;
+}
+
+} // namespace View
