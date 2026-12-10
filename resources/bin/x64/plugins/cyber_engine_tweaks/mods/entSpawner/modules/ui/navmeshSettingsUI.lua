@@ -6,8 +6,8 @@ local style = require("modules/ui/style")
 local navmeshSettingsUI = {}
 
 ---Surfaces a floor can be, with the navmesh area id each is written as.
-navmeshSettingsUI.surfaceLabels = { "Regular", "Road", "Pavement", "Stairs", "Terrain" }
-navmeshSettingsUI.surfaceAreaIds = { 3, 4, 5, 15, 1 }
+navmeshSettingsUI.surfaceLabels = { "Regular", "Road", "Pavement", "Stairs", "Terrain", "Crouchable", "Drones" }
+navmeshSettingsUI.surfaceAreaIds = { 3, 4, 5, 15, 1, 2, 16 }
 
 ---What a link can be, with the navmesh area id each is written as.
 navmeshSettingsUI.linkLabels = { "Join", "Door", "Ladder", "Jump", "Elevator" }
@@ -19,7 +19,7 @@ local colorByLabels = { "Area", "Layer", "Tile", "Island" }
 ---What the Settings tab's search matches this section on.
 navmeshSettingsUI.searchText = table.concat({
     "Navmesh",
-    "Drawing", "New floors are", "Keep a person's width from what is drawn", "New links are", "New links are two-way",
+    "Drawing", "New floors are", "Keep a person's width from what is drawn", "New links are", "New links are two-way", "Drone for tests",
     table.concat(navmeshSettingsUI.surfaceLabels, " "), table.concat(navmeshSettingsUI.linkLabels, " "),
     "Loaded navmesh view", "Show loaded navmesh", "Draw flat on the screen", "Agent", "Color by", "Radius", "Height", "Refresh",
     "Fill", "Inner edges", "Labels", "Links", "Outline width in the world", "Outline width when flat", "Fill opacity", "Inner edge opacity", "Label size"
@@ -86,6 +86,13 @@ function navmeshSettingsUI.draw()
         "On: click along the walls, and the floor is pulled in so NPCs do not walk into them.\nOff: the floor is exactly what was clicked.")
     valueCombo("New links are", "navmeshNewLinkArea", navmeshSettingsUI.linkLabels, navmeshSettingsUI.linkAreaIds,
         "What a link stands for when it is drawn. Join is a plain connection between two pieces of navmesh.")
+    ImGui.SetNextItemWidth(260 * style.viewSize)
+    local record, edited = ImGui.InputTextWithHint("Drone for tests", "Character.", settings.navmeshDroneRecord, 128)
+    if edited then
+        settings.navmeshDroneRecord = record
+        settings.save()
+    end
+    style.tooltip("The TweakDB record of the drone Test walk sends.")
     checkbox("New links are two-way", "navmeshNewTwoWay", "Off: a link only runs from its first click to its second, as for a drop.")
     style.sectionHeaderEnd()
 
