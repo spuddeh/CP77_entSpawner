@@ -17,9 +17,9 @@ local indexOf = navmeshSettingsUI.indexOf
 local newName = ""
 
 local STEPS = {
-    "Auto fill: click ground that has no navmesh. The floor is drawn for you and linked to what is there.",
-    "Fix it by hand: draw a Floor or a Cut-out corner by corner, or a Link with two clicks.",
-    "Right click undoes. Exit when done: everything is saved and goes out with the next export."
+    "Door: click a door that NPCs cannot get through. It gets the link the game gives its own doors.",
+    "Floor, Cut-out, Link: draw by hand where the game has no navmesh, or where yours should differ.",
+    "Test walk: click two points and an NPC walks between them. Right click undoes in every tool."
 }
 
 local function drawEdit()
