@@ -29,6 +29,10 @@ target_link_libraries(navtile_slab PRIVATE navtile)
 add_executable(navbuild_test test/navbuild_test.cpp)
 target_link_libraries(navbuild_test PRIVATE navtile)
 
+# Builds one rectangular floor with a link and writes its tiles to files.
+add_executable(navbuild_rect test/navbuild_rect.cpp)
+target_link_libraries(navbuild_rect PRIVATE navtile)
+
 # RED4ext.SDK is used header-only. It defaults to the checkout WorldBuilderTools builds against.
 set(RED4EXT_SDK_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../WorldBuilder/vendor/RED4ext.SDK" CACHE PATH "RED4ext.SDK checkout")
 if (NOT EXISTS "${RED4EXT_SDK_DIR}/include/RED4ext/RED4ext.hpp")
