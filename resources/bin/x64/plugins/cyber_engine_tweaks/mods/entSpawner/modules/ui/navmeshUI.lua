@@ -150,6 +150,13 @@ function navmeshUI.collectSource()
     return navmeshSource.collect(spawnedUI.root)
 end
 
+---Turns the viewer on or off, as the tab's checkbox does.
+---@param state boolean
+function navmeshUI.setViewerShown(state)
+    settings.navmeshShow = state == true
+    settings.save()
+end
+
 function navmeshUI.draw()
     drawProject()
     drawViewerSettings()
