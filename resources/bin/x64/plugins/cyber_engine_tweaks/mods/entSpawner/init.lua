@@ -222,7 +222,7 @@ function spawner:new()
         bendedCollisionPreview.onDraw(self.runtimeData.cetOpen)
         local inWorld = self.runtimeData.inGame and not self.runtimeData.inMenu and not self.GameUI.IsLoading()
         navmeshViewer.onDraw(inWorld)
-        if inWorld then navmeshEditor.onDraw() end
+        if inWorld then navmeshEditor.onDraw(self.runtimeData.cetOpen) end
 
         if self.runtimeData.cetOpen then
             self.editor.onDraw()

@@ -14,7 +14,7 @@ struct Area {
   std::vector<navtile::GamePoint> corners; // in order round the outline, either way
   bool cutOut = false;
   uint8_t areaId = 3;      // the surface, for a floor
-  bool shrinkEdges = true; // pull a floor's outline in by the agent's radius
+  bool shrinkEdges = true; // move the outline by the agent's radius: a floor in, a cut-out out
 };
 
 // A connection between two places no floor joins.

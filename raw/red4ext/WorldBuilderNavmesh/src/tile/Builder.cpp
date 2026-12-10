@@ -37,6 +37,9 @@ using Poly = std::vector<P2>;
 constexpr double kMinArea = 1e-5;
 // Positions closer than this (metres) are one vertex.
 constexpr double kWeld = 1e-3;
+// Vertices at one spot closer in height than this (metres) are one vertex: a step an agent
+// climbs without a link, so the floors either side of a kerb are joined.
+constexpr double kWeldHeight = 0.45;
 // A floor is one plane. A corner further than this (metres) from it gets the user told.
 constexpr double kMaxOffPlane = 0.15;
 // A vertex this close to an edge (metres) lies on it.
@@ -241,17 +244,20 @@ struct Cell {
   };
   std::vector<V> verts;
   std::vector<T> tris;
-  std::map<std::tuple<long long, long long, long long>, int> index;
+  std::map<std::pair<long long, long long>, std::vector<int>> index;
 
+  // Two floors that meet along an edge each give its corners their own plane's height. Within
+  // kWeldHeight they are one vertex, and the floors are joined.
   int Vertex(double aX, double aY, double aZ) {
-    const auto key = std::make_tuple(std::llround(aX / kWeld), std::llround(aY / kWeld), std::llround(aZ / 0.01));
-    const auto it = index.find(key);
-    if (it != index.end()) {
-      return it->second;
+    auto &stack = index[{std::llround(aX / kWeld), std::llround(aY / kWeld)}];
+    for (const int v : stack) {
+      if (std::fabs(verts[v].z - aZ) <= kWeldHeight) {
+        return v;
+      }
     }
     verts.push_back({aX, aY, aZ});
-    index[key] = static_cast<int>(verts.size()) - 1;
-    return index[key];
+    stack.push_back(static_cast<int>(verts.size()) - 1);
+    return stack.back();
   }
 };
 
@@ -382,9 +388,9 @@ Result Build(const std::vector<Area> &aAreas, const std::vector<Link> &aLinks, c
       result.issues.push_back(area.name + " has an outline that crosses itself and was left out.");
       continue;
     }
-    // A floor loses a strip the width of a person; a cut-out gains one, so NPCs keep that far from it.
-    const bool move = area.cutOut || area.shrinkEdges;
-    if (move) {
+    // With shrinkEdges a floor loses a strip the width of a person and a cut-out gains one, so
+    // NPCs keep that far from the outline. Without it the outline is where NPC centres may go.
+    if (area.shrinkEdges) {
       Poly moved;
       if (Offset(o.poly, area.cutOut ? -aSettings.agentRadius : aSettings.agentRadius, moved)) {
         o.poly = moved;

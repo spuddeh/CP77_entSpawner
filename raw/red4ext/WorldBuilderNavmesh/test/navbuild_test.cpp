@@ -161,12 +161,12 @@ int main() {
   Check("negative cells", navbuild::Build({Rect("floor", -37.4F, -15, -27.4F, -5, 10)}, {}, settings), 100, 2, 0, 0);
   // The cut-out grows by the agent's radius on every side: 2 m becomes 2.6 m.
   Check("cut-out in the middle",
-        navbuild::Build({Rect("floor", 5, 5, 15, 15, 10), Rect("pillar", 9, 9, 11, 11, 10, false, true)}, {}, settings), 100 - 2.6 * 2.6, 1,
+        navbuild::Build({Rect("floor", 5, 5, 15, 15, 10), Rect("pillar", 9, 9, 11, 11, 10, true, true)}, {}, settings), 100 - 2.6 * 2.6, 1,
         0, 0);
   Check("cut-out on another storey",
-        navbuild::Build({Rect("floor", 5, 5, 15, 15, 10), Rect("pillar", 9, 9, 11, 11, 14, false, true)}, {}, settings), 100, 1, 0, 0);
+        navbuild::Build({Rect("floor", 5, 5, 15, 15, 10), Rect("pillar", 9, 9, 11, 11, 14, true, true)}, {}, settings), 100, 1, 0, 0);
   Check("cut-out across the edge",
-        navbuild::Build({Rect("floor", 5, 5, 15, 15, 10), Rect("bite", 13, 8, 18, 12, 10, false, true)}, {}, settings), 100 - 2.3 * 4.6, 1,
+        navbuild::Build({Rect("floor", 5, 5, 15, 15, 10), Rect("bite", 13, 8, 18, 12, 10, true, true)}, {}, settings), 100 - 2.3 * 4.6, 1,
         0, 0);
   Check("two floors overlapping", navbuild::Build({Rect("a", 5, 5, 15, 15, 10), Rect("b", 10, 10, 20, 20, 10)}, {}, settings), 175, 1, 0, 0);
   Check("two floors side by side", navbuild::Build({Rect("a", 5, 5, 15, 15, 10), Rect("b", 15, 7, 25, 12, 10)}, {}, settings), 150, 1, 0, 0);
@@ -185,6 +185,33 @@ int main() {
     ramp.corners = {{5, 5, 10}, {15, 5, 10}, {15, 15, 13}, {5, 15, 13}};
     const navbuild::Result r = navbuild::Build({ramp, Rect("landing", 5, 15, 15, 20, 13)}, {}, settings);
     Check("ramp into a landing", r, 150, 1, 0, 0);
+  }
+  Check("cut-out kept as drawn",
+        navbuild::Build({Rect("floor", 5, 5, 15, 15, 10), Rect("pillar", 9, 9, 11, 11, 10, false, true)}, {}, settings), 100 - 2 * 2, 1, 0, 0);
+  {
+    // A kerb: the pavement is 30 cm above the road, a step an agent climbs.
+    const navbuild::Result r = navbuild::Build({Rect("road", 5, 5, 15, 10, 10), Rect("pavement", 5, 10, 15, 15, 10.3F)}, {}, settings);
+    Check("road and pavement over a kerb", r, 100, 1, 0, 0);
+    int open = 0;
+    for (const navtile::Tile &tile : r.tiles) {
+      for (const navtile::Poly &p : tile.polys) {
+        for (int j = 0; j < 3; ++j) {
+          open += p.neis[j] == 0 ? 1 : 0;
+        }
+      }
+    }
+    // Joined, the only edges with no neighbour are on the outline: 4 sides, the long ones split at the kerb.
+    std::printf("%s kerb joins the two floors: %d open edges (want 6)\n", open == 6 ? "ok  " : "FAIL", open);
+    s_failed += open == 6 ? 0 : 1;
+  }
+  {
+    // The landing sits 8 cm above the ramp's top edge, as two measured floors do.
+    Area ramp;
+    ramp.name = "ramp";
+    ramp.shrinkEdges = false;
+    ramp.corners = {{5, 5, 10}, {15, 5, 10}, {15, 15, 13}, {5, 15, 13}};
+    const navbuild::Result r = navbuild::Build({ramp, Rect("landing", 5, 15, 15, 20, 13.08F)}, {}, settings);
+    Check("ramp into a landing 8 cm off", r, 150, 1, 0, 0);
   }
   {
     Link on{"door", {10, 10, 10}, {10, 2, 10}, true, 0.5F, 10, 42};

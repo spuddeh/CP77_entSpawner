@@ -1,6 +1,7 @@
----Drawing navmesh by clicking in the world, in editor mode's free camera. Floors and cut-outs are
----outlines clicked corner by corner, each corner at the height of what was clicked; a link is two
----clicks. Every change is built into the running game's navmesh straight away.
+---Drawing navmesh by clicking in the world, from first person or editor mode's free camera.
+---Floors and cut-outs are outlines clicked corner by corner, each corner at the height of what was
+---clicked; a link is two clicks; Suggest measures the ground round a click. Every change is built
+---into the running game's navmesh straight away.
 
 local input = require("modules/utils/core/input")
 local editor = require("modules/utils/editor/editor")
@@ -8,11 +9,14 @@ local overlay = require("modules/utils/navmesh/navmeshOverlay")
 local colors = require("modules/utils/navmesh/navmeshColors")
 local document = require("modules/utils/navmesh/navmeshDocument")
 local builder = require("modules/utils/navmesh/navmeshBuilder")
+local suggest = require("modules/utils/navmesh/navmeshSuggest")
+local settings = require("modules/utils/core/settings")
+local style = require("modules/ui/style")
 
 local navmeshEditor = {}
 
 ---Tools of the editor.
-navmeshEditor.tools = { select = "select", floor = "floor", cut = "cut", link = "link" }
+navmeshEditor.tools = { select = "select", floor = "floor", cut = "cut", link = "link", suggest = "suggest" }
 
 ---Whether the viewport belongs to the navmesh editor.
 navmeshEditor.enabled = false
@@ -51,7 +55,22 @@ local SHAPE_PICK_HEIGHT = 2
 local PENDING_COLOR = { 0, 255, 178 }
 local SELECTED_COLOR = { 255, 255, 255 }
 
+---The tools in toolbar order, with what each one's clicks do.
+navmeshEditor.toolList = {
+    { id = "select", icon = "CursorDefault", label = "Select",
+      hint = "Click a shape, a corner or a link end. Drag a corner to move it. Delete removes it. Right click clears the selection." },
+    { id = "floor", icon = "VectorPolygon", label = "Floor",
+      hint = "Click the corners of a floor. Right click undoes the last corner. Enter, or a click on the first corner, finishes." },
+    { id = "cut", icon = "ContentCut", label = "Cut-out",
+      hint = "Click the corners of a hole in the floor. Right click undoes the last corner. Enter, or a click on the first corner, finishes." },
+    { id = "link", icon = "TransitConnectionVariant", label = "Link",
+      hint = "Click where the link starts, then where it ends. Right click undoes the first click." },
+    { id = "suggest", icon = "AutoFix", label = "Suggest",
+      hint = "Click the ground. The floor round it is measured and drawn for you, with cut-outs and links. Right click removes the last suggestion." }
+}
+
 local dragging = false
+local toolbarHovered = false
 local dragRebuildAt = 0
 local builtRevision = -1
 local opened = false
@@ -61,17 +80,15 @@ function navmeshEditor.isActive()
     return navmeshEditor.enabled
 end
 
----Turns the navmesh editor on or off. Turning it on enters editor mode for its free camera.
+---Turns the navmesh editor on or off. It works from first person and from editor mode's free
+---camera alike.
 ---@param state boolean
 function navmeshEditor.setEnabled(state)
     navmeshEditor.enabled = state == true
     navmeshEditor.pending = {}
     navmeshEditor.linkStart = nil
     dragging = false
-
-    if navmeshEditor.enabled and not editor.active then
-        editor.toggle(true)
-    end
+    suggest.cancel()
 end
 
 ---@param tool string One of `navmeshEditor.tools`.
@@ -80,6 +97,7 @@ function navmeshEditor.setTool(tool)
     navmeshEditor.pending = {}
     navmeshEditor.linkStart = nil
     dragging = false
+    suggest.cancel()
 end
 
 ---Finishes the outline being drawn, when it has at least three corners.
@@ -186,8 +204,12 @@ local function selectedPoint()
     return nil
 end
 
-local function updateOutlineTool(ctx, clicked, mouseX, mouseY)
+local function updateOutlineTool(ctx, clicked, undo, mouseX, mouseY)
     local pending = navmeshEditor.pending
+
+    if undo then
+        table.remove(pending)
+    end
 
     if clicked and navmeshEditor.cursor then
         -- A click back on the first corner closes the outline.
@@ -207,7 +229,11 @@ local function updateOutlineTool(ctx, clicked, mouseX, mouseY)
     end
 end
 
-local function updateLinkTool(clicked)
+local function updateLinkTool(clicked, undo)
+    if undo then
+        navmeshEditor.linkStart = nil
+    end
+
     if clicked and navmeshEditor.cursor then
         if not navmeshEditor.linkStart then
             navmeshEditor.linkStart = navmeshEditor.cursor
@@ -223,7 +249,24 @@ local function updateLinkTool(clicked)
     end
 end
 
-local function updateSelectTool(ctx, clicked, mouseX, mouseY)
+local function updateSuggestTool(clicked, undo)
+    if clicked and navmeshEditor.cursor and not suggest.running then
+        suggest.start(navmeshEditor.cursor)
+    elseif undo then
+        if suggest.running then
+            suggest.cancel()
+        elseif document.removeLastBatch() then
+            navmeshEditor.selected = nil
+            suggest.status = "Removed the last suggestion."
+        end
+    end
+end
+
+local function updateSelectTool(ctx, clicked, undo, mouseX, mouseY)
+    if undo then
+        navmeshEditor.selected = nil
+    end
+
     if clicked then
         navmeshEditor.selected = pick(ctx, mouseX, mouseY)
         dragging = selectedPoint() ~= nil
@@ -250,9 +293,9 @@ local function updateSelectTool(ctx, clicked, mouseX, mouseY)
     end
 end
 
----Called by the editor every frame while this tool has the viewport.
-function navmeshEditor.update()
-    local hovered = input.context.viewport.hovered == true
+---Reads the cursor and the mouse for the current tool.
+local function update()
+    local hovered = input.context.viewport.hovered == true and not toolbarHovered
     navmeshEditor.cursor = nil
 
     if hovered then
@@ -267,17 +310,69 @@ function navmeshEditor.update()
     if not ctx then return end
 
     local mouseX, mouseY = ImGui.GetMousePos()
-    local clicked = hovered and ImGui.IsMouseClicked(ImGuiMouseButton.Left) and not input.isUIInputActive()
+    local free = hovered and not input.isUIInputActive()
+    local clicked = free and ImGui.IsMouseClicked(ImGuiMouseButton.Left)
+    local undo = free and ImGui.IsMouseClicked(ImGuiMouseButton.Right)
 
     if not hovered and not dragging then return end
 
     if navmeshEditor.tool == navmeshEditor.tools.link then
-        updateLinkTool(clicked)
+        updateLinkTool(clicked, undo)
     elseif navmeshEditor.tool == navmeshEditor.tools.select then
-        updateSelectTool(ctx, clicked, mouseX, mouseY)
+        updateSelectTool(ctx, clicked, undo, mouseX, mouseY)
+    elseif navmeshEditor.tool == navmeshEditor.tools.suggest then
+        updateSuggestTool(clicked, undo)
     else
-        updateOutlineTool(ctx, clicked, mouseX, mouseY)
+        updateOutlineTool(ctx, clicked, undo, mouseX, mouseY)
     end
+end
+
+---The bar of tools at the top of the screen, with the way out of the editor on it.
+local function drawToolbar()
+    local width = GetDisplayResolution()
+    ImGui.SetNextWindowPos(width / 2, 40 * style.viewSize, ImGuiCond.FirstUseEver, 0.5, 0)
+
+    toolbarHovered = false
+    if ImGui.Begin("Navmesh editor##wbNavmeshToolbar", ImGuiWindowFlags.AlwaysAutoResize + ImGuiWindowFlags.NoCollapse) then
+        toolbarHovered = ImGui.IsWindowHovered(ImGuiHoveredFlags.ChildWindows + ImGuiHoveredFlags.AllowWhenBlockedByActiveItem)
+
+        local hint = ""
+        for _, tool in ipairs(navmeshEditor.toolList) do
+            local _, picked = style.toggleButton(IconGlyphs[tool.icon] .. " " .. tool.label .. "##wbNavmeshTool", navmeshEditor.tool == tool.id)
+            if picked then
+                navmeshEditor.setTool(tool.id)
+            end
+            style.tooltip(tool.hint)
+            ImGui.SameLine()
+            if navmeshEditor.tool == tool.id then hint = tool.hint end
+        end
+
+        local _, camera = style.toggleButton(IconGlyphs.CameraControl .. " Free camera##wbNavmeshCamera", editor.active)
+        if camera then
+            editor.toggle(not editor.active)
+        end
+        style.tooltip("On: fly round with World Builder's editor camera.\nOff: draw from first person, where V stands.")
+        ImGui.SameLine()
+
+        local _, shown = style.toggleButton(IconGlyphs.EyeOutline .. " Loaded navmesh##wbNavmeshShow", settings.navmeshShow)
+        if shown then
+            settings.navmeshShow = not settings.navmeshShow
+            settings.save()
+        end
+        style.tooltip("Draw the navmesh the game has loaded round you, yours included.")
+        ImGui.SameLine()
+
+        if ImGui.Button(IconGlyphs.ExitToApp .. " Exit##wbNavmeshExit") then
+            navmeshEditor.setEnabled(false)
+        end
+        style.tooltip("Leave the navmesh editor. What you drew stays, saved and built.")
+
+        style.styledTextWrapped(hint, style.mutedColor)
+        if navmeshEditor.tool == navmeshEditor.tools.suggest and suggest.status ~= "" then
+            style.styledTextWrapped(suggest.status, style.regularColor)
+        end
+    end
+    ImGui.End()
 end
 
 ---Line pairs round a list of points, closed when `closed` is set.
@@ -347,9 +442,10 @@ local function drawPending(ctx)
     end
 end
 
----Called every frame in the world. Builds a changed document into the game's navmesh, and draws
----the document while the editor is on.
-function navmeshEditor.onDraw()
+---Called every frame in the world. Builds a changed file into the game's navmesh, and while the
+---editor is on draws the file and, with the CET overlay open, takes the mouse.
+---@param overlayOpen boolean Whether the CET overlay is open.
+function navmeshEditor.onDraw(overlayOpen)
     if not opened then
         -- The file is read on the first frame in the world, so what was drawn last session is built again.
         opened = true
@@ -357,6 +453,7 @@ function navmeshEditor.onDraw()
     end
 
     document.tick()
+    suggest.tick()
 
     if document.revision ~= builtRevision and builder.available() then
         builtRevision = document.revision
@@ -368,12 +465,11 @@ function navmeshEditor.onDraw()
 
     if not navmeshEditor.enabled then return end
 
-    if not editor.active then
-        -- Closing the CET overlay only suspends editor mode; leaving it for good leaves the navmesh editor too.
-        if not editor.suspendState then
-            navmeshEditor.setEnabled(false)
-        end
-        return
+    if overlayOpen then
+        drawToolbar()
+        if navmeshEditor.enabled then update() end
+    else
+        navmeshEditor.cursor = nil
     end
 
     local ctx = overlay.begin(1e6, 2e6)
