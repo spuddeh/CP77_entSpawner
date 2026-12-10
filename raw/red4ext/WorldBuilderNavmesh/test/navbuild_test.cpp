@@ -193,6 +193,13 @@ int main() {
     Link nowhere{"lost", {100, 100, 10}, {110, 100, 10}, true, 0.5F, 3, 45};
     Check("links", navbuild::Build({Rect("floor", 5, 5, 15, 15, 10)}, {on, turned, oneWayOff, nowhere}, settings), 100, 1, 2, 2);
   }
+  {
+    Area twisted;
+    twisted.name = "twisted";
+    twisted.shrinkEdges = false;
+    twisted.corners = {{5, 5, 10}, {15, 5, 10}, {15, 15, 10}, {5, 15, 12}};
+    Check("corners not on one plane", navbuild::Build({twisted}, {}, settings), 100, 1, 0, 1);
+  }
   Check("too narrow to shrink", navbuild::Build({Rect("ledge", 5, 5, 15, 5.4F, 10, true)}, {}, settings), 4, 1, 0, 1);
   {
     Area bow;

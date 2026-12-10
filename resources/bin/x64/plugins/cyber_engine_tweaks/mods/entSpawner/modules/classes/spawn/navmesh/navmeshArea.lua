@@ -38,12 +38,14 @@ function navmeshArea:new()
     o.spawnDataPath = "data/spawnables/navmesh/area/"
     o.modulePath = "navmesh/navmeshArea"
     o.node = "---"
-    o.description = "A floor NPCs can walk, or a hole cut out of one. The outline markers are its corners, each at the floor's height."
+    o.description = "A floor NPCs can walk, or a hole cut out of one. The outline markers are its corners, each at the floor's height there, so a ramp or a flight of stairs is an outline whose markers climb."
     o.previewNote = "Built into navmesh tiles from the Navmesh tab."
     o.icon = IconGlyphs.VectorPolygon
 
     o.noExport = true
     o.wantsViewportOverlayWhenUnspawned = true
+    -- A floor follows the ground: a ramp or a flight of stairs has corners at different heights.
+    o.outlineFreeHeight = true
 
     o.kind = navmeshArea.kinds.walkable
     o.surface = 0

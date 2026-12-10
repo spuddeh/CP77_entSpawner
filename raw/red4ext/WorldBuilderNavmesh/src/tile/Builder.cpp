@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdio>
 #include <map>
 #include <tuple>
 
@@ -36,6 +37,8 @@ using Poly = std::vector<P2>;
 constexpr double kMinArea = 1e-5;
 // Positions closer than this (metres) are one vertex.
 constexpr double kWeld = 1e-3;
+// A floor is one plane. A corner further than this (metres) from it gets the user told.
+constexpr double kMaxOffPlane = 0.15;
 // A vertex this close to an edge (metres) lies on it.
 constexpr double kOnEdge = 1.5e-3;
 
@@ -362,8 +365,15 @@ Result Build(const std::vector<Area> &aAreas, const std::vector<Link> &aLinks, c
       continue;
     }
     Outline o{&area, {}, FitPlane(area.corners)};
+    double offPlane = 0;
     for (const GamePoint &p : area.corners) {
       o.poly.push_back({p.x, p.y});
+      offPlane = std::max(offPlane, std::fabs(o.plane.Z({p.x, p.y}) - p.z));
+    }
+    if (offPlane > kMaxOffPlane) {
+      char text[96];
+      snprintf(text, sizeof(text), " is not flat: a corner is %.2f m off the plane the others make. Split it into flat pieces.", offPlane);
+      result.issues.push_back(area.name + text);
     }
     if (SignedArea(o.poly) < 0) {
       std::reverse(o.poly.begin(), o.poly.end());
