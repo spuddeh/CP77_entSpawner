@@ -136,6 +136,41 @@ local function relabel(cells, label, regions, minCells)
     return out, outRegions, dropped
 end
 
+---Gives the cells of groups below `minCells` to the region beside them. A bump in the ground is
+---off its neighbours' plane but still ground a person walks, so it joins the floor round it.
+local function absorbSmall(cells, label, regions, minCells)
+    local parts, partRegions = relabel(cells, label, regions, 1)
+    local pending = {}
+
+    for k, part in pairs(parts) do
+        if partRegions[part].count < minCells then
+            pending[#pending + 1] = k
+            label[k] = nil
+        end
+    end
+    table.sort(pending)
+
+    local changed = true
+    while changed do
+        changed = false
+        local left = {}
+        for _, k in ipairs(pending) do
+            local cell = cells[k]
+            local taken = nil
+            for _, side in ipairs(SIDES) do
+                taken = taken or label[key(cell.i + side.di, cell.j + side.dj)]
+            end
+            if taken then
+                label[k] = taken
+                changed = true
+            else
+                left[#left + 1] = k
+            end
+        end
+        pending = left
+    end
+end
+
 ---Labels the unwalkable cells that floor surrounds, each joined group with its own negative
 ---number. Cells the outside reaches keep no label.
 local function labelObstacles(cells, label)
@@ -400,8 +435,10 @@ function navmeshOutline.build(cells, ledges, opts)
     local result = { floors = {}, cuts = {}, links = {}, dropped = 0 }
 
     local label, regions = segment(cells, step, opts)
+    local minCells = math.max(1, math.ceil(opts.minArea / (step * step)))
+    absorbSmall(cells, label, regions, minCells)
     removePinches(cells, label)
-    label, regions, result.dropped = relabel(cells, label, regions, math.max(1, math.ceil(opts.minArea / (step * step))))
+    label, regions, result.dropped = relabel(cells, label, regions, minCells)
     if #regions == 0 then return result end
 
     local obstacleCells = labelObstacles(cells, label)

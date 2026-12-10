@@ -117,8 +117,7 @@ local function expand(k)
 end
 
 ---The cells a person's centre can be on: every way to the eight cells round them is open.
-local function standable()
-    local s = state
+local function standable(s)
     local kept = {}
 
     local function open(a, b)
@@ -148,7 +147,7 @@ local function finish()
     navmeshSuggest.running = false
 
     local options = navmeshSuggest.options
-    local result = outline.build(standable(), options.links and s.ledges or {}, {
+    local result = outline.build(standable(s), options.links and s.ledges or {}, {
         step = STEP, originX = s.ox, originY = s.oy,
         sameFacing = 0.985, planeTolerance = 0.12,
         minArea = options.minArea, simplify = 0.75,
