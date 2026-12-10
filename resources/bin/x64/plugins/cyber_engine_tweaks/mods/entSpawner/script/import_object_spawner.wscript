@@ -474,6 +474,143 @@ const addNavmeshSector = (block, navmesh, root) => {
 	wkit.SaveToProject(`${root}/sectors/${sectorName}.streamingsector`, wkit.JsonToCR2W(JSON.stringify(sector)))
 }
 
+const NAVMESH_GAME_SECTOR_FOLDER = "base\\worlds\\03_night_city\\_compiled\\default\\"
+
+// Writes the game's own navmesh resources that the export changed. Each one becomes a sector of
+// the mod holding the game's resource with the edited tiles put in, and the game's node for that
+// resource is listed for deletion, so the copy loads in its place. Returns the entries for the
+// .xl file's streaming.sectors
+const addGameNavmesh = (block, gameTiles, root) => {
+	let resources = new Map()
+	gameTiles.forEach((tile) => {
+		if (!resources.has(tile.resource)) {
+			resources.set(tile.resource, { key: tile.resource, sector: tile.sector, row: tile.row, expectedNodes: tile.expectedNodes, tiles: [] })
+		}
+		resources.get(tile.resource).tiles.push(tile)
+	})
+
+	let deletions = new Map()
+
+	resources.forEach((entry) => {
+		const gamePath = `${NAVMESH_GAME_SECTOR_FOLDER}${entry.sector}.streamingsector`
+		const file = wkit.GetFileFromArchive(gamePath, OpenAs.GameFile)
+		if (file == null) {
+			Logger.Error(`Navmesh: the game's sector ${gamePath} was not found, so its changes were left out.`)
+			return
+		}
+
+		let sector = JSON.parse(wkit.GameFileToJson(file))
+		let root_ = sector.Data.RootChunk
+		if (root_.nodeData.Data.length !== entry.expectedNodes) {
+			Logger.Error(`Navmesh: ${gamePath} has ${root_.nodeData.Data.length} nodes, the export expected ${entry.expectedNodes}. Its changes were left out.`)
+			return
+		}
+
+		// Keep the one node, its row and its resource
+		let row = root_.nodeData.Data[entry.row]
+		let node = root_.nodes[parseInt(row.nodeIdx)]
+		const gameResource = node.Data.navigationTileResource.DepotPath.$value
+		let embedded = sector.Data.EmbeddedFiles.find((e) => e.FileName.$value === gameResource)
+		if (embedded === undefined) {
+			Logger.Error(`Navmesh: ${gamePath} does not hold ${gameResource}. Its changes were left out.`)
+			return
+		}
+
+		const path = `${root}/navigation/navigation_${entry.key}.navmesh`
+		const depotPath = { "$type": "ResourcePath", "$storage": "string", "$value": path }
+		node.Data.navigationTileResource.DepotPath = depotPath
+		node.Data.debugName.$value = `navNode_${root}_${entry.key}`
+		node.Data.sourcePrefabHash = "0"
+		row.nodeIdx = "0"
+		row.patchedNode.$value = "0"
+		root_.nodes = [node]
+		root_.nodeData.Data = [row]
+		root_.persistentNodes = [JSON.parse(JSON.stringify(row))]
+		root_.localInplaceResource = [{ "DepotPath": depotPath, "Flags": "Embedded" }]
+		embedded.FileName = depotPath
+		sector.Data.EmbeddedFiles = [embedded]
+
+		let content = embedded.Content
+		// Handles of the user data added below must not repeat one the file already has
+		let handleId = 0
+		JSON.stringify(sector).replace(/"HandleId":"(\d+)"/g, (_, id) => { handleId = Math.max(handleId, parseInt(id) + 1) })
+
+		entry.tiles.forEach((tile) => {
+			const info = readNavmeshTile(tile.bytes)
+			// The game's own record of the tile: a cell with variants has several, the plain one is taken
+			const datas = content.tilesData.map((handle) => handle.Data ?? handle).filter((d) => d.tileX === info.x && d.tileY === info.y)
+			const tileData = datas.find((d) => d.allVariantIDs.length === 0) ?? datas[0]
+			if (tileData === undefined) {
+				Logger.Error(`Navmesh: ${gameResource} has no tile at cell ${info.x}, ${info.y}. That change was left out.`)
+				return
+			}
+			if (datas.length > 1) {
+				Logger.Warning(`Navmesh: cell ${info.x}, ${info.y} has variants in the game. Only its plain tile was changed.`)
+			}
+
+			content.tileBuffers[tileData.bufferIndex].Bytes = tile.bytes
+
+			// The table beside the tile lists its connections too: drop the ones the tile lost, add the new ones
+			let links = tileData.offMeshConnections
+			const kept = new Set(info.connections.map((c) => c.id))
+			const tagOf = (i) => links.tagsX.slice(links.tagIntervals[i * 2], links.tagIntervals[i * 2] + links.tagIntervals[i * 2 + 1])
+			let next = { areas: [], directions: [], flags: [], globalNodeIDs: [], ids: [], radii: [], tagIntervals: [], tagsX: [], userData: [], verts: [] }
+			let known = new Set()
+
+			links.ids.forEach((id, i) => {
+				// An id the tile never held is one of the table's extra rows, and stays
+				const inTile = kept.has(id.toString())
+				if (!inTile && tile.removedIds !== undefined && tile.removedIds.includes(id.toString())) return
+				known.add(id.toString())
+				const tags = tagOf(i)
+				next.areas.push(links.areas[i])
+				next.directions.push(links.directions[i])
+				next.flags.push(links.flags[i])
+				next.globalNodeIDs.push(links.globalNodeIDs[i])
+				next.ids.push(id)
+				next.radii.push(links.radii[i])
+				next.tagIntervals.push(next.tagsX.length, tags.length)
+				next.tagsX.push(...tags)
+				next.userData.push(links.userData[i])
+				next.verts.push(...links.verts.slice(i * 6, i * 6 + 6))
+			})
+
+			info.connections.forEach((connection) => {
+				if (known.has(connection.id)) return
+				next.areas.push(connection.area)
+				next.directions.push(connection.twoWay ? 1 : 0)
+				next.flags.push(connection.flags)
+				next.globalNodeIDs.push({ "$type": "worldGlobalNodeID", "hash": connection.id })
+				next.ids.push(connection.id)
+				next.radii.push(connection.radius)
+				next.tagIntervals.push(next.tagsX.length, 0)
+				next.userData.push({ "HandleId": (handleId++).toString(), "Data": { "$type": "worldOffMeshUserData" } })
+				next.verts.push(...connection.verts)
+			})
+
+			for (const key of Object.keys(next)) {
+				links[key] = next[key]
+			}
+		})
+
+		const sectorName = `${root}_navigation_${entry.key}`
+		const position = row.transform.position
+		addSectorToBlock(block, {
+			category: "Navigation", level: 3, name: sectorName,
+			min: { x: position.X - NAVMESH_STREAMING_DISTANCE, y: position.Y - NAVMESH_STREAMING_DISTANCE, z: position.Z - NAVMESH_STREAMING_DISTANCE },
+			max: { x: position.X + NAVMESH_STREAMING_DISTANCE, y: position.Y + NAVMESH_STREAMING_DISTANCE, z: position.Z + NAVMESH_STREAMING_DISTANCE }
+		}, root)
+		wkit.SaveToProject(`${root}/sectors/${sectorName}.streamingsector`, wkit.JsonToCR2W(JSON.stringify(sector)))
+
+		if (!deletions.has(gamePath)) {
+			deletions.set(gamePath, { path: gamePath, expectedNodes: entry.expectedNodes, nodeDeletions: [] })
+		}
+		deletions.get(gamePath).nodeDeletions.push({ index: entry.row, type: "worldNavigationNode" })
+	})
+
+	return Array.from(deletions.values())
+}
+
 //TODO: Put these in a list
 // BufferID - Flags - Type - Data
 
@@ -558,6 +695,11 @@ export function RunEntitySpawnerImport(filePath = inputFilePathInRawFolder, call
 			addNavmeshSector(block, data.navmesh, data.name)
 		}
 
+		let navmeshDeletions = []
+		if (data.navmesh !== undefined && data.navmesh.gameTiles !== undefined && data.navmesh.gameTiles.length > 0) {
+			navmeshDeletions = addGameNavmesh(block, data.navmesh.gameTiles, data.name)
+		}
+
 		let hasDevices = data.devices !== undefined && Object.keys(data.devices).length > 0
 		let hasPS = data.psEntries !== undefined && Object.keys(data.psEntries).length > 0
 
@@ -603,6 +745,10 @@ export function RunEntitySpawnerImport(filePath = inputFilePathInRawFolder, call
 					`${data.name}/all.streamingblock`
 				]
 			}
+		}
+
+		if (navmeshDeletions.length > 0) {
+			xl.streaming.sectors = navmeshDeletions
 		}
 
 		if (hasDevices || hasPS) {

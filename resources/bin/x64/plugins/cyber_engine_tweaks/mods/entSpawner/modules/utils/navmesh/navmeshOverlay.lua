@@ -163,7 +163,8 @@ function navmeshOverlay.lines(ctx, flat, rgb, alpha, thickness)
     end
 end
 
----Draws filled triangles. One that reaches behind the camera plane is left out.
+---Draws filled triangles. One that reaches behind the camera plane is cut along it, so the part
+---in front still shows: the floor under the camera always reaches behind it.
 ---@param ctx navmeshOverlayContext
 ---@param flat number[] x, y, z for each corner, three corners a triangle.
 ---@param rgb integer[] { r, g, b }
@@ -171,21 +172,57 @@ end
 function navmeshOverlay.triangles(ctx, flat, rgb, alpha)
     local m, list, cx, cy = ctx.m, ctx.list, ctx.cx, ctx.cy
     local r, g, b = rgb[1], rgb[2], rgb[3]
+    -- Corners of the cut shape: three, or four when one corner was behind.
+    local px, py, pw = {}, {}, {}
 
     for i = 1, #flat - 8, 9 do
         if ctx.shapes >= ctx.limit then return end
 
-        local x1, y1, w1 = clip(m, flat[i], flat[i + 1], flat[i + 2])
-        local x2, y2, w2 = clip(m, flat[i + 3], flat[i + 4], flat[i + 5])
-        local x3, y3, w3 = clip(m, flat[i + 6], flat[i + 7], flat[i + 8])
-        if w1 >= NEAR and w2 >= NEAR and w3 >= NEAR then
-            local sx1, sy1, sx2, sy2, sx3, sy3 = x1 / w1, y1 / w1, x2 / w2, y2 / w2, x3 / w3, y3 / w3
-            local off = (sx1 < -1 and sx2 < -1 and sx3 < -1) or (sx1 > 1 and sx2 > 1 and sx3 > 1)
-                or (sy1 < -1 and sy2 < -1 and sy3 < -1) or (sy1 > 1 and sy2 > 1 and sy3 > 1)
+        px[1], py[1], pw[1] = clip(m, flat[i], flat[i + 1], flat[i + 2])
+        px[2], py[2], pw[2] = clip(m, flat[i + 3], flat[i + 4], flat[i + 5])
+        px[3], py[3], pw[3] = clip(m, flat[i + 6], flat[i + 7], flat[i + 8])
+
+        local count = 3
+        if pw[1] < NEAR or pw[2] < NEAR or pw[3] < NEAR then
+            if pw[1] < NEAR and pw[2] < NEAR and pw[3] < NEAR then
+                count = 0
+            else
+                -- Walk the three edges, keeping corners in front and adding a point where an edge crosses the plane.
+                local ox, oy, ow = { px[1], px[2], px[3] }, { py[1], py[2], py[3] }, { pw[1], pw[2], pw[3] }
+                count = 0
+                for j = 1, 3 do
+                    local k = j % 3 + 1
+                    if ow[j] >= NEAR then
+                        count = count + 1
+                        px[count], py[count], pw[count] = ox[j], oy[j], ow[j]
+                    end
+                    if (ow[j] >= NEAR) ~= (ow[k] >= NEAR) then
+                        local t = (NEAR - ow[j]) / (ow[k] - ow[j])
+                        count = count + 1
+                        px[count], py[count], pw[count] = ox[j] + (ox[k] - ox[j]) * t, oy[j] + (oy[k] - oy[j]) * t, NEAR
+                    end
+                end
+            end
+        end
+
+        if count >= 3 then
+            local sx1, sy1 = px[1] / pw[1], py[1] / pw[1]
+            local sx2, sy2 = px[2] / pw[2], py[2] / pw[2]
+            local sx3, sy3 = px[3] / pw[3], py[3] / pw[3]
+            local sx4, sy4 = sx3, sy3
+            if count == 4 then sx4, sy4 = px[4] / pw[4], py[4] / pw[4] end
+
+            local off = (sx1 < -1 and sx2 < -1 and sx3 < -1 and sx4 < -1) or (sx1 > 1 and sx2 > 1 and sx3 > 1 and sx4 > 1)
+                or (sy1 < -1 and sy2 < -1 and sy3 < -1 and sy4 < -1) or (sy1 > 1 and sy2 > 1 and sy3 > 1 and sy4 > 1)
             if not off then
-                local a = math.max(alpha * fade(ctx, math.min(w1, w2, w3)), math.min(alpha, MIN_FILL_ALPHA))
+                local nearest = math.min(pw[1], pw[2], pw[3])
+                local color = pack(r, g, b, math.max(alpha * fade(ctx, nearest), math.min(alpha, MIN_FILL_ALPHA)))
                 ImGui.ImDrawListAddTriangleFilled(list, cx + sx1 * cx, cy - sy1 * cy, cx + sx2 * cx, cy - sy2 * cy,
-                    cx + sx3 * cx, cy - sy3 * cy, pack(r, g, b, a))
+                    cx + sx3 * cx, cy - sy3 * cy, color)
+                if count == 4 then
+                    ImGui.ImDrawListAddTriangleFilled(list, cx + sx1 * cx, cy - sy1 * cy, cx + sx3 * cx, cy - sy3 * cy,
+                        cx + sx4 * cx, cy - sy4 * cy, color)
+                end
                 ctx.shapes = ctx.shapes + 1
             end
         end
