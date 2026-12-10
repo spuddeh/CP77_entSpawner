@@ -38,6 +38,7 @@ local bendedPool = require("modules/utils/preview/bendedPool")
 local probePool = require("modules/utils/preview/probePool")
 local bendedCollisionPreview = require("modules/utils/preview/bendedCollisionPreview")
 local navmeshViewer = require("modules/utils/navmesh/navmeshViewer")
+local navmeshEditor = require("modules/utils/navmesh/navmeshEditor")
 
 ---@class spawner
 ---@field runtimeData {cetOpen: boolean, inGame: boolean, inMenu: boolean}
@@ -219,7 +220,9 @@ function spawner:new()
         style.initialize(true)
         self.editor.suspend(self.runtimeData.cetOpen)
         bendedCollisionPreview.onDraw(self.runtimeData.cetOpen)
-        navmeshViewer.onDraw(self.runtimeData.inGame and not self.runtimeData.inMenu and not self.GameUI.IsLoading())
+        local inWorld = self.runtimeData.inGame and not self.runtimeData.inMenu and not self.GameUI.IsLoading()
+        navmeshViewer.onDraw(inWorld)
+        if inWorld then navmeshEditor.onDraw() end
 
         if self.runtimeData.cetOpen then
             self.editor.onDraw()

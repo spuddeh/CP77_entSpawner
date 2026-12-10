@@ -1,0 +1,389 @@
+---Drawing navmesh by clicking in the world, in editor mode's free camera. Floors and cut-outs are
+---outlines clicked corner by corner, each corner at the height of what was clicked; a link is two
+---clicks. Every change is built into the running game's navmesh straight away.
+
+local input = require("modules/utils/core/input")
+local editor = require("modules/utils/editor/editor")
+local overlay = require("modules/utils/navmesh/navmeshOverlay")
+local colors = require("modules/utils/navmesh/navmeshColors")
+local document = require("modules/utils/navmesh/navmeshDocument")
+local builder = require("modules/utils/navmesh/navmeshBuilder")
+
+local navmeshEditor = {}
+
+---Tools of the editor.
+navmeshEditor.tools = { select = "select", floor = "floor", cut = "cut", link = "link" }
+
+---Whether the viewport belongs to the navmesh editor.
+navmeshEditor.enabled = false
+---@type string One of `navmeshEditor.tools`.
+navmeshEditor.tool = navmeshEditor.tools.floor
+---Navmesh area id new floors get.
+navmeshEditor.surface = 3
+---Whether new floors are pulled in by the width of a person.
+navmeshEditor.shrink = true
+---Whether new links run both ways.
+navmeshEditor.twoWay = true
+---Navmesh area id new links get.
+navmeshEditor.linkArea = 3
+---Corners of the outline being drawn.
+---@type table[]
+navmeshEditor.pending = {}
+---The first end of the link being drawn.
+---@type table?
+navmeshEditor.linkStart = nil
+---What is selected: `{ shape = index, point = index? }` or `{ link = index, endName = "from"|"to"? }`.
+---@type table?
+navmeshEditor.selected = nil
+---The world point under the cursor, nil off the viewport or over nothing.
+---@type table?
+navmeshEditor.cursor = nil
+
+-- A corner or link end within this many pixels of the cursor is the one clicked.
+local HANDLE_PICK_PIXELS = 12
+-- Shapes are drawn this far above their points, so they do not sink into the ground they follow.
+local LIFT = 0.05
+-- Seconds between rebuilds while a corner is being dragged.
+local DRAG_REBUILD_INTERVAL = 0.15
+-- A click this close in height (metres) to a shape's corners counts as being on it.
+local SHAPE_PICK_HEIGHT = 2
+
+local PENDING_COLOR = { 0, 255, 178 }
+local SELECTED_COLOR = { 255, 255, 255 }
+
+local dragging = false
+local dragRebuildAt = 0
+local builtRevision = -1
+local opened = false
+
+---@return boolean
+function navmeshEditor.isActive()
+    return navmeshEditor.enabled
+end
+
+---Turns the navmesh editor on or off. Turning it on enters editor mode for its free camera.
+---@param state boolean
+function navmeshEditor.setEnabled(state)
+    navmeshEditor.enabled = state == true
+    navmeshEditor.pending = {}
+    navmeshEditor.linkStart = nil
+    dragging = false
+
+    if navmeshEditor.enabled and not editor.active then
+        editor.toggle(true)
+    end
+end
+
+---@param tool string One of `navmeshEditor.tools`.
+function navmeshEditor.setTool(tool)
+    navmeshEditor.tool = tool
+    navmeshEditor.pending = {}
+    navmeshEditor.linkStart = nil
+    dragging = false
+end
+
+---Finishes the outline being drawn, when it has at least three corners.
+function navmeshEditor.commitPending()
+    if #navmeshEditor.pending < 3 then return end
+
+    local kind = navmeshEditor.tool == navmeshEditor.tools.cut and "cut" or "floor"
+    local index = document.addShape(kind, navmeshEditor.pending, navmeshEditor.surface, navmeshEditor.shrink)
+    navmeshEditor.pending = {}
+    navmeshEditor.selected = { shape = index }
+end
+
+---Removes what is selected: one corner of a shape with more than three, else the whole shape or link.
+function navmeshEditor.deleteSelected()
+    local selected = navmeshEditor.selected
+    if not selected then return end
+
+    if selected.link then
+        document.removeLink(selected.link)
+    elseif selected.shape then
+        local shape = document.shapes[selected.shape]
+        if shape and selected.point and #shape.points > 3 then
+            table.remove(shape.points, selected.point)
+            document.touch()
+            navmeshEditor.selected = { shape = selected.shape }
+            return
+        end
+        document.removeShape(selected.shape)
+    end
+
+    navmeshEditor.selected = nil
+end
+
+local function pixelDistance(ctx, point, mouseX, mouseY)
+    local sx, sy = overlay.project(ctx, point.x, point.y, point.z)
+    if not sx then return math.huge end
+
+    return math.sqrt((sx - mouseX) ^ 2 + (sy - mouseY) ^ 2)
+end
+
+---Whether a point is inside a shape's outline seen from above, at about its height.
+local function insideShape(shape, point)
+    local inside, height = false, 0
+    local count = #shape.points
+
+    for i = 1, count do
+        local a, b = shape.points[i], shape.points[i % count + 1]
+        height = height + a.z / count
+        if (a.y > point.y) ~= (b.y > point.y) and point.x < (b.x - a.x) * (point.y - a.y) / (b.y - a.y) + a.x then
+            inside = not inside
+        end
+    end
+
+    return inside and math.abs(height - point.z) <= SHAPE_PICK_HEIGHT
+end
+
+---What the cursor is on: the nearest corner or link end within reach, else the shape under it.
+---@return table? selection
+local function pick(ctx, mouseX, mouseY)
+    local best, bestDistance = nil, HANDLE_PICK_PIXELS
+
+    for shapeIndex, shape in ipairs(document.shapes) do
+        for pointIndex, point in ipairs(shape.points) do
+            local distance = pixelDistance(ctx, point, mouseX, mouseY)
+            if distance < bestDistance then
+                best, bestDistance = { shape = shapeIndex, point = pointIndex }, distance
+            end
+        end
+    end
+
+    for linkIndex, link in ipairs(document.links) do
+        for _, endName in ipairs({ "from", "to" }) do
+            local distance = pixelDistance(ctx, link[endName], mouseX, mouseY)
+            if distance < bestDistance then
+                best, bestDistance = { link = linkIndex, endName = endName }, distance
+            end
+        end
+    end
+
+    if best or not navmeshEditor.cursor then return best end
+
+    for shapeIndex, shape in ipairs(document.shapes) do
+        if insideShape(shape, navmeshEditor.cursor) then
+            return { shape = shapeIndex }
+        end
+    end
+
+    return nil
+end
+
+---The point the selection names, when it names one.
+---@return table? point
+local function selectedPoint()
+    local selected = navmeshEditor.selected
+    if not selected then return nil end
+
+    if selected.shape and selected.point and document.shapes[selected.shape] then
+        return document.shapes[selected.shape].points[selected.point]
+    end
+    if selected.link and selected.endName and document.links[selected.link] then
+        return document.links[selected.link][selected.endName]
+    end
+
+    return nil
+end
+
+local function updateOutlineTool(ctx, clicked, mouseX, mouseY)
+    local pending = navmeshEditor.pending
+
+    if clicked and navmeshEditor.cursor then
+        -- A click back on the first corner closes the outline.
+        if #pending >= 3 and pixelDistance(ctx, pending[1], mouseX, mouseY) <= HANDLE_PICK_PIXELS then
+            navmeshEditor.commitPending()
+        else
+            table.insert(pending, navmeshEditor.cursor)
+        end
+    end
+
+    if ImGui.IsKeyPressed(ImGuiKey.Enter, false) then
+        navmeshEditor.commitPending()
+    elseif ImGui.IsKeyPressed(ImGuiKey.Backspace, false) then
+        table.remove(pending)
+    elseif ImGui.IsKeyPressed(ImGuiKey.Escape, false) then
+        navmeshEditor.pending = {}
+    end
+end
+
+local function updateLinkTool(clicked)
+    if clicked and navmeshEditor.cursor then
+        if not navmeshEditor.linkStart then
+            navmeshEditor.linkStart = navmeshEditor.cursor
+        else
+            local index = document.addLink(navmeshEditor.linkStart, navmeshEditor.cursor, navmeshEditor.twoWay, navmeshEditor.linkArea)
+            navmeshEditor.linkStart = nil
+            navmeshEditor.selected = { link = index }
+        end
+    end
+
+    if ImGui.IsKeyPressed(ImGuiKey.Escape, false) then
+        navmeshEditor.linkStart = nil
+    end
+end
+
+local function updateSelectTool(ctx, clicked, mouseX, mouseY)
+    if clicked then
+        navmeshEditor.selected = pick(ctx, mouseX, mouseY)
+        dragging = selectedPoint() ~= nil
+    end
+
+    if dragging then
+        local point = selectedPoint()
+        if not point or not ImGui.IsMouseDown(ImGuiMouseButton.Left) then
+            dragging = false
+            document.touch()
+        elseif navmeshEditor.cursor then
+            point.x, point.y, point.z = navmeshEditor.cursor.x, navmeshEditor.cursor.y, navmeshEditor.cursor.z
+            if os.clock() >= dragRebuildAt then
+                document.touch()
+                dragRebuildAt = os.clock() + DRAG_REBUILD_INTERVAL
+            end
+        end
+    end
+
+    if ImGui.IsKeyPressed(ImGuiKey.Delete, false) then
+        navmeshEditor.deleteSelected()
+    elseif ImGui.IsKeyPressed(ImGuiKey.Escape, false) then
+        navmeshEditor.selected = nil
+    end
+end
+
+---Called by the editor every frame while this tool has the viewport.
+function navmeshEditor.update()
+    local hovered = input.context.viewport.hovered == true
+    navmeshEditor.cursor = nil
+
+    if hovered then
+        local hit = editor.getCursorSceneHit(nil, true)
+        if hit and hit.hit and hit.result and hit.result.position then
+            local position = hit.result.position
+            navmeshEditor.cursor = { x = position.x, y = position.y, z = position.z }
+        end
+    end
+
+    local ctx = overlay.begin(1, 2)
+    if not ctx then return end
+
+    local mouseX, mouseY = ImGui.GetMousePos()
+    local clicked = hovered and ImGui.IsMouseClicked(ImGuiMouseButton.Left) and not input.isUIInputActive()
+
+    if not hovered and not dragging then return end
+
+    if navmeshEditor.tool == navmeshEditor.tools.link then
+        updateLinkTool(clicked)
+    elseif navmeshEditor.tool == navmeshEditor.tools.select then
+        updateSelectTool(ctx, clicked, mouseX, mouseY)
+    else
+        updateOutlineTool(ctx, clicked, mouseX, mouseY)
+    end
+end
+
+---Line pairs round a list of points, closed when `closed` is set.
+local function outline(points, closed)
+    local flat = {}
+    local count = #points
+
+    for i = 1, closed and count or count - 1 do
+        local a, b = points[i], points[i % count + 1]
+        local n = #flat
+        flat[n + 1], flat[n + 2], flat[n + 3], flat[n + 4], flat[n + 5], flat[n + 6] = a.x, a.y, a.z + LIFT, b.x, b.y, b.z + LIFT
+    end
+
+    return flat
+end
+
+local function drawDocument(ctx)
+    local selected = navmeshEditor.selected
+
+    for shapeIndex, shape in ipairs(document.shapes) do
+        local rgb = shape.kind == "cut" and colors.get("cutOut") or colors.surface(shape.surface)
+        local isSelected = selected ~= nil and selected.shape == shapeIndex
+
+        overlay.lines(ctx, outline(shape.points, true), rgb, 255, isSelected and 3 or 2)
+        for pointIndex, point in ipairs(shape.points) do
+            local ring = isSelected and (selected.point == nil or selected.point == pointIndex) and SELECTED_COLOR or nil
+            overlay.dot(ctx, point.x, point.y, point.z + LIFT, rgb, 4, ring)
+        end
+    end
+
+    for linkIndex, link in ipairs(document.links) do
+        local rgb = colors.get("link")
+        local isSelected = selected ~= nil and selected.link == linkIndex
+
+        overlay.lines(ctx, outline({ link.from, link.to }, false), rgb, 255, isSelected and 3 or 2)
+        overlay.dot(ctx, link.from.x, link.from.y, link.from.z + LIFT, rgb, 4, isSelected and SELECTED_COLOR or nil)
+        overlay.dot(ctx, link.to.x, link.to.y, link.to.z + LIFT, rgb, 4, isSelected and SELECTED_COLOR or nil)
+    end
+end
+
+local function drawPending(ctx)
+    local cursor = navmeshEditor.cursor
+    local pending = navmeshEditor.pending
+
+    if #pending > 0 then
+        local points = {}
+        for _, point in ipairs(pending) do table.insert(points, point) end
+        -- The edge to the cursor, and back to the first corner once the outline could close.
+        if cursor then table.insert(points, cursor) end
+
+        overlay.lines(ctx, outline(points, #points >= 3), PENDING_COLOR, 255, 2)
+        for index, point in ipairs(pending) do
+            overlay.dot(ctx, point.x, point.y, point.z + LIFT, PENDING_COLOR, index == 1 and 6 or 4, index == 1 and SELECTED_COLOR or nil)
+        end
+    end
+
+    if navmeshEditor.linkStart then
+        local start = navmeshEditor.linkStart
+        if cursor then
+            overlay.lines(ctx, outline({ start, cursor }, false), PENDING_COLOR, 255, 2)
+        end
+        overlay.dot(ctx, start.x, start.y, start.z + LIFT, PENDING_COLOR, 5, SELECTED_COLOR)
+    end
+
+    if cursor and navmeshEditor.tool ~= navmeshEditor.tools.select then
+        overlay.dot(ctx, cursor.x, cursor.y, cursor.z + LIFT, PENDING_COLOR, 3, nil)
+    end
+end
+
+---Called every frame in the world. Builds a changed document into the game's navmesh, and draws
+---the document while the editor is on.
+function navmeshEditor.onDraw()
+    if not opened then
+        -- The file is read on the first frame in the world, so what was drawn last session is built again.
+        opened = true
+        document.open(document.name)
+    end
+
+    document.tick()
+
+    if document.revision ~= builtRevision and builder.available() then
+        builtRevision = document.revision
+        if #document.shapes > 0 or builder.last then
+            builder.build(document)
+            if navmeshEditor.onBuilt then navmeshEditor.onBuilt() end
+        end
+    end
+
+    if not navmeshEditor.enabled then return end
+
+    if not editor.active then
+        -- Closing the CET overlay only suspends editor mode; leaving it for good leaves the navmesh editor too.
+        if not editor.suspendState then
+            navmeshEditor.setEnabled(false)
+        end
+        return
+    end
+
+    local ctx = overlay.begin(1e6, 2e6)
+    if not ctx then return end
+
+    drawDocument(ctx)
+    drawPending(ctx)
+    overlay.finish(ctx)
+end
+
+editor.viewportTool = navmeshEditor
+
+return navmeshEditor

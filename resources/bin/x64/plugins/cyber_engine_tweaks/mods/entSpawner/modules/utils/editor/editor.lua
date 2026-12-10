@@ -122,13 +122,13 @@ end
 ---Returns whether the active editor viewport has keyboard focus.
 ---@return boolean focused
 function viewportFocused()
-    return editor.active and input.context.viewport.focused and not isSpawnedNameEditActive()
+    return editor.active and input.context.viewport.focused and not isSpawnedNameEditActive() and not editor.hasViewportTool()
 end
 
 ---Returns whether the active editor viewport is hovered.
 ---@return boolean hovered
 function viewportHovered()
-    return editor.active and input.context.viewport.hovered and not isSpawnedNameEditActive()
+    return editor.active and input.context.viewport.hovered and not isSpawnedNameEditActive() and not editor.hasViewportTool()
 end
 
 ---Whether an element panel is waiting for a pick.
@@ -2348,6 +2348,13 @@ function editor.hasActiveViewportInteraction()
         or editor.boxSelectActive == true
 end
 
+---Whether a tool has taken the viewport over. While one has, clicks and keys in the viewport are
+---the tool's: selection, the gizmo, box select and the element hotkeys all stand down.
+---@return boolean
+function editor.hasViewportTool()
+    return editor.viewportTool ~= nil and editor.viewportTool.isActive() == true
+end
+
 ---Per-frame editor update/draw entrypoint invoked from the main draw loop.
 function editor.onDraw()
     editor.frame = editor.frame + 1
@@ -2374,7 +2381,9 @@ function editor.onDraw()
     end
 
     if editor.active then
-        if editor.isBrushActive() then
+        if editor.hasViewportTool() then
+            editor.viewportTool.update()
+        elseif editor.isBrushActive() then
             -- Keep brush overlays (hidden-dot markers) visible even when hovering WB UI.
             editor.updateBrush()
         elseif input.context.viewport.hovered or editor.hasActiveViewportInteraction() then

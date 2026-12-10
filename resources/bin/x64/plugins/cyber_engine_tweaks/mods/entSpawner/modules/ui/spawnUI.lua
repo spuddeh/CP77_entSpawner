@@ -135,9 +135,7 @@ local types = {
                 hideNodeTypeFilter = true
             },
             ["Conversation Area"] = { class = require("modules/classes/spawn/area/conversationArea"), index = 5 },
-            ["Guard Area"] = { class = require("modules/classes/spawn/area/guardArea"), index = 6 },
-            ["Navmesh Area"] = { class = require("modules/classes/spawn/navmesh/navmeshArea"), index = 7, separatorBefore = true },
-            ["Navmesh Link"] = { class = require("modules/classes/spawn/navmesh/navmeshLink"), index = 8 }
+            ["Guard Area"] = { class = require("modules/classes/spawn/area/guardArea"), index = 6 }
         },
         index = 9
     }

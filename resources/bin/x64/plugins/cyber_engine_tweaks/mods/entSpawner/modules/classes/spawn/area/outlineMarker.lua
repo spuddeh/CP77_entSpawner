@@ -11,7 +11,6 @@ local visualizer = require("modules/utils/preview/visualizer")
 ---@field private height number
 ---@field private dragBeingEdited boolean
 ---@field private heightZLocked boolean
----@field private freeZ boolean Each marker of the outline keeps its own z; the outline need not be level.
 local outlineMarker = setmetatable({}, { __index = connectedMarker })
 local boundaryOrientationCacheByRoot = setmetatable({}, { __mode = "k" })
 
@@ -86,7 +85,6 @@ function outlineMarker:new()
     o.height = 2
     o.dragBeingEdited = false
     o.heightZLocked = false
-    o.freeZ = false
     o.previewText = "Visualize outline"
 
     setmetatable(o, { __index = self })
@@ -115,7 +113,6 @@ function outlineMarker:save()
 
     data.height = self.height
     data.heightZLocked = self.heightZLocked
-    data.freeZ = self.freeZ
 
     return data
 end
@@ -371,7 +368,6 @@ function outlineMarker:inheritLinkedState(parent)
 
     self.height = template.height
     self.heightZLocked = template.heightZLocked == true
-    self.freeZ = template.freeZ == true
     self.previewed = template.previewed ~= false
 
     if self.heightZLocked then
@@ -434,9 +430,6 @@ end
 -- Enforce same z for all neighbors
 ---@protected
 function outlineMarker:enforceSameZ()
-    -- An outline that follows the ground (a ramp, a flight of stairs) keeps each marker's own z.
-    if self.freeZ then return end
-
     local neighbors = self:getNeighbors().neighbors
     if #neighbors == 0 then return end
 

@@ -1,4 +1,4 @@
----Hands the project's navmesh areas and links to the WorldBuilderNavmesh plugin, which turns them
+---Hands a navmesh document's floors, cut-outs and links to the WorldBuilderNavmesh plugin, which turns them
 ---into tiles, puts those in the running game's navmesh and keeps them for the next export.
 
 local navmeshBuilder = {}
@@ -6,7 +6,7 @@ local navmeshBuilder = {}
 ---@class navmeshBuildResult
 ---@field ok boolean Every tile went into the live navmesh.
 ---@field summary string
----@field issues string[] One line per area or link that was left out or changed.
+---@field issues string[] One line per shape or link that was left out or changed.
 
 ---The outcome of the last build, nil before the first.
 ---@type navmeshBuildResult?
@@ -19,46 +19,48 @@ function navmeshBuilder.available()
     return ok and type(text) == "string"
 end
 
----Builds tiles from a project's areas and links and swaps them into the live navmesh in place of
----the last build's.
----@param source navmeshSourceData
----@param projectName string Part of every link's id, so two projects' links never share one.
+---Builds tiles from a navmesh document and swaps them into the live navmesh in place of the last
+---build's.
+---@param document table The navmeshDocument module, or anything with its `name`, `shapes` and `links`.
 ---@return navmeshBuildResult
-function navmeshBuilder.build(source, projectName)
-    -- The plugin reads areas as one flat list: for each, its corner count, cut-out, surface area
+function navmeshBuilder.build(document)
+    -- The plugin reads shapes as one flat list: for each, its corner count, cut-out, surface area
     -- id and shrink edges, then x, y, z for each corner. Links are nine numbers each.
     local areas, areaNames, links, linkNames = {}, {}, {}, {}
+    local skipped = {}
 
-    for _, entry in ipairs(source.areas) do
-        table.insert(areas, #entry.corners)
-        table.insert(areas, entry.cutOut and 1 or 0)
-        table.insert(areas, entry.areaId)
-        table.insert(areas, entry.shrinkEdges and 1 or 0)
-        for _, corner in ipairs(entry.corners) do
-            table.insert(areas, corner.x)
-            table.insert(areas, corner.y)
-            table.insert(areas, corner.z)
+    for index, shape in ipairs(document.shapes) do
+        local name = string.format("%s %d", shape.kind == "cut" and "Cut-out" or "Floor", index)
+        if #shape.points < 3 then
+            table.insert(skipped, name .. " has fewer than three corners and was left out.")
+        else
+            table.insert(areas, #shape.points)
+            table.insert(areas, shape.kind == "cut" and 1 or 0)
+            table.insert(areas, shape.surface or 3)
+            table.insert(areas, shape.shrink and 1 or 0)
+            for _, point in ipairs(shape.points) do
+                table.insert(areas, point.x)
+                table.insert(areas, point.y)
+                table.insert(areas, point.z)
+            end
+            table.insert(areaNames, name)
         end
-        table.insert(areaNames, entry.name)
     end
 
-    for _, entry in ipairs(source.links) do
-        for _, value in ipairs({ entry.from.x, entry.from.y, entry.from.z, entry.to.x, entry.to.y, entry.to.z,
-            entry.twoWay and 1 or 0, entry.radius, entry.areaId }) do
+    for index, link in ipairs(document.links) do
+        for _, value in ipairs({ link.from.x, link.from.y, link.from.z, link.to.x, link.to.y, link.to.z,
+            link.twoWay and 1 or 0, link.radius or 0.5, link.area or 3 }) do
             table.insert(links, value)
         end
-        table.insert(linkNames, entry.name)
+        table.insert(linkNames, string.format("Link %d", index))
     end
 
-    local lines = Game.WBNavBuild(areas, areaNames, links, linkNames, projectName or "")
-    local result = { ok = false, summary = lines[1] or "The plugin gave no answer.", issues = {} }
+    local lines = Game.WBNavBuild(areas, areaNames, links, linkNames, document.name or "")
+    local result = { ok = false, summary = lines[1] or "The plugin gave no answer.", issues = skipped }
     result.ok = result.summary:sub(1, 2) == "ok"
 
     for index = 2, #lines do
         table.insert(result.issues, lines[index])
-    end
-    for _, issue in ipairs(source.issues) do
-        table.insert(result.issues, issue)
     end
 
     navmeshBuilder.last = result

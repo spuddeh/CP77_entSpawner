@@ -862,7 +862,7 @@ local function hotkeyRunCondition()
         or input.context.spawned.focused
         or input.context.hierarchy.hovered
         or input.context.hierarchy.focused
-        or (editor.active and (input.context.viewport.hovered or input.context.viewport.focused))
+        or (editor.active and not editor.hasViewportTool() and (input.context.viewport.hovered or input.context.viewport.focused))
 end
 
 ---@return boolean
