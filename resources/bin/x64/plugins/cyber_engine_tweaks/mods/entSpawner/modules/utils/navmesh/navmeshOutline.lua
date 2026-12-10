@@ -1,0 +1,539 @@
+---Turns a grid of measured walkable cells into floors, cut-outs and links. No game calls, so it
+---runs anywhere Lua does.
+---
+---Cell (i, j) is a square of side `step` centred on (originX + i * step, originY + j * step).
+---Grid corner (i, j) is that cell's low corner.
+
+local navmeshOutline = {}
+
+-- Grid indices stay within +-2047 of the origin.
+local SPAN = 4096
+
+---@param i integer
+---@param j integer
+---@return integer
+local function key(i, j)
+    return (i + SPAN / 2) * SPAN + (j + SPAN / 2)
+end
+
+navmeshOutline.key = key
+
+-- Neighbours across the four sides, counter-clockwise from the low-y side, with the grid corners
+-- the shared side runs between when the cell is on its left.
+local SIDES = {
+    { di = 0, dj = -1, a = { 0, 0 }, b = { 1, 0 } },
+    { di = 1, dj = 0, a = { 1, 0 }, b = { 1, 1 } },
+    { di = 0, dj = 1, a = { 1, 1 }, b = { 0, 1 } },
+    { di = -1, dj = 0, a = { 0, 1 }, b = { 0, 0 } }
+}
+
+---Height of a region's plane at a grid position.
+local function planeZ(region, gi, gj, step)
+    local ref = region.ref
+    return ref.z - (ref.nx * (gi - ref.i) + ref.ny * (gj - ref.j)) * step / ref.nz
+end
+
+---Groups cells into regions that each lie on one plane.
+---@return table<integer, integer> label Cell key to region index.
+---@return table[] regions
+local function segment(cells, step, opts)
+    local label, regions = {}, {}
+    local order = {}
+    for k in pairs(cells) do order[#order + 1] = k end
+    table.sort(order)
+
+    for _, start in ipairs(order) do
+        if not label[start] then
+            local ref = cells[start]
+            local region = { ref = ref, count = 0 }
+            regions[#regions + 1] = region
+            local id = #regions
+            local queue, head = { start }, 1
+            label[start] = id
+
+            while queue[head] do
+                local cell = cells[queue[head]]
+                head = head + 1
+                region.count = region.count + 1
+
+                for _, side in ipairs(SIDES) do
+                    local nk = key(cell.i + side.di, cell.j + side.dj)
+                    local other = cells[nk]
+                    if other and not label[nk] then
+                        local facing = other.nx * ref.nx + other.ny * ref.ny + other.nz * ref.nz
+                        if facing >= opts.sameFacing and math.abs(other.z - planeZ(region, other.i, other.j, step)) <= opts.planeTolerance then
+                            label[nk] = id
+                            queue[#queue + 1] = nk
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    return label, regions
+end
+
+---Removes cells until no region touches itself only corner to corner, which would make its
+---outline cross itself.
+local function removePinches(cells, label)
+    local changed = true
+    while changed do
+        changed = false
+        for k, id in pairs(label) do
+            local cell = cells[k]
+            for _, dj in ipairs({ 1, -1 }) do
+                if label[key(cell.i + 1, cell.j + dj)] == id
+                    and label[key(cell.i + 1, cell.j)] ~= id
+                    and label[key(cell.i, cell.j + dj)] ~= id then
+                    label[k] = nil
+                    changed = true
+                    break
+                end
+            end
+        end
+    end
+end
+
+---Gives every joined group of cells with one label its own label, and drops groups below
+---`minCells`.
+---@return table<integer, integer> label
+---@return table[] regions
+---@return integer dropped
+local function relabel(cells, label, regions, minCells)
+    local out, outRegions, done, dropped = {}, {}, {}, 0
+    local order = {}
+    for k in pairs(label) do order[#order + 1] = k end
+    table.sort(order)
+
+    for _, start in ipairs(order) do
+        if not done[start] then
+            local id = label[start]
+            local group, head = { start }, 1
+            done[start] = true
+
+            while group[head] do
+                local cell = cells[group[head]]
+                head = head + 1
+                for _, side in ipairs(SIDES) do
+                    local nk = key(cell.i + side.di, cell.j + side.dj)
+                    if label[nk] == id and not done[nk] then
+                        done[nk] = true
+                        group[#group + 1] = nk
+                    end
+                end
+            end
+
+            if #group >= minCells then
+                outRegions[#outRegions + 1] = { ref = regions[id].ref, count = #group }
+                for _, k in ipairs(group) do out[k] = #outRegions end
+            else
+                dropped = dropped + 1
+            end
+        end
+    end
+
+    return out, outRegions, dropped
+end
+
+---Labels the unwalkable cells that floor surrounds, each joined group with its own negative
+---number. Cells the outside reaches keep no label.
+local function labelObstacles(cells, label)
+    local minI, maxI, minJ, maxJ = math.huge, -math.huge, math.huge, -math.huge
+    for k in pairs(label) do
+        local cell = cells[k]
+        minI, maxI = math.min(minI, cell.i), math.max(maxI, cell.i)
+        minJ, maxJ = math.min(minJ, cell.j), math.max(maxJ, cell.j)
+    end
+    minI, maxI, minJ, maxJ = minI - 1, maxI + 1, minJ - 1, maxJ + 1
+
+    local function flood(i0, j0, mark, seen)
+        local queue, head = { { i0, j0 } }, 1
+        seen[key(i0, j0)] = mark
+        while queue[head] do
+            local i, j = queue[head][1], queue[head][2]
+            head = head + 1
+            for _, side in ipairs(SIDES) do
+                local ni, nj = i + side.di, j + side.dj
+                local nk = key(ni, nj)
+                if ni >= minI and ni <= maxI and nj >= minJ and nj <= maxJ and not label[nk] and not seen[nk] then
+                    seen[nk] = mark
+                    queue[#queue + 1] = { ni, nj }
+                end
+            end
+        end
+    end
+
+    local seen = {}
+    flood(minI, minJ, 0, seen)
+
+    local obstacles = 0
+    for i = minI, maxI do
+        for j = minJ, maxJ do
+            local k = key(i, j)
+            if not label[k] and not seen[k] then
+                obstacles = obstacles + 1
+                flood(i, j, -obstacles, seen)
+            end
+        end
+    end
+
+    local out = {}
+    for k, mark in pairs(seen) do
+        if mark < 0 then out[k] = { mark = mark, i = math.floor(k / SPAN) - SPAN / 2, j = k % SPAN - SPAN / 2 } end
+    end
+
+    return out, obstacles
+end
+
+---Walks the outlines of every cell group in `owned`, the group on the left.
+---@param owned table<integer, { i: integer, j: integer }> Cells of one label.
+---@param labelAt fun(i: integer, j: integer): integer? Label of any cell.
+---@param self integer The label being outlined.
+---@return table[] loops Each `{ points = { {i, j}, ... }, other = { label of the far side of each edge } }`.
+local function trace(owned, labelAt, self)
+    local from = {}
+    local edges = {}
+    local order = {}
+    for k in pairs(owned) do order[#order + 1] = k end
+    table.sort(order)
+
+    for _, k in ipairs(order) do
+        local cell = owned[k]
+        for _, side in ipairs(SIDES) do
+            local other = labelAt(cell.i + side.di, cell.j + side.dj)
+            if other ~= self then
+                local edge = {
+                    ai = cell.i + side.a[1], aj = cell.j + side.a[2],
+                    bi = cell.i + side.b[1], bj = cell.j + side.b[2],
+                    other = other or 0
+                }
+                edges[#edges + 1] = edge
+                local ak = key(edge.ai, edge.aj)
+                from[ak] = from[ak] or {}
+                table.insert(from[ak], edge)
+            end
+        end
+    end
+
+    local loops = {}
+    for _, first in ipairs(edges) do
+        if not first.used then
+            local loop = { points = {}, other = {} }
+            local edge = first
+            while edge and not edge.used do
+                edge.used = true
+                loop.points[#loop.points + 1] = { edge.ai, edge.aj }
+                loop.other[#loop.other + 1] = edge.other
+
+                -- Where two edges leave a corner, the sharpest left turn keeps each outline simple.
+                local best, bestTurn = nil, -math.huge
+                for _, candidate in ipairs(from[key(edge.bi, edge.bj)] or {}) do
+                    if not candidate.used then
+                        local turn = (edge.bi - edge.ai) * (candidate.bj - candidate.aj) - (edge.bj - edge.aj) * (candidate.bi - candidate.ai)
+                        if turn > bestTurn then best, bestTurn = candidate, turn end
+                    end
+                end
+                edge = best
+            end
+            loops[#loops + 1] = loop
+        end
+    end
+
+    return loops
+end
+
+local function loopArea(points)
+    local area = 0
+    for index, a in ipairs(points) do
+        local b = points[index % #points + 1]
+        area = area + a[1] * b[2] - b[1] * a[2]
+    end
+    return area / 2
+end
+
+local function pointKey(point)
+    return key(point[1], point[2])
+end
+
+---Keeps the points of an open run that the straight lines between the kept ones would miss by
+---more than `tolerance`.
+local function simplifyRun(points, tolerance)
+    local keep = { [1] = true, [#points] = true }
+    local stack = { { 1, #points } }
+
+    while #stack > 0 do
+        local span = table.remove(stack)
+        local a, b = points[span[1]], points[span[2]]
+        local dx, dy = b[1] - a[1], b[2] - a[2]
+        local length = math.sqrt(dx * dx + dy * dy)
+        local worst, worstDistance = nil, tolerance
+
+        for index = span[1] + 1, span[2] - 1 do
+            local p = points[index]
+            local distance
+            if length == 0 then
+                distance = math.sqrt((p[1] - a[1]) ^ 2 + (p[2] - a[2]) ^ 2)
+            else
+                distance = math.abs(dx * (p[2] - a[2]) - dy * (p[1] - a[1])) / length
+            end
+            if distance > worstDistance then worst, worstDistance = index, distance end
+        end
+
+        if worst then
+            keep[worst] = true
+            stack[#stack + 1] = { span[1], worst }
+            stack[#stack + 1] = { worst, span[2] }
+        end
+    end
+
+    local out = {}
+    for index, point in ipairs(points) do
+        if keep[index] then out[#out + 1] = point end
+    end
+    return out
+end
+
+local function reversed(points)
+    local out = {}
+    for index = #points, 1, -1 do out[#out + 1] = points[index] end
+    return out
+end
+
+---Simplifies a run that starts and ends on the same point.
+local function simplifyRing(points, tolerance)
+    -- points[1] == points[#points]. The two sides of a border walk it in opposite directions, so
+    -- the direction is fixed before simplifying and both get the same corners.
+    local flip = #points > 3 and pointKey(points[2]) > pointKey(points[#points - 1])
+    if flip then points = reversed(points) end
+
+    local far, farDistance = 1, -1
+    for index = 2, #points - 1 do
+        local distance = (points[index][1] - points[1][1]) ^ 2 + (points[index][2] - points[1][2]) ^ 2
+        if distance > farDistance then far, farDistance = index, distance end
+    end
+
+    local firstHalf, secondHalf = {}, {}
+    for index = 1, far do firstHalf[#firstHalf + 1] = points[index] end
+    for index = far, #points do secondHalf[#secondHalf + 1] = points[index] end
+
+    local out = simplifyRun(firstHalf, tolerance)
+    local tail = simplifyRun(secondHalf, tolerance)
+    for index = 2, #tail do out[#out + 1] = tail[index] end
+
+    return flip and reversed(out) or out
+end
+
+---Simplifies a run between two different points, the same whichever end it is walked from.
+local function simplifyChain(points, tolerance)
+    if pointKey(points[1]) == pointKey(points[#points]) then
+        return simplifyRing(points, tolerance)
+    end
+    if pointKey(points[1]) > pointKey(points[#points]) then
+        return reversed(simplifyRun(reversed(points), tolerance))
+    end
+    return simplifyRun(points, tolerance)
+end
+
+---Simplifies a closed outline. Corners where the neighbour across the edge changes stay, so two
+---regions that share a border keep exactly the same corners along it.
+---@return table[] points Grid corners, closed implicitly.
+local function simplifyLoop(loop, tolerance)
+    local n = #loop.points
+    local fixed = {}
+    for index = 1, n do
+        local before = loop.other[(index - 2) % n + 1]
+        if before ~= loop.other[index] then fixed[#fixed + 1] = index end
+    end
+
+    if #fixed == 0 then
+        -- Nothing pins the outline: start from its lowest corner so every walk of it agrees.
+        local start = 1
+        for index = 2, n do
+            if pointKey(loop.points[index]) < pointKey(loop.points[start]) then start = index end
+        end
+        fixed = { start }
+    end
+
+    local out = {}
+    for f, startIndex in ipairs(fixed) do
+        local endIndex = fixed[f % #fixed + 1]
+        local chain = {}
+        local index = startIndex
+        repeat
+            chain[#chain + 1] = loop.points[index]
+            index = index % n + 1
+        until index == endIndex
+        chain[#chain + 1] = loop.points[endIndex]
+
+        local simple = simplifyChain(chain, tolerance)
+        for p = 1, #simple - 1 do out[#out + 1] = simple[p] end
+    end
+
+    return out
+end
+
+---@class navmeshOutlineOptions
+---@field step number Side of a cell, metres.
+---@field originX number
+---@field originY number
+---@field sameFacing number Cells whose normals have at least this dot product can share a plane.
+---@field planeTolerance number A cell this far (metres) off a region's plane is not part of it.
+---@field minArea number Regions smaller than this (square metres) are left out.
+---@field simplify number How far (in cells) an outline may move to lose its stair steps.
+---@field linkSpacing number One link per this many metres of ledge.
+---@field twoWayHeight number A ledge up to this high (metres) gets a link both ways.
+
+---@class navmeshOutlineResult
+---@field floors table[] Each `{ points = { {x, y, z}, ... } }`, smallest first.
+---@field cuts table[] Each `{ points = ... }`.
+---@field links table[] Each `{ from = {x, y, z}, to = {x, y, z}, twoWay = boolean }`, `from` the higher end.
+---@field dropped integer Patches left out for being too small.
+
+---Makes floors, cut-outs and links from walkable cells.
+---@param cells table<integer, { i: integer, j: integer, z: number, nx: number, ny: number, nz: number }> Keyed by `navmeshOutline.key`.
+---@param ledges table[] Each `{ a = cellKey, az = height, b = cellKey, bz = height }`: two neighbouring cells with a drop between them. The cells need not be in `cells`.
+---@param opts navmeshOutlineOptions
+---@return navmeshOutlineResult
+function navmeshOutline.build(cells, ledges, opts)
+    local step = opts.step
+    local result = { floors = {}, cuts = {}, links = {}, dropped = 0 }
+
+    local label, regions = segment(cells, step, opts)
+    removePinches(cells, label)
+    label, regions, result.dropped = relabel(cells, label, regions, math.max(1, math.ceil(opts.minArea / (step * step))))
+    if #regions == 0 then return result end
+
+    local obstacleCells = labelObstacles(cells, label)
+
+    local function labelAt(i, j)
+        local k = key(i, j)
+        return label[k] or (obstacleCells[k] and obstacleCells[k].mark) or nil
+    end
+
+    local function world(point, region)
+        return {
+            x = opts.originX + (point[1] - 0.5) * step,
+            y = opts.originY + (point[2] - 0.5) * step,
+            z = planeZ(region, point[1] - 0.5, point[2] - 0.5, step)
+        }
+    end
+
+    -- Floors: the outer outline of each region. A region inside another is listed first, and the
+    -- builder cuts an earlier floor out of a later one, so the outer one needs no hole.
+    local byRegion = {}
+    for k, id in pairs(label) do
+        byRegion[id] = byRegion[id] or {}
+        byRegion[id][k] = cells[k]
+    end
+
+    local order = {}
+    for id in ipairs(regions) do order[#order + 1] = id end
+    table.sort(order, function(a, b)
+        if regions[a].count ~= regions[b].count then return regions[a].count < regions[b].count end
+        return a < b
+    end)
+
+    for _, id in ipairs(order) do
+        local best, bestArea = nil, 0
+        for _, loop in ipairs(trace(byRegion[id], labelAt, id)) do
+            local area = loopArea(loop.points)
+            if area > bestArea then best, bestArea = loop, area end
+        end
+
+        local points = best and simplifyLoop(best, opts.simplify) or {}
+        if #points >= 3 and loopArea(points) * step * step >= opts.minArea / 2 then
+            local floor = { points = {} }
+            for _, point in ipairs(points) do floor.points[#floor.points + 1] = world(point, regions[id]) end
+            result.floors[#result.floors + 1] = floor
+        else
+            result.dropped = result.dropped + 1
+        end
+    end
+
+    -- Cut-outs: each group of unwalkable cells that floor surrounds.
+    local byObstacle = {}
+    for k, cell in pairs(obstacleCells) do
+        byObstacle[cell.mark] = byObstacle[cell.mark] or {}
+        byObstacle[cell.mark][k] = cell
+    end
+
+    local marks = {}
+    for mark in pairs(byObstacle) do marks[#marks + 1] = mark end
+    table.sort(marks, function(a, b) return a > b end)
+
+    for _, mark in ipairs(marks) do
+        for _, loop in ipairs(trace(byObstacle[mark], labelAt, mark)) do
+            if loopArea(loop.points) > 0 then
+                -- The cut-out sits at the height of the floor round it.
+                local beside = nil
+                for _, other in ipairs(loop.other) do
+                    if other > 0 then beside = regions[other] break end
+                end
+                local points = simplifyLoop(loop, opts.simplify)
+                if beside and #points >= 3 and loopArea(points) > 0 then
+                    local cut = { points = {} }
+                    for _, point in ipairs(points) do cut.points[#cut.points + 1] = world(point, beside) end
+                    result.cuts[#result.cuts + 1] = cut
+                end
+            end
+        end
+    end
+
+    -- Links: where two floors meet at a drop, one link per stretch of the ledge.
+    local function nearestKept(k, z)
+        local i, j = math.floor(k / SPAN) - SPAN / 2, k % SPAN - SPAN / 2
+        local best, bestDistance = nil, math.huge
+        for di = -3, 3 do
+            for dj = -3, 3 do
+                local nk = key(i + di, j + dj)
+                -- Only cells on the same level as the ledge cell stand in for it.
+                if label[nk] and math.abs(cells[nk].z - z) <= 0.5 and di * di + dj * dj < bestDistance then
+                    best, bestDistance = nk, di * di + dj * dj
+                end
+            end
+        end
+        return best
+    end
+
+    local groups = {}
+    for _, ledge in ipairs(ledges) do
+        local a, b = nearestKept(ledge.a, ledge.az), nearestKept(ledge.b, ledge.bz)
+        if a and b and label[a] ~= label[b] then
+            if cells[a].z < cells[b].z then a, b = b, a end
+            local name = label[a] .. ">" .. label[b]
+            groups[name] = groups[name] or {}
+            table.insert(groups[name], { a = a, b = b })
+        end
+    end
+
+    local names = {}
+    for name in pairs(groups) do names[#names + 1] = name end
+    table.sort(names)
+
+    local perLink = math.max(1, math.floor(opts.linkSpacing / step))
+    for _, name in ipairs(names) do
+        local group = groups[name]
+        table.sort(group, function(p, q) return p.a < q.a end)
+
+        local index = math.ceil(math.min(perLink, #group) / 2)
+        local used = {}
+        while index <= #group do
+            local pair = group[index]
+            if not used[pair.a .. ">" .. pair.b] then
+                used[pair.a .. ">" .. pair.b] = true
+                local high, low = cells[pair.a], cells[pair.b]
+                result.links[#result.links + 1] = {
+                    from = { x = opts.originX + high.i * step, y = opts.originY + high.j * step, z = high.z },
+                    to = { x = opts.originX + low.i * step, y = opts.originY + low.j * step, z = low.z },
+                    twoWay = high.z - low.z <= opts.twoWayHeight
+                }
+            end
+            index = index + perLink
+        end
+    end
+
+    return result
+end
+
+return navmeshOutline

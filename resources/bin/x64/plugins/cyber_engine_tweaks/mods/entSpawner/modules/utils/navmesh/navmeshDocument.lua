@@ -12,6 +12,7 @@ local FOLDER = "data/navmesh/"
 ---@field surface integer Navmesh area id of a floor: 3 regular, 4 road, 5 pavement, 15 stairs, 1 terrain.
 ---@field shrink boolean Pull a floor's outline in by the width of a person.
 ---@field points table[] Corners in order, each { x, y, z } where it was clicked.
+---@field batch integer? Set on shapes a suggestion added, the same number for all of one suggestion.
 
 ---@class navmeshLinkData
 ---@field from table { x, y, z }
@@ -117,6 +118,45 @@ function navmeshDocument.addLink(from, to, twoWay, area)
     table.insert(navmeshDocument.links, { from = from, to = to, twoWay = twoWay, radius = 0.5, area = area })
     navmeshDocument.touch()
     return #navmeshDocument.links
+end
+
+---Adds a set of proposed floors, cut-outs and links as one batch, so it can be removed as one.
+---@param proposal { floors: table[], cuts: table[], links: table[] } Each floor and cut has `points`; each link `from`, `to`, `twoWay`.
+function navmeshDocument.addBatch(proposal)
+    local batch = 1
+    for _, shape in ipairs(navmeshDocument.shapes) do batch = math.max(batch, (shape.batch or 0) + 1) end
+    for _, link in ipairs(navmeshDocument.links) do batch = math.max(batch, (link.batch or 0) + 1) end
+
+    -- The outlines are where a person's centre can go, so nothing is shrunk again.
+    for _, floor in ipairs(proposal.floors) do
+        table.insert(navmeshDocument.shapes, { kind = "floor", surface = 3, shrink = false, points = floor.points, batch = batch })
+    end
+    for _, cut in ipairs(proposal.cuts) do
+        table.insert(navmeshDocument.shapes, { kind = "cut", surface = 3, shrink = false, points = cut.points, batch = batch })
+    end
+    for _, link in ipairs(proposal.links) do
+        table.insert(navmeshDocument.links, { from = link.from, to = link.to, twoWay = link.twoWay, radius = 0.5, area = 12, batch = batch })
+    end
+
+    navmeshDocument.touch()
+end
+
+---Removes the batch added last.
+---@return boolean removed False when the file holds no batch.
+function navmeshDocument.removeLastBatch()
+    local last = 0
+    for _, shape in ipairs(navmeshDocument.shapes) do last = math.max(last, shape.batch or 0) end
+    for _, link in ipairs(navmeshDocument.links) do last = math.max(last, link.batch or 0) end
+    if last == 0 then return false end
+
+    for _, list in ipairs({ navmeshDocument.shapes, navmeshDocument.links }) do
+        for index = #list, 1, -1 do
+            if list[index].batch == last then table.remove(list, index) end
+        end
+    end
+
+    navmeshDocument.touch()
+    return true
 end
 
 ---@param index integer

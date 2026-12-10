@@ -2391,7 +2391,7 @@ function editor.onDraw()
 
     if editor.active then
         if editor.hasViewportTool() then
-            editor.viewportTool.update()
+            -- The tool reads the viewport itself.
         elseif editor.isBrushActive() then
             -- Keep brush overlays (hidden-dot markers) visible even when hovering WB UI.
             editor.updateBrush()
