@@ -24,6 +24,17 @@ local navmeshBuilder = {}
 ---@type navmeshBuildResult?
 navmeshBuilder.last = nil
 
+---The 64-bit id a link in the game's navmesh is written with, in decimal: its own when it has one
+---(a door's), else one made from where it is. The export finds a link's tags and animation by it.
+---@param link table
+---@return string
+function navmeshBuilder.linkId(link)
+    if link.id and link.id ~= "" then return link.id end
+
+    local text = string.format("wbnav|%.3f|%.3f|%.3f|%.3f|%.3f|%.3f", link.from.x, link.from.y, link.from.z, link.to.x, link.to.y, link.to.z)
+    return (tostring(FNV1a64(text)):gsub("ULL$", ""))
+end
+
 ---Where each of the game's navmesh resources lives, keyed "resourceX_resourceY_agent": the
 ---navigation sector's name, the row of its node in that sector's node data, and how many rows the
 ---sector has. Read from `data/static/navmesh_resources.json` on first use.
@@ -125,7 +136,7 @@ function navmeshBuilder.build(document)
         local area = link.area or 3
         local answer = Game.WBNavLinkVanilla(
             Vector4.new(link.from.x, link.from.y, link.from.z, 1), Vector4.new(link.to.x, link.to.y, link.to.z, 1),
-            link.radius or 1, link.twoWay == true, area, POLY_FLAGS[area] or 3, link.id or "")
+            link.radius or 1, link.twoWay == true, area, link.polyFlags or POLY_FLAGS[area] or 3, navmeshBuilder.linkId(link))
         if answer:sub(1, 2) ~= "ok" then
             result.ok = false
             table.insert(result.issues, string.format("Link %d could not be put in the game's navmesh: %s", entry.index, answer))
@@ -174,7 +185,20 @@ function navmeshBuilder.getExportData()
 
     if #tiles == 0 and #gameTiles == 0 then return nil end
 
-    return { tiles = tiles, gameTiles = gameTiles }
+    -- What the tile's bytes cannot carry about a link: its tags and the animation it plays. The
+    -- import writes them into the table beside the tile, keyed by the link's id.
+    local linkData = {}
+    local document = require("modules/utils/navmesh/navmeshDocument")
+    for _, link in ipairs(document.links) do
+        if link.gameTile and (link.tags or link.smartObject) then
+            linkData[navmeshBuilder.linkId(link)] = {
+                tags = link.tags or {}, smartObject = link.smartObject, linkType = link.linkType,
+                trajectory = link.trajectory, node = link.node
+            }
+        end
+    end
+
+    return { tiles = tiles, gameTiles = gameTiles, linkData = linkData }
 end
 
 return navmeshBuilder

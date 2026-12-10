@@ -14,6 +14,7 @@ local navmeshWalkTest = {}
 ---@field walked number Metres the NPC covered.
 ---@field predicted number Metres of the route the pathfinder gave, 0 when it gave none.
 ---@field left number Metres from where the NPC ended to the target.
+---@field rise number Metres the NPC ended above where it started, negative below.
 ---@field samples table[] { t, x, y, z } every SAMPLE_INTERVAL.
 ---@field doors integer Doors the NPC came within reach of.
 ---@field doorsOpened integer How many of those were seen open while it was near.
@@ -86,8 +87,13 @@ local function finish(outcome, text)
         if open then opened = opened + 1 end
     end
     navmeshWalkTest.last.doors, navmeshWalkTest.last.doorsOpened = doors, opened
-    navmeshWalkTest.last.text = string.format("%s In %.1f s the NPC walked %.1f m (the pathfinder's route is %.1f m) and ended %.1f m from the target.%s",
+    if s.noRoute then
+        text = text .. " The pathfinder gave no route for these two points, which it does across ladders, climbs and jumps."
+    end
+    navmeshWalkTest.last.rise = last.z - s.from.z
+    navmeshWalkTest.last.text = string.format("%s In %.1f s the NPC walked %.1f m (the pathfinder's route is %.1f m) and ended %.1f m from the target, %.1f m %s where it started.%s",
         text, navmeshWalkTest.last.seconds, walked, s.predicted, navmeshWalkTest.last.left,
+        math.abs(navmeshWalkTest.last.rise), navmeshWalkTest.last.rise >= 0 and "above" or "below",
         doors > 0 and string.format(" It came within %.1f m of %d door(s); %d opened.", DOOR_REACH, doors, opened) or "")
     navmeshWalkTest.status = navmeshWalkTest.last.text
 
@@ -111,10 +117,9 @@ function navmeshWalkTest.start(from, to, keep, follow)
     navmeshWalkTest.running = true
     navmeshWalkTest.status = "Spawning the NPC..."
 
-    if length == 0 then
-        finish("no path", "The pathfinder gives no route between the two points, so the NPC was not sent.")
-        return
-    end
+    -- No route from this query is not the end of it: the query is made as the player, and it does
+    -- not take ladders, climbs or jumps. The NPC is sent anyway and what it does is the answer.
+    state.noRoute = length == 0
 
     local spec = DynamicEntitySpec.new()
     spec.recordID = settings.defaultAISpotNPC
