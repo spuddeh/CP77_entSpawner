@@ -126,6 +126,16 @@ function navmeshWalkTest.start(from, to, keep)
     end)
 end
 
+---Runs the last test again, between the same two points.
+---@return boolean started False when no test has been run.
+function navmeshWalkTest.replay()
+    local last = navmeshWalkTest.last
+    if not last then return false end
+
+    navmeshWalkTest.start(last.from, last.to, false)
+    return true
+end
+
 ---Stops the test under way and removes its NPC.
 function navmeshWalkTest.cancel()
     if state then
