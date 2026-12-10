@@ -351,6 +351,7 @@ end
 ---The editor and the open navmesh file, for other modules and for checks from the console.
 navmeshUI.editor = navmeshEditor
 navmeshUI.document = navmeshDocument
+navmeshUI.suggest = navmeshSuggest
 
 -- A build changes the live mesh, so the viewer reads it again.
 navmeshEditor.onBuilt = viewer.refresh

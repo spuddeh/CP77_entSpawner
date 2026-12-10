@@ -445,7 +445,7 @@ end
 ---Called every frame in the world. Builds a changed file into the game's navmesh, and while the
 ---editor is on draws the file and, with the CET overlay open, takes the mouse.
 ---@param overlayOpen boolean Whether the CET overlay is open.
-function navmeshEditor.onDraw(overlayOpen)
+local function frame(overlayOpen)
     if not opened then
         -- The file is read on the first frame in the world, so what was drawn last session is built again.
         opened = true
@@ -478,6 +478,19 @@ function navmeshEditor.onDraw(overlayOpen)
     drawDocument(ctx)
     drawPending(ctx)
     overlay.finish(ctx)
+end
+
+---Runs the editor for one frame. An error in it turns the editor off instead of stopping every
+---World Builder draw after it.
+---@param overlayOpen boolean Whether the CET overlay is open.
+function navmeshEditor.onDraw(overlayOpen)
+    local ok, err = pcall(frame, overlayOpen)
+    if not ok then
+        navmeshEditor.enabled = false
+        suggest.cancel()
+        suggest.status = "The navmesh editor stopped on an error: " .. tostring(err)
+        print("[World Builder] navmesh editor: " .. tostring(err))
+    end
 end
 
 editor.viewportTool = navmeshEditor
