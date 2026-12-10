@@ -428,4 +428,46 @@ void BuildDerived(Tile &aTile) {
   aTile.bvNodes = BuildBVTree(aTile);
 }
 
+
+void AddConnection(Tile &aTile, const Connection &aConnection) {
+  const uint16_t at = static_cast<uint16_t>(aTile.verts.size());
+  aTile.verts.push_back({aConnection.from.x, aConnection.from.z, aConnection.from.y});
+  aTile.verts.push_back({aConnection.to.x, aConnection.to.z, aConnection.to.y});
+
+  Poly poly{};
+  poly.verts[0] = at, poly.verts[1] = static_cast<uint16_t>(at + 1);
+  poly.flags = aConnection.polyFlags;
+  poly.vertCount = 2;
+  poly.areaAndType = static_cast<uint8_t>((aConnection.areaId & 0x3F) | (1 << 6));
+  aTile.polys.push_back(poly);
+
+  // The side of the cell the far end lies beyond, or 0xFF when it stays inside.
+  const float x0 = static_cast<float>(aTile.header.x) * kCellSize, y0 = static_cast<float>(aTile.header.y) * kCellSize;
+  const bool xp = aConnection.to.x >= x0 + kCellSize, xm = aConnection.to.x < x0;
+  const bool yp = aConnection.to.y >= y0 + kCellSize, ym = aConnection.to.y < y0;
+  uint8_t side = 0xFF;
+  if (xp && yp) side = 1;
+  else if (xm && yp) side = 3;
+  else if (xm && ym) side = 5;
+  else if (xp && ym) side = 7;
+  else if (xp) side = 0;
+  else if (yp) side = 2;
+  else if (xm) side = 4;
+  else if (ym) side = 6;
+
+  OffMeshCon con{};
+  con.pos[0] = aConnection.from.x, con.pos[1] = aConnection.from.z, con.pos[2] = aConnection.from.y;
+  con.pos[3] = aConnection.to.x, con.pos[4] = aConnection.to.z, con.pos[5] = aConnection.to.y;
+  con.radius = aConnection.radius;
+  con.poly = static_cast<uint16_t>(aTile.polys.size() - 1);
+  con.flags = aConnection.twoWay ? 1 : 0;
+  con.side = side;
+  con.id = aConnection.id;
+  aTile.offMeshCons.push_back(con);
+
+  const float low = std::min(aConnection.from.z, aConnection.to.z), high = std::max(aConnection.from.z, aConnection.to.z);
+  aTile.header.bmin[1] = std::min(aTile.header.bmin[1], low - 2.0F);
+  aTile.header.bmax[1] = std::max(aTile.header.bmax[1], high + 2.0F);
+}
+
 } // namespace navtile
