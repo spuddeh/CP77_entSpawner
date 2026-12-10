@@ -5,6 +5,7 @@
 #include <RED4ext/RED4ext.hpp>
 
 #include "Engine.hpp"
+#include "Links.hpp"
 #include "LiveTiles.hpp"
 #include "View.hpp"
 #include "tile/Builder.hpp"
@@ -111,6 +112,54 @@ void Native_LinkVanilla(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RE
   const uint64_t given = idText.Length() > 0 ? std::strtoull(idText.c_str(), nullptr, 10) : 0;
   connection.id = given != 0 ? given : id;
   Return(aOut, LiveTiles::LinkVanilla(connection, Engine::kHuman));
+}
+
+// native func WBNavLinkData(id: String, tags: String, smartObject: String, linkType: String, values: array<Float>) -> String
+// What a link's tile cannot carry: tags separated by commas, the smart object's file name, the
+// link type's name, and ten numbers (trajectory start and end, then the node's x, y, z and yaw).
+// Set before the link is added; it is filed with the link when its tile goes into the mesh.
+void Native_LinkData(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::CString *aOut, int64_t) {
+  RED4ext::CString idText, tags, smartObject, linkType;
+  RED4ext::DynArray<float> values;
+  RED4ext::GetParameter(aFrame, &idText);
+  RED4ext::GetParameter(aFrame, &tags);
+  RED4ext::GetParameter(aFrame, &smartObject);
+  RED4ext::GetParameter(aFrame, &linkType);
+  RED4ext::GetParameter(aFrame, &values);
+  aFrame->code++;
+  const uint64_t id = std::strtoull(idText.c_str(), nullptr, 10);
+  if (id == 0) {
+    Return(aOut, "fail no id");
+    return;
+  }
+  Links::Data data;
+  std::string tag;
+  for (const char *c = tags.c_str();; ++c) {
+    if (*c == ',' || *c == 0) {
+      if (!tag.empty()) {
+        data.tags.push_back(tag);
+      }
+      tag.clear();
+      if (*c == 0) {
+        break;
+      }
+    } else {
+      tag += *c;
+    }
+  }
+  data.smartObject = smartObject.c_str();
+  data.type = linkType.c_str();
+  for (uint32_t i = 0; i < values.Size() && i < 10; ++i) {
+    (i < 6 ? data.trajectory[i] : data.node[i - 6]) = values[i];
+  }
+  Links::Set(id, data);
+  Return(aOut, "ok");
+}
+
+// native func WBNavLinkStatus() -> String
+void Native_LinkStatus(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::CString *aOut, int64_t) {
+  aFrame->code++;
+  Return(aOut, Links::Status());
 }
 
 // native func WBNavRemoveAll() -> String
@@ -418,6 +467,9 @@ void RegisterNatives() {
   RegisterNative("WBNavCutVanilla", &Native_CutVanilla, {{"Vector4", "center"}, {"Float", "radius"}});
   RegisterNative("WBNavLinkVanilla", &Native_LinkVanilla,
                  {{"Vector4", "from"}, {"Vector4", "to"}, {"Float", "radius"}, {"Bool", "twoWay"}, {"Int32", "area"}, {"Int32", "polyFlags"}, {"String", "id"}});
+  RegisterNative("WBNavLinkData", &Native_LinkData,
+                 {{"String", "id"}, {"String", "tags"}, {"String", "smartObject"}, {"String", "linkType"}, {"array:Float", "values"}});
+  RegisterNative("WBNavLinkStatus", &Native_LinkStatus, {});
   RegisterNative("WBNavRemoveAll", &Native_RemoveAll, {});
   RegisterNative("WBNavViewBuild", &Native_ViewBuild,
                  {{"Vector4", "center"}, {"Float", "radius"}, {"Float", "height"}, {"Int32", "agent"}, {"Int32", "mode"},

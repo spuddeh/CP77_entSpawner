@@ -45,6 +45,7 @@ add_library(WorldBuilderNavmesh SHARED
     src/Main.cpp
     src/Engine.cpp
     src/LiveTiles.cpp
+    src/Links.cpp
     src/View.cpp
 )
 target_include_directories(WorldBuilderNavmesh PRIVATE "${RED4EXT_SDK_DIR}/include")
