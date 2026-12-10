@@ -14,7 +14,6 @@ local suggest = require("modules/utils/navmesh/navmeshSuggest")
 local viewer = require("modules/utils/navmesh/navmeshViewer")
 local walkTest = require("modules/utils/navmesh/navmeshWalkTest")
 local settings = require("modules/utils/core/settings")
-local style = require("modules/ui/style")
 
 local navmeshEditor = {}
 
@@ -91,7 +90,7 @@ function navmeshEditor.checkLinks()
     navmeshEditor.linkIssues = issues
 end
 
----The tools in toolbar order, with what each one's clicks do.
+---The tools in the order the Navmesh tab lists them, with what each one's clicks do.
 navmeshEditor.toolList = {
     { id = "door", icon = "DoorOpen", label = "Door",
       hint = "Click a door. It gets the link the game gives its own doors, in the middle of the doorway, so NPCs can walk through and the door opens for them. Right click removes the last one." },
@@ -104,15 +103,14 @@ navmeshEditor.toolList = {
     { id = "link", icon = "TransitConnectionVariant", label = "Link",
       hint = "Click where the link starts, then where it ends: either side of a doorway, the top and bottom of a ladder or a drop. Right click undoes the first click." },
     { id = "walk", icon = "Walk", label = "Test walk",
-      hint = "Click where an NPC should start, then where it should go. It is spawned, sent, watched and removed, and you are told whether it got there. Right click stops the test or clears the first click." },
+      hint = "Click where an NPC should start, then where it should go. It is spawned, sent, watched and removed, and you are told whether it got there. A drone is sent along the Drones floor over the two clicks. Right click stops the test or clears the first click." },
     { id = "select", icon = "CursorDefault", label = "Edit",
       hint = "Click a shape, a corner or a link end. Drag a corner to move it. Delete removes it. Right click clears the selection." }
 }
 
 local dragging = false
-local toolbarHovered = false
--- Set when the editor turns on: the toolbar is put back clear of World Builder's window.
-local placeToolbar = 0
+-- The ImGui frame the Navmesh tab was last drawn on.
+local tabFrame = -2
 local dragRebuildAt = 0
 local builtRevision = -1
 local builtAt = nil
@@ -122,9 +120,16 @@ local retryAt = 0
 local RETRY_SECONDS, REBUILD_DISTANCE = 3, 25
 local opened = false
 
+---Called by the Navmesh tab on each frame it is drawn.
+function navmeshEditor.tabShown()
+    tabFrame = ImGui.GetFrameCount()
+end
+
+---Whether the editor takes the viewport's clicks: only while the Navmesh tab, which holds its
+---tools, is on screen. The tab draws after the editor, so last frame's draw counts.
 ---@return boolean
 function navmeshEditor.isActive()
-    return navmeshEditor.enabled
+    return navmeshEditor.enabled and ImGui.GetFrameCount() - tabFrame <= 1
 end
 
 ---Turns the navmesh editor on or off. It works from first person and from editor mode's free
@@ -132,7 +137,6 @@ end
 ---@param state boolean
 function navmeshEditor.setEnabled(state)
     navmeshEditor.enabled = state == true
-    placeToolbar = navmeshEditor.enabled and 2 or 0
     navmeshEditor.pending = {}
     navmeshEditor.linkStart = nil
     dragging = false
@@ -151,12 +155,29 @@ function navmeshEditor.setTool(tool)
     suggest.cancel()
 end
 
+---The surface that is a layer in the air.
+navmeshEditor.DRONES = 16
+
+---Where a corner clicked for the outline being drawn ends up. A Drones floor is flat and in the
+---air: every corner goes the set height above the first one.
+local function placed(point)
+    local first = navmeshEditor.pending[1]
+    if navmeshEditor.tool ~= navmeshEditor.tools.floor or settings.navmeshNewSurface ~= navmeshEditor.DRONES then
+        return point
+    end
+
+    return { x = point.x, y = point.y, z = (first or point).z + settings.navmeshDroneHeight }
+end
+
 ---Finishes the outline being drawn, when it has at least three corners.
 function navmeshEditor.commitPending()
     if #navmeshEditor.pending < 3 then return end
 
     local kind = navmeshEditor.tool == navmeshEditor.tools.cut and "cut" or "floor"
-    local index = document.addShape(kind, navmeshEditor.pending, settings.navmeshNewSurface, settings.navmeshNewShrink)
+    local points = {}
+    for index, point in ipairs(navmeshEditor.pending) do points[index] = placed(point) end
+
+    local index = document.addShape(kind, points, settings.navmeshNewSurface, settings.navmeshNewShrink)
     -- A cut-out takes away whatever navmesh is there, the game's own included.
     if kind == "cut" then
         document.shapes[index].gameTile = true
@@ -268,7 +289,7 @@ local function updateOutlineTool(ctx, clicked, undo, mouseX, mouseY)
 
     if clicked and navmeshEditor.cursor then
         -- A click back on the first corner closes the outline.
-        if #pending >= 3 and pixelDistance(ctx, pending[1], mouseX, mouseY) <= HANDLE_PICK_PIXELS then
+        if #pending >= 3 and pixelDistance(ctx, placed(pending[1]), mouseX, mouseY) <= HANDLE_PICK_PIXELS then
             navmeshEditor.commitPending()
         else
             table.insert(pending, navmeshEditor.cursor)
@@ -545,6 +566,23 @@ navmeshEditor.walkStart = nil
 -- How far (metres) a clicked point may be from navmesh and still start or end a walk test.
 local WALK_SNAP = 1
 
+-- How far up (metres) from a click a Drones floor is looked for, and the steps it is looked for in.
+local DRONE_SEARCH, DRONE_STEP = 40, 1.5
+
+---The lowest Drones floor over a point, drawn or the game's own.
+---@return table? point On that floor, nil when there is none.
+local function droneFloorOver(point)
+    for up = 0, DRONE_SEARCH, DRONE_STEP do
+        local text = Game.WBNavProbe(Vector4.new(point.x, point.y, point.z + up, 1), 0)
+        local area, height = text:match("  area (%d+)  .*  height (%-?[%d%.]+)")
+        if tonumber(area) == navmeshEditor.DRONES then
+            return { x = point.x, y = point.y, z = tonumber(height) }
+        end
+    end
+
+    return nil
+end
+
 local function updateWalkTool(clicked, undo)
     if undo then
         if walkTest.running then walkTest.cancel() end
@@ -554,16 +592,22 @@ local function updateWalkTool(clicked, undo)
     if not clicked or not navmeshEditor.cursor or walkTest.running then return end
 
     local point = navmeshEditor.cursor
-    if not endLands(point, WALK_SNAP) then
+    if settings.navmeshTestDrone then
+        point = droneFloorOver(point)
+        if not point then
+            walkTest.status = "There is no Drones floor over that spot. Draw one with the Floor tool, with Drones picked as its surface."
+            return
+        end
+    elseif not endLands(point, WALK_SNAP) then
         walkTest.status = string.format("That spot has no navmesh within %d m, so an NPC cannot stand there. Click on or beside navmesh.", WALK_SNAP)
         return
     end
 
     if not navmeshEditor.walkStart then
         navmeshEditor.walkStart = point
-        walkTest.status = "Now click where the NPC should go."
+        walkTest.status = settings.navmeshTestDrone and "Now click under where the drone should go." or "Now click where the NPC should go."
     else
-        walkTest.start(navmeshEditor.walkStart, point, false)
+        walkTest.start(navmeshEditor.walkStart, point, false, false, settings.navmeshTestDrone)
         navmeshEditor.walkStart = nil
     end
 end
@@ -617,7 +661,12 @@ local function updateSelectTool(ctx, clicked, undo, mouseX, mouseY)
             relayLadder()
             document.touch()
         elseif navmeshEditor.cursor then
-            point.x, point.y, point.z = navmeshEditor.cursor.x, navmeshEditor.cursor.y, navmeshEditor.cursor.z
+            local shape = document.shapes[navmeshEditor.selected.shape]
+            point.x, point.y = navmeshEditor.cursor.x, navmeshEditor.cursor.y
+            -- What is clicked is the ground: a floor in the air keeps its height.
+            if not shape or shape.surface ~= navmeshEditor.DRONES or shape.kind == "cut" then
+                point.z = navmeshEditor.cursor.z
+            end
             if os.clock() >= dragRebuildAt then
                 document.touch()
                 dragRebuildAt = os.clock() + DRAG_REBUILD_INTERVAL
@@ -634,7 +683,7 @@ end
 
 ---Reads the cursor and the mouse for the current tool.
 local function update()
-    local hovered = input.context.viewport.hovered == true and not toolbarHovered
+    local hovered = input.context.viewport.hovered == true
     navmeshEditor.cursor = nil
 
     if hovered then
@@ -670,79 +719,6 @@ local function update()
     else
         updateOutlineTool(ctx, clicked, undo, mouseX, mouseY)
     end
-end
-
----The bar of tools at the top of the screen, with the way out of the editor on it.
-local function drawToolbar()
-    if placeToolbar > 0 then
-        -- Centred over the part of the screen World Builder's own window leaves free, whichever
-        -- side of it that is. Done on two frames: the first has no size to centre by yet.
-        placeToolbar = placeToolbar - 1
-        local width = GetDisplayResolution()
-        local left, right = 0, width
-        local panel = editor.baseUI and editor.baseUI.mainWindowPosition
-        if panel and settings.mainWindowWidth then
-            local panelLeft, panelRight = panel[1], panel[1] + settings.mainWindowWidth
-            if panelLeft > width - panelRight then right = panelLeft else left = panelRight end
-        end
-        ImGui.SetNextWindowPos((left + right) / 2, 40 * style.viewSize, ImGuiCond.Always, 0.5, 0)
-    end
-
-    toolbarHovered = false
-    if ImGui.Begin("Navmesh editor##wbNavmeshToolbar", ImGuiWindowFlags.AlwaysAutoResize + ImGuiWindowFlags.NoCollapse) then
-        toolbarHovered = ImGui.IsWindowHovered(ImGuiHoveredFlags.ChildWindows + ImGuiHoveredFlags.AllowWhenBlockedByActiveItem)
-
-        local hint = ""
-        for _, tool in ipairs(navmeshEditor.toolList) do
-            local _, picked = style.toggleButton(IconGlyphs[tool.icon] .. " " .. tool.label .. "##wbNavmeshTool", navmeshEditor.tool == tool.id)
-            if picked then
-                navmeshEditor.setTool(tool.id)
-            end
-            style.tooltip(tool.hint)
-            ImGui.SameLine()
-            if navmeshEditor.tool == tool.id then hint = tool.hint end
-        end
-
-        local _, camera = style.toggleButton(IconGlyphs.CameraControl .. " Free camera##wbNavmeshCamera", editor.active)
-        if camera then
-            editor.toggle(not editor.active)
-        end
-        style.tooltip("On: fly round with World Builder's editor camera.\nOff: draw from first person, where V stands.")
-        ImGui.SameLine()
-
-        local _, shown = style.toggleButton(IconGlyphs.EyeOutline .. " Show navmesh##wbNavmeshShow", navmeshEditor.showLoaded)
-        if shown then
-            navmeshEditor.showLoaded = not navmeshEditor.showLoaded
-        end
-        style.tooltip("Draw the navmesh the game has loaded round you, so the gaps are easy to see. What you drew is always drawn.")
-        ImGui.SameLine()
-
-        if ImGui.Button(IconGlyphs.ExitToApp .. " Exit##wbNavmeshExit") then
-            navmeshEditor.setEnabled(false)
-        end
-        style.tooltip("Leave the navmesh editor. What you drew stays, saved and built.")
-
-        style.styledTextWrapped(hint, style.mutedColor)
-        if (navmeshEditor.tool == navmeshEditor.tools.door or navmeshEditor.tool == navmeshEditor.tools.ladder) and navmeshEditor.toolStatus ~= "" then
-            style.styledTextWrapped(navmeshEditor.toolStatus, style.regularColor)
-        end
-        if navmeshEditor.tool == navmeshEditor.tools.walk and walkTest.last then
-            ImGui.BeginDisabled(walkTest.running)
-            if ImGui.Button(IconGlyphs.Replay .. " Replay##wbNavmeshReplay") then
-                walkTest.replay()
-            end
-            ImGui.EndDisabled()
-            style.tooltip("Run the last test again, between the same two points. Use it after changing the navmesh to see what the change did.", ImGuiHoveredFlags.AllowWhenDisabled)
-        end
-        if navmeshEditor.tool == navmeshEditor.tools.walk and walkTest.status ~= "" then
-            local failed = walkTest.last and not walkTest.running and walkTest.last.outcome ~= "arrived"
-            style.styledTextWrapped(walkTest.status, failed and style.warnColor or style.regularColor)
-        end
-        if navmeshEditor.tool == navmeshEditor.tools.suggest and suggest.status ~= "" then
-            style.styledTextWrapped(suggest.status, style.regularColor)
-        end
-    end
-    ImGui.End()
 end
 
 ---Line pairs round a list of points, closed when `closed` is set.
@@ -819,12 +795,13 @@ local function drawPending(ctx)
 
     if #pending > 0 then
         local points = {}
-        for _, point in ipairs(pending) do table.insert(points, point) end
+        for _, point in ipairs(pending) do table.insert(points, placed(point)) end
         -- The edge to the cursor, and back to the first corner once the outline could close.
-        if cursor then table.insert(points, cursor) end
+        if cursor then table.insert(points, placed(cursor)) end
 
         overlay.lines(ctx, outline(points, #points >= 3), PENDING_COLOR, 255, 2)
-        for index, point in ipairs(pending) do
+        for index, corner in ipairs(pending) do
+            local point = placed(corner)
             overlay.dot(ctx, point.x, point.y, point.z + LIFT, PENDING_COLOR, index == 1 and 6 or 4, index == 1 and SELECTED_COLOR or nil)
         end
     end
@@ -882,11 +859,11 @@ local function frame(overlayOpen)
     viewer.forceShown = navmeshEditor.enabled and navmeshEditor.showLoaded
     if not navmeshEditor.enabled then return end
 
-    if overlayOpen then
-        drawToolbar()
-        if navmeshEditor.enabled then update() end
+    if overlayOpen and navmeshEditor.isActive() then
+        update()
     else
         navmeshEditor.cursor = nil
+        dragging = false
     end
 
     local ctx = overlay.begin(1e6, 2e6)

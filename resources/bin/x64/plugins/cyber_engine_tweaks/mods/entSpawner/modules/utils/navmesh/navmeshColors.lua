@@ -16,7 +16,8 @@ local surfaces = {
     [11] = { { 170, 50, 110 }, { 245, 120, 180 } }, -- Ladder
     [12] = { { 20, 130, 130 }, { 80, 220, 220 } },  -- Jump
     [14] = { { 90, 70, 170 }, { 160, 140, 245 } },  -- Elevator
-    [15] = { { 120, 60, 170 }, { 190, 130, 240 } }  -- Stairs
+    [15] = { { 120, 60, 170 }, { 190, 130, 240 } }, -- Stairs
+    [16] = { { 90, 110, 130 }, { 170, 200, 225 } }  -- Drones
 }
 
 -- For groups with no meaning of their own (one color per tile, per island).

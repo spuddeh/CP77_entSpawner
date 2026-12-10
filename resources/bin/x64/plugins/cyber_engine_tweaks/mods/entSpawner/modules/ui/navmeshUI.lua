@@ -1,9 +1,12 @@
 local style = require("modules/ui/style")
+local settings = require("modules/utils/core/settings")
+local editor = require("modules/utils/editor/editor")
 local viewer = require("modules/utils/navmesh/navmeshViewer")
 local navmeshDocument = require("modules/utils/navmesh/navmeshDocument")
 local navmeshEditor = require("modules/utils/navmesh/navmeshEditor")
 local navmeshBuilder = require("modules/utils/navmesh/navmeshBuilder")
 local navmeshSuggest = require("modules/utils/navmesh/navmeshSuggest")
+local walkTest = require("modules/utils/navmesh/navmeshWalkTest")
 local navmeshSettingsUI = require("modules/ui/navmeshSettingsUI")
 
 ---The Navmesh tab: the way into the navmesh editor, and what has been drawn. Options live in the
@@ -28,7 +31,7 @@ local function drawEdit()
     if changed then
         navmeshEditor.setEnabled(not navmeshEditor.enabled)
     end
-    style.tooltip("On: a bar of tools appears at the top of the screen, the loaded navmesh is shown, and clicks in the world draw navmesh.\nOff: everything is back to normal. What was drawn stays.")
+    style.tooltip("On: the tools appear below, the loaded navmesh is shown, and clicks in the world draw navmesh while this tab is open.\nOff: everything is back to normal. What was drawn stays.")
 
     if not navmeshBuilder.available() then
         style.styledTextWrapped("The WorldBuilderNavmesh plugin is not loaded, so what is drawn is saved but not built. It needs RED4ext and game version 2.5.", style.warnColor)
@@ -42,6 +45,159 @@ local function drawEdit()
         for index, step in ipairs(STEPS) do
             style.styledTextWrapped(string.format("%d. %s", index, step), style.mutedColor)
         end
+    end
+end
+
+---Draws a row of toggle buttons that wraps where the window is too narrow for the next one.
+---@param buttons table[] Each `{ label, id, on, tooltip }`.
+---@return integer? picked The index of the button clicked.
+local function toggleRow(buttons)
+    local imguiStyle = ImGui.GetStyle()
+    local available = ImGui.GetContentRegionAvail()
+    local used, picked = 0, nil
+
+    for index, button in ipairs(buttons) do
+        local width = ImGui.CalcTextSize(button.label) + imguiStyle.FramePadding.x * 2
+        if index > 1 then
+            if used + imguiStyle.ItemSpacing.x + width <= available then
+                ImGui.SameLine()
+                used = used + imguiStyle.ItemSpacing.x
+            else
+                used = 0
+            end
+        end
+        used = used + width
+
+        local _, clicked = style.toggleButton(button.label .. "##" .. button.id, button.on)
+        style.tooltip(button.tooltip)
+        if clicked then picked = index end
+    end
+
+    return picked
+end
+
+local SURFACE_TOOLTIPS = {
+    "Ordinary ground, indoors and out.",
+    "Where cars drive. Crossing it costs people more.",
+    "Where crowds walk.",
+    "Steps and ramps between floors.",
+    "Open ground, such as dirt and grass.",
+    "The game marks low spaces with this, where there is no room to stand. People and drones do not path over it.",
+    "A flat layer in the air for drones to fly along."
+}
+
+---The surface the next floor gets. Read when the outline is finished, so it can be changed midway.
+local function drawSurfaces()
+    ImGui.Spacing()
+    style.mutedText("Surface of new floors")
+
+    local buttons = {}
+    for index, label in ipairs(surfaceLabels) do
+        buttons[index] = { label = label, id = "navmeshSurface" .. index, on = settings.navmeshNewSurface == surfaceAreaIds[index],
+            tooltip = SURFACE_TOOLTIPS[index] .. "\nA floor gets this when its outline is finished." }
+    end
+
+    local picked = toggleRow(buttons)
+    if picked then
+        settings.navmeshNewSurface = surfaceAreaIds[picked]
+        settings.save()
+    end
+
+    if settings.navmeshNewSurface == navmeshEditor.DRONES then
+        ImGui.SetNextItemWidth(150 * style.viewSize)
+        local height, changed = ImGui.SliderFloat("Height above the first corner##navmeshDroneHeight", settings.navmeshDroneHeight, 1.5, 30, "%.1f m")
+        if changed then
+            settings.navmeshDroneHeight = math.max(1.5, math.min(height, 30))
+            settings.save()
+        end
+        style.tooltip("How far up the floor goes. Most of the game's own are 5 to 13 m above the ground.")
+    end
+end
+
+---Moves every corner of a shape up or down.
+---@param shape table
+---@param metres number
+local function moveShape(shape, metres)
+    for _, point in ipairs(shape.points) do
+        point.z = point.z + metres
+    end
+    navmeshDocument.touch()
+end
+
+---What the tool in use has to say about the last click.
+---@param tool string
+local function drawToolStatus(tool)
+    local tools = navmeshEditor.tools
+
+    if (tool == tools.door or tool == tools.ladder) and navmeshEditor.toolStatus ~= "" then
+        style.styledTextWrapped(navmeshEditor.toolStatus, style.regularColor)
+    elseif tool == tools.walk then
+        local picked = toggleRow({
+            { label = IconGlyphs.Walk .. " Person", id = "navmeshTestPerson", on = not settings.navmeshTestDrone,
+                tooltip = "Send a person, along floors people walk." },
+            { label = IconGlyphs.Quadcopter .. " Drone", id = "navmeshTestDrone", on = settings.navmeshTestDrone,
+                tooltip = "Send a drone, along Drones floors. Click the ground under where it should start and go." }
+        })
+        if picked then
+            settings.navmeshTestDrone = picked == 2
+            settings.save()
+            -- The first click was for the other kind of floor.
+            navmeshEditor.walkStart = nil
+            walkTest.cancel()
+        end
+
+        if walkTest.last then
+            ImGui.BeginDisabled(walkTest.running)
+            if ImGui.Button(IconGlyphs.Replay .. " Replay##navmeshReplay") then
+                walkTest.replay()
+            end
+            ImGui.EndDisabled()
+            style.tooltip("Run the last test again, between the same two points. Use it after changing the navmesh to see what the change did.", ImGuiHoveredFlags.AllowWhenDisabled)
+        end
+        if walkTest.status ~= "" then
+            local failed = walkTest.last and not walkTest.running and walkTest.last.outcome ~= "arrived"
+            style.styledTextWrapped(walkTest.status, failed and style.warnColor or style.regularColor)
+        end
+    end
+end
+
+---The tools, and what is shown while drawing.
+local function drawTools()
+    if not navmeshEditor.enabled then return end
+
+    style.sectionHeaderStart("TOOLS", "Pick a tool, then click in the world.")
+
+    local buttons, hint = {}, ""
+    for index, tool in ipairs(navmeshEditor.toolList) do
+        local on = navmeshEditor.tool == tool.id
+        buttons[index] = { label = IconGlyphs[tool.icon] .. " " .. tool.label, id = "navmeshTool" .. tool.id, on = on, tooltip = tool.hint }
+        if on then hint = tool.hint end
+    end
+    local picked = toggleRow(buttons)
+    if picked then
+        navmeshEditor.setTool(navmeshEditor.toolList[picked].id)
+    end
+
+    if navmeshEditor.tool == navmeshEditor.tools.floor then
+        drawSurfaces()
+    end
+
+    style.styledTextWrapped(hint, style.mutedColor)
+    drawToolStatus(navmeshEditor.tool)
+
+    ImGui.Spacing()
+    local view = toggleRow({
+        { label = IconGlyphs.CameraControl .. " Free camera", id = "navmeshCamera", on = editor.active,
+            tooltip = "On: fly round with World Builder's editor camera.\nOff: draw from first person, where V stands." },
+        { label = IconGlyphs.EyeOutline .. " Show navmesh", id = "navmeshShow", on = navmeshEditor.showLoaded,
+            tooltip = "Draw the navmesh the game has loaded round you, so the gaps are easy to see. What you drew is always drawn." }
+    })
+    style.sectionHeaderEnd()
+
+    if view == 1 then
+        editor.toggle(not editor.active)
+    elseif view == 2 then
+        navmeshEditor.showLoaded = not navmeshEditor.showLoaded
     end
 end
 
@@ -104,6 +260,14 @@ local function drawSelected()
                 navmeshDocument.touch()
             end
             style.tooltip("What this floor is. NPCs choose their way by it: crowds keep to pavement, and roads cost more to cross.")
+        end
+
+        if shape.kind ~= "cut" and shape.surface == navmeshEditor.DRONES then
+            if ImGui.Button(IconGlyphs.ArrowUp .. " Up##navmeshSelected") then moveShape(shape, 0.5) end
+            style.tooltip("Move this floor up half a metre.")
+            ImGui.SameLine()
+            if ImGui.Button(IconGlyphs.ArrowDown .. " Down##navmeshSelected") then moveShape(shape, -0.5) end
+            style.tooltip("Move this floor down half a metre. Below 1 m over the game's own navmesh there is nothing to add.")
         end
 
         local shrink, toggled = ImGui.Checkbox("Keep a person's width from the outline##navmeshSelected", shape.shrink == true)
@@ -243,13 +407,15 @@ navmeshUI.document = navmeshDocument
 navmeshUI.suggest = navmeshSuggest
 navmeshUI.viewer = viewer
 navmeshUI.builder = navmeshBuilder
-navmeshUI.walk = require("modules/utils/navmesh/navmeshWalkTest")
+navmeshUI.walk = walkTest
 
 -- A build changes the live mesh, so the viewer reads it again.
 navmeshEditor.onBuilt = viewer.refresh
 
 function navmeshUI.draw()
+    navmeshEditor.tabShown()
     drawEdit()
+    drawTools()
     drawFile()
     drawList()
     drawLegend()

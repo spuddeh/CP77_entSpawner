@@ -8,7 +8,7 @@ local editor = require("modules/utils/editor/editor")
 local navmeshWalkTest = {}
 
 ---@class navmeshWalkResult
----@field outcome string "arrived", "stuck", "timeout", "no path" or "failed".
+---@field outcome string "arrived", "moved", "stuck", "timeout", "no path" or "failed".
 ---@field text string One line for the user.
 ---@field seconds number How long the walk took.
 ---@field walked number Metres the NPC covered.
@@ -31,8 +31,13 @@ navmeshWalkTest.last = nil
 local SAMPLE_INTERVAL = 0.25
 -- The NPC has arrived within this many metres of the target.
 local ARRIVE_DISTANCE = 1.2
+-- A drone hovers off its floor: it has arrived within this many metres on plan, and this many in height.
+local DRONE_ARRIVE, DRONE_ARRIVE_HEIGHT = 1.5, 4
 -- Seconds without moving this many metres before the NPC counts as stuck.
 local STUCK_SECONDS, STUCK_DISTANCE = 5, 0.25
+-- Covering this many metres between two samples, at this many metres a second, is the game putting
+-- the character there, not it walking or flying.
+local JUMP_DISTANCE, JUMP_SPEED = 3, 15
 -- Seconds a test may take, and seconds the NPC is given to appear.
 local TIMEOUT, SPAWN_TIMEOUT = 90, 15
 -- A door within this many metres of the NPC is one it is passing.
@@ -48,12 +53,21 @@ local function distance(a, b)
     return math.sqrt((a.x - b.x) ^ 2 + (a.y - b.y) ^ 2 + (a.z - b.z) ^ 2)
 end
 
+---Whether the test's character, at a point, has reached the target.
+local function arrived(point)
+    if not state.drone then return distance(point, state.to) <= ARRIVE_DISTANCE end
+
+    local flat = math.sqrt((point.x - state.to.x) ^ 2 + (point.y - state.to.y) ^ 2)
+    return flat <= DRONE_ARRIVE and math.abs(point.z - state.to.z) <= DRONE_ARRIVE_HEIGHT
+end
+
 ---The route the pathfinder gives between two points, as its length in metres and its points.
+---@param asked any The character it is asked for: people and drones use different floors.
 ---@return number length 0 when there is no route.
 ---@return table[] points
-local function predictedRoute(from, to)
+local function predictedRoute(from, to, asked)
     local path = Game.GetAINavigationSystem():CalculatePathForCharacter(
-        Vector4.new(from.x, from.y, from.z, 1), Vector4.new(to.x, to.y, to.z, 1), PATH_TOLERANCE, GetPlayer())
+        Vector4.new(from.x, from.y, from.z, 1), Vector4.new(to.x, to.y, to.z, 1), PATH_TOLERANCE, asked)
     local points, length = {}, 0
     if path and path.path then
         for index, point in ipairs(path.path) do
@@ -79,7 +93,7 @@ local function finish(outcome, text)
         outcome = outcome,
         seconds = s.walkStarted and (os.clock() - s.walkStarted) or 0,
         walked = walked, predicted = s.predicted, left = distance(last, s.to),
-        samples = s.samples, route = s.route, from = s.from, to = s.to
+        samples = s.samples, route = s.route, from = s.from, to = s.to, drone = s.drone
     }
     local doors, opened = 0, 0
     for _, open in pairs(s.doors or {}) do
@@ -88,11 +102,12 @@ local function finish(outcome, text)
     end
     navmeshWalkTest.last.doors, navmeshWalkTest.last.doorsOpened = doors, opened
     if s.noRoute then
-        text = text .. " The pathfinder gave no route for these two points, which it does across ladders, climbs and jumps."
+        text = text .. (s.drone and " The pathfinder gave the drone no route between these two points."
+            or " The pathfinder gave no route for these two points, which it does across ladders, climbs and jumps.")
     end
     navmeshWalkTest.last.rise = last.z - s.from.z
-    navmeshWalkTest.last.text = string.format("%s In %.1f s the NPC walked %.1f m (the pathfinder's route is %.1f m) and ended %.1f m from the target, %.1f m %s where it started.%s",
-        text, navmeshWalkTest.last.seconds, walked, s.predicted, navmeshWalkTest.last.left,
+    navmeshWalkTest.last.text = string.format("%s In %.1f s the %s went %.1f m (the pathfinder's route is %.1f m) and ended %.1f m from the target, %.1f m %s where it started.%s",
+        text, navmeshWalkTest.last.seconds, s.noun, walked, s.predicted, navmeshWalkTest.last.left,
         math.abs(navmeshWalkTest.last.rise), navmeshWalkTest.last.rise >= 0 and "above" or "below",
         doors > 0 and string.format(" It came within %.1f m of %d door(s); %d opened.", DOOR_REACH, doors, opened) or "")
     navmeshWalkTest.status = navmeshWalkTest.last.text
@@ -109,20 +124,23 @@ end
 ---@param follow boolean? Turn the view toward the NPC as it walks. Off unless asked for: a tool that
 ---moves the user's camera reads as a fault. It is for a test run from outside the game, where
 ---nobody is steering.
-function navmeshWalkTest.start(from, to, keep, follow)
+---@param drone boolean? Send a drone. Both points are then on a Drones floor.
+function navmeshWalkTest.start(from, to, keep, follow, drone)
     navmeshWalkTest.cancel()
 
-    local length, route = predictedRoute(from, to)
-    state = { from = from, to = to, keep = keep == true, follow = follow == true, predicted = length, route = route, samples = {}, doors = {}, started = os.clock(), nextSample = 0 }
+    local length, route = 0, {}
+    if not drone then length, route = predictedRoute(from, to, GetPlayer()) end
+    state = { drone = drone == true, noun = drone and "drone" or "NPC", from = from, to = to, keep = keep == true, follow = follow == true, predicted = length, route = route, samples = {}, doors = {}, started = os.clock(), nextSample = 0 }
     navmeshWalkTest.running = true
-    navmeshWalkTest.status = "Spawning the NPC..."
+    navmeshWalkTest.status = "Spawning the " .. state.noun .. "..."
 
     -- No route from this query is not the end of it: the query is made as the player, and it does
     -- not take ladders, climbs or jumps. The NPC is sent anyway and what it does is the answer.
+    -- A drone's route is asked for once there is a drone to ask as.
     state.noRoute = length == 0
 
     local spec = DynamicEntitySpec.new()
-    spec.recordID = settings.defaultAISpotNPC
+    spec.recordID = drone and settings.navmeshDroneRecord or settings.defaultAISpotNPC
     spec.position = Vector4.new(from.x, from.y, from.z, 1)
     spec.orientation = EulerAngles.new(0, 0, 0):ToQuat()
     spec.alwaysSpawned = true
@@ -140,7 +158,7 @@ function navmeshWalkTest.replay()
     local last = navmeshWalkTest.last
     if not last then return false end
 
-    navmeshWalkTest.start(last.from, last.to, false)
+    navmeshWalkTest.start(last.from, last.to, false, false, last.drone)
     return true
 end
 
@@ -195,17 +213,22 @@ function navmeshWalkTest.tick()
 
     if not state.walkStarted then
         if now - state.started > SPAWN_TIMEOUT then
-            finish("failed", "The NPC did not appear. Check the default AI spot NPC record in Settings.")
+            finish("failed", state.drone and "The drone did not appear. Check the drone record in Settings, under Navmesh."
+                or "The NPC did not appear. Check the default AI spot NPC record in Settings.")
             return
         end
         -- A moment after it attaches, so its AI is up before the order arrives.
         if state.attached and now - state.attached > 1 then
             local npc = Game.GetDynamicEntitySystem():GetEntity(state.id)
             if npc and npc:GetAIControllerComponent() then
+                if state.drone then
+                    state.predicted, state.route = predictedRoute(state.from, state.to, npc)
+                    state.noRoute = state.predicted == 0
+                end
                 sendWalk(npc)
                 state.walkStarted = now
                 state.lastMoved = now
-                navmeshWalkTest.status = "The NPC is walking..."
+                navmeshWalkTest.status = state.drone and "The drone is flying..." or "The NPC is walking..."
             end
         end
         return
@@ -216,7 +239,7 @@ function navmeshWalkTest.tick()
 
     local npc = Game.GetDynamicEntitySystem():GetEntity(state.id)
     if not npc then
-        finish("failed", "The NPC went away during the walk.")
+        finish("failed", "The " .. state.noun .. " went away during the test.")
         return
     end
 
@@ -246,12 +269,16 @@ function navmeshWalkTest.tick()
         state.lastMoved = now
     end
 
-    if distance(sample, state.to) <= ARRIVE_DISTANCE then
+    local before = previous or { t = 0, x = state.from.x, y = state.from.y, z = state.from.z }
+    local jump = distance(before, sample)
+    if jump > JUMP_DISTANCE and jump > JUMP_SPEED * (sample.t - before.t) then
+        finish("moved", string.format("The game moved the %s %.1f m in one go instead of letting it get there, so this is not a pass.", state.noun, jump))
+    elseif arrived(sample) then
         finish("arrived", "Arrived.")
     elseif now - state.lastMoved > STUCK_SECONDS then
         finish("stuck", string.format("Stuck at %.1f, %.1f, %.1f: it has not moved for %d s.", sample.x, sample.y, sample.z, STUCK_SECONDS))
     elseif now - state.walkStarted > TIMEOUT then
-        finish("timeout", string.format("Still walking after %d s.", TIMEOUT))
+        finish("timeout", string.format("Still on its way after %d s.", TIMEOUT))
     end
 end
 
