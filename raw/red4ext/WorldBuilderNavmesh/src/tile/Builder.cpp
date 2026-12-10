@@ -955,4 +955,126 @@ std::string MergeFloor(navtile::Tile &aTile, const std::vector<FloorTri> &aFloor
   return FinishEdited(aTile, cell, aSettings);
 }
 
+std::string PaintTile(navtile::Tile &aTile, const std::vector<FloorTri> &aPaint, const Settings &aSettings, double &aPainted) {
+  struct Paint {
+    P2 p[3];
+    Plane plane;
+    uint8_t areaId;
+    double minX, maxX, minY, maxY;
+  };
+  std::vector<Paint> paints;
+  bool mixed = false;
+  for (const FloorTri &f : aPaint) {
+    Paint paint{{{f.x[0], f.y[0]}, {f.x[1], f.y[1]}, {f.x[2], f.y[2]}}, {}, f.areaId, 0, 0, 0, 0};
+    double z[3] = {f.z[0], f.z[1], f.z[2]};
+    if (Cross(paint.p[0], paint.p[1], paint.p[2]) < 0) {
+      std::swap(paint.p[1], paint.p[2]);
+      std::swap(z[1], z[2]);
+    }
+    const double ux = paint.p[1].x - paint.p[0].x, uy = paint.p[1].y - paint.p[0].y, uz = z[1] - z[0];
+    const double wx = paint.p[2].x - paint.p[0].x, wy = paint.p[2].y - paint.p[0].y, wz = z[2] - z[0];
+    const double det = ux * wy - uy * wx;
+    if (std::fabs(det) > 1e-9) {
+      paint.plane.a = (uz * wy - uy * wz) / det;
+      paint.plane.b = (ux * wz - uz * wx) / det;
+    }
+    paint.plane.c = z[0] - paint.plane.a * paint.p[0].x - paint.plane.b * paint.p[0].y;
+    paint.minX = std::min({paint.p[0].x, paint.p[1].x, paint.p[2].x}), paint.maxX = std::max({paint.p[0].x, paint.p[1].x, paint.p[2].x});
+    paint.minY = std::min({paint.p[0].y, paint.p[1].y, paint.p[2].y}), paint.maxY = std::max({paint.p[0].y, paint.p[1].y, paint.p[2].y});
+    mixed = mixed || (!paints.empty() && paints[0].areaId != paint.areaId);
+    paints.push_back(paint);
+  }
+
+  const double x0 = aTile.header.x * static_cast<double>(kCellSize), y0 = aTile.header.y * static_cast<double>(kCellSize);
+  const double x1 = x0 + kCellSize, y1 = y0 + kCellSize;
+  Cell cell;
+  aPainted = 0;
+  for (const navtile::Poly &p : aTile.polys) {
+    if (p.Type() == 1 || p.vertCount != 3) {
+      continue;
+    }
+    // Stored clockwise; the builder works counter-clockwise.
+    const navtile::Vert *v[3] = {&aTile.verts[p.verts[0]], &aTile.verts[p.verts[2]], &aTile.verts[p.verts[1]]};
+    Tri tri{{{v[0]->x, v[0]->y}, {v[1]->x, v[1]->y}, {v[2]->x, v[2]->y}}, 0};
+    if (Cross(tri.p[0], tri.p[1], tri.p[2]) < 0) {
+      std::swap(tri.p[1], tri.p[2]);
+      std::swap(v[1], v[2]);
+    }
+    Plane plane;
+    const double ux = tri.p[1].x - tri.p[0].x, uy = tri.p[1].y - tri.p[0].y, uz = static_cast<double>(v[1]->up) - v[0]->up;
+    const double wx = tri.p[2].x - tri.p[0].x, wy = tri.p[2].y - tri.p[0].y, wz = static_cast<double>(v[2]->up) - v[0]->up;
+    const double det = ux * wy - uy * wx;
+    if (std::fabs(det) > 1e-9) {
+      plane.a = (uz * wy - uy * wz) / det;
+      plane.b = (ux * wz - uz * wx) / det;
+    }
+    plane.c = v[0]->up - plane.a * tri.p[0].x - plane.b * tri.p[0].y;
+
+    const auto put = [&](const Tri &aPiece, uint8_t aAreaAndType) {
+      Cell::T t{};
+      for (int j = 0; j < 3; ++j) {
+        double x = aPiece.p[j].x, y = aPiece.p[j].y, z = plane.Z(aPiece.p[j]);
+        // A corner the tile already had keeps its own height.
+        for (int k = 0; k < 3; ++k) {
+          if (std::fabs(x - tri.p[k].x) < 1e-9 && std::fabs(y - tri.p[k].y) < 1e-9) {
+            z = v[k]->up;
+          }
+        }
+        if (std::fabs(x - x0) < kOnEdge) x = x0;
+        if (std::fabs(x - x1) < kOnEdge) x = x1;
+        if (std::fabs(y - y0) < kOnEdge) y = y0;
+        if (std::fabs(y - y1) < kOnEdge) y = y1;
+        t.v[j] = cell.Vertex(x, y, z);
+      }
+      t.areaId = aAreaAndType;
+      if (t.v[0] != t.v[1] && t.v[1] != t.v[2] && t.v[2] != t.v[0]) {
+        cell.tris.push_back(t);
+      }
+    };
+
+    const double minX = std::min({tri.p[0].x, tri.p[1].x, tri.p[2].x}), maxX = std::max({tri.p[0].x, tri.p[1].x, tri.p[2].x});
+    const double minY = std::min({tri.p[0].y, tri.p[1].y, tri.p[2].y}), maxY = std::max({tri.p[0].y, tri.p[1].y, tri.p[2].y});
+    std::vector<Tri> bare{tri};
+    for (const Paint &paint : paints) {
+      if (paint.maxX < minX || paint.minX > maxX || paint.maxY < minY || paint.minY > maxY) {
+        continue;
+      }
+      // Floor that already has this surface is left whole, unless another paint could take it.
+      if (!mixed && paint.areaId == p.Area()) {
+        continue;
+      }
+      std::vector<Tri> next;
+      for (const Tri &t : bare) {
+        Poly overlap = {t.p[0], t.p[1], t.p[2]};
+        for (int k = 0; k < 3 && overlap.size() >= 3; ++k) {
+          overlap = ClipHalf(overlap, paint.p[k], paint.p[(k + 1) % 3], true);
+        }
+        std::vector<Tri> inside;
+        if (overlap.size() >= 3 && std::fabs(plane.Z(Centroid(overlap)) - paint.plane.Z(Centroid(overlap))) < kSameFloorHeight) {
+          Fan(overlap, 0, inside);
+        }
+        if (inside.empty()) {
+          next.push_back(t);
+          continue;
+        }
+        for (const Tri &piece : inside) {
+          put(piece, static_cast<uint8_t>((p.areaAndType & 0xC0) | (paint.areaId & 0x3F)));
+          if (paint.areaId != p.Area()) {
+            aPainted += std::fabs(Cross(piece.p[0], piece.p[1], piece.p[2])) / 2;
+          }
+        }
+        Subtract(t, paint.p, plane, paint.plane, next);
+      }
+      bare = std::move(next);
+    }
+    for (const Tri &piece : bare) {
+      put(piece, p.areaAndType);
+    }
+  }
+  if (aPainted < kMinArea) {
+    return "no floor there to change";
+  }
+  return FinishEdited(aTile, cell, aSettings);
+}
+
 } // namespace navbuild

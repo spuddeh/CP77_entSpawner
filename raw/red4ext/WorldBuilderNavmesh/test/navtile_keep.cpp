@@ -28,6 +28,39 @@ std::map<int, double> Floor(const navtile::Tile &aTile) {
   return out;
 }
 
+// The separate pieces the tile's floor is in, by its neighbours.
+int Pieces(const navtile::Tile &aTile) {
+  std::vector<int> piece(aTile.polys.size(), -1);
+  int count = 0;
+  for (size_t i = 0; i < aTile.polys.size(); ++i) {
+    if (aTile.polys[i].Type() == 1 || piece[i] >= 0) {
+      continue;
+    }
+    std::vector<size_t> open{i};
+    piece[i] = count;
+    while (!open.empty()) {
+      const size_t at = open.back();
+      open.pop_back();
+      for (const uint16_t nei : aTile.polys[at].neis) {
+        if (nei != 0 && !(nei & navtile::kExtLink) && piece[nei - 1U] < 0) {
+          piece[nei - 1U] = count;
+          open.push_back(nei - 1U);
+        }
+      }
+    }
+    ++count;
+  }
+  return count;
+}
+
+double Total(const std::map<int, double> &aFloor) {
+  double sum = 0;
+  for (const auto &[kind, area] : aFloor) {
+    sum += area;
+  }
+  return sum;
+}
+
 // Whether every kind of floor is within 0.5% (or 0.1 m2) of what it was, but for aChange m2 in all.
 bool Kept(const std::map<int, double> &aBefore, const std::map<int, double> &aAfter, double aChange) {
   for (const auto &[kind, area] : aBefore) {
@@ -48,7 +81,8 @@ int main(int argc, char **argv) {
     std::printf("usage: navtile_keep <folder>\n");
     return 2;
   }
-  int tiles = 0, failed = 0;
+  int tiles = 0, failed = 0, paintedTiles = 0;
+  double paintedArea = 0;
   for (const auto &entry : std::filesystem::directory_iterator(argv[1])) {
     if (entry.path().extension() != ".bin") {
       continue;
@@ -98,7 +132,39 @@ int main(int argc, char **argv) {
       std::printf("  cut: %s (%s, %.2f m2 removed)\n", entry.path().filename().string().c_str(), why.c_str(), removed);
       ++failed;
     }
+
+    // A 6 m square there painted as area 2: the same floor, in as many pieces as a repaint of
+    // nothing leaves it in, with the painted part changed.
+    std::vector<std::string> ignored;
+    const auto paint = navbuild::FloorsByCell({[&] {
+      navbuild::Area square;
+      square.areaId = 2;
+      square.shrinkEdges = false;
+      square.corners = {{c.x - 3, c.y - 3, c.up}, {c.x + 3, c.y - 3, c.up}, {c.x + 3, c.y + 3, c.up}, {c.x - 3, c.y + 3, c.up}};
+      return square;
+    }()}, navbuild::Settings{}, ignored);
+    const auto here = paint.find({tile.header.x, tile.header.y});
+    if (here != paint.end()) {
+      navtile::Tile painted = tile;
+      double changed = 0;
+      why = navbuild::PaintTile(painted, here->second, navbuild::Settings{}, changed);
+      const auto after = Floor(painted);
+      const double two0 = (before.count(2) ? before.at(2) : 0) + (before.count(130) ? before.at(130) : 0);
+      const double two1 = (after.count(2) ? after.at(2) : 0) + (after.count(130) ? after.at(130) : 0);
+      // Less the patch the merge test added.
+      const int pieces0 = Pieces(merged) - 1, pieces1 = Pieces(painted);
+      if (!why.empty() ? changed > 0 : std::fabs(Total(after) - Total(before)) > std::max(0.1, Total(before) * 0.005) ||
+                                           std::fabs(two1 - two0 - changed) > 0.05 || pieces1 > pieces0) {
+        std::printf("  paint: %s (%s, %.2f m2 changed, area 2 %.2f -> %.2f, all %.2f -> %.2f, pieces %d -> %d)\n",
+                    entry.path().filename().string().c_str(), why.c_str(), changed, two0, two1, Total(before), Total(after), pieces0, pieces1);
+        ++failed;
+      } else if (why.empty()) {
+        ++paintedTiles;
+        paintedArea += changed;
+      }
+    }
   }
+  std::printf("painted %.1f m2 in %d tiles\n", paintedArea, paintedTiles);
   std::printf("%d tiles, %d failed\n", tiles, failed);
   return tiles > 0 && failed == 0 ? 0 : 1;
 }

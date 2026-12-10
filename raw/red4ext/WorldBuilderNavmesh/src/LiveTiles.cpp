@@ -249,13 +249,44 @@ std::string FloorGame(const std::vector<navbuild::Area> &aAreas, int aAgent, std
   std::lock_guard guard(s_mutex);
   navbuild::Settings settings;
   const auto cells = navbuild::FloorsByCell(aAreas, settings, aIssues);
-  double total = 0;
-  for (const auto &[key, floor] : cells) {
-    double added = 0;
-    const std::string why = EditGame(key.first, key.second, aAgent,
-                                     [&](navtile::Tile &aTile) { return navbuild::MergeFloor(aTile, floor, settings, added); });
+
+  // Floors that also change what is there, the last drawn first so that it wins. The whole outline
+  // counts: a strip left at its edge is one an NPC can still walk along.
+  std::vector<navbuild::Area> painting;
+  for (auto it = aAreas.rbegin(); it != aAreas.rend(); ++it) {
+    if (it->cutOut || it->repaint) {
+      painting.push_back(*it);
+      painting.back().shrinkEdges = it->cutOut && it->shrinkEdges;
+    }
+  }
+  std::vector<std::string> saidAlready;
+  const auto paint = navbuild::FloorsByCell(painting, settings, saidAlready);
+
+  std::set<std::pair<int, int>> keys;
+  for (const auto &entry : cells) {
+    keys.insert(entry.first);
+  }
+  for (const auto &entry : paint) {
+    keys.insert(entry.first);
+  }
+  static const std::vector<navbuild::FloorTri> kNone;
+  double total = 0, changed = 0;
+  for (const auto &key : keys) {
+    const auto floorAt = cells.find(key);
+    const auto paintAt = paint.find(key);
+    const std::vector<navbuild::FloorTri> &floor = floorAt == cells.end() ? kNone : floorAt->second;
+    double added = 0, painted = 0;
+    const std::string why = EditGame(key.first, key.second, aAgent, [&](navtile::Tile &aTile) {
+      const std::string merged = navbuild::MergeFloor(aTile, floor, settings, added);
+      if (paintAt == paint.end()) {
+        return merged;
+      }
+      const std::string painting = navbuild::PaintTile(aTile, paintAt->second, settings, painted);
+      return painting.empty() ? painting : merged;
+    });
     if (why.empty()) {
       total += added;
+      changed += painted;
       aMerged.insert(key);
     } else if (why == "the tile already has floor everywhere this one would go") {
       // Nothing to add here, and nothing to build beside it either.
@@ -265,9 +296,14 @@ std::string FloorGame(const std::vector<navbuild::Area> &aAreas, int aAgent, std
                         " could not be joined to the game's navmesh (" + why + ") and was built beside it.");
     }
   }
-  char text[120];
+  char text[200];
   snprintf(text, sizeof(text), "%.2f m2 of floor joined to the game's navmesh in %zu tile(s)", total, aMerged.size());
-  return text;
+  std::string out = text;
+  if (changed > 0) {
+    snprintf(text, sizeof(text), ", and %.2f m2 of floor already there changed", changed);
+    out += text;
+  }
+  return out;
 }
 
 std::string Add(navtile::Tile aTile, int aAgent, int aFirstLayer) {

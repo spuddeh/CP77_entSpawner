@@ -324,7 +324,8 @@ uint64_t Fnv1a64(const std::string &aText) {
 // native func WBNavBuild(areas: array<Float>, areaNames: array<String>, links: array<Float>,
 //                        linkNames: array<String>, project: String) -> array<String>
 // Builds the project's navmesh and puts it in the live mesh in place of the last build.
-// areas: for each area its corner count, cut-out (0 or 1), surface area id, shrink edges (0 or 1),
+// areas: for each area its corner count, cut-out (0 or 1), surface area id, options (1 shrink its
+//   edges, 2 change the surface of floor already there),
 //   then x, y, z for each corner. links: nine numbers each: from x, y, z, to x, y, z, two-way
 //   (0 or 1), radius, area id. The names are in the same order.
 // Returns the summary line (starts "ok" when every tile went in), then one line per issue.
@@ -351,7 +352,9 @@ void Native_Build(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext:
     area.name = n < areaNames.size() ? areaNames[n].c_str() : "Navmesh Area";
     area.cutOut = areas[at + 1] != 0.0F;
     area.areaId = static_cast<uint8_t>(areas[at + 2]);
-    area.shrinkEdges = areas[at + 3] != 0.0F;
+    const int options = static_cast<int>(areas[at + 3]);
+    area.shrinkEdges = (options & 1) != 0;
+    area.repaint = (options & 2) != 0;
     for (uint32_t c = 0; c < corners; ++c) {
       area.corners.push_back({areas[at + 4 + c * 3], areas[at + 5 + c * 3], areas[at + 6 + c * 3]});
     }
