@@ -2,6 +2,7 @@ local settings = require("modules/utils/core/settings")
 local style = require("modules/ui/style")
 local viewer = require("modules/utils/navmesh/navmeshViewer")
 local navmeshSource = require("modules/utils/navmesh/navmeshSource")
+local navmeshBuilder = require("modules/utils/navmesh/navmeshBuilder")
 local spawnedUI = require("modules/ui/spawnedUI")
 
 ---@class navmeshUI
@@ -141,6 +142,39 @@ local function drawProject()
         end
     end
 
+    local canBuild = navmeshBuilder.available() and #source.areas > 0
+
+    ImGui.BeginDisabled(not canBuild)
+    if ImGui.Button(IconGlyphs.Hammer .. " Build") then
+        navmeshUI.build()
+        viewer.refresh()
+    end
+    ImGui.EndDisabled()
+    if not navmeshBuilder.available() then
+        style.tooltip("The WorldBuilderNavmesh plugin is not loaded. It needs RED4ext and game version 2.5.", ImGuiHoveredFlags.AllowWhenDisabled)
+    elseif #source.areas == 0 then
+        style.tooltip("Add a Navmesh Area with an outline first.", ImGuiHoveredFlags.AllowWhenDisabled)
+    else
+        style.tooltip("Turn the project's navmesh areas and links into navmesh, put it in the game now, and keep it for the next export.\nNPCs can use it straight away.")
+    end
+
+    ImGui.SameLine()
+    ImGui.BeginDisabled(navmeshBuilder.last == nil)
+    if ImGui.Button(IconGlyphs.DeleteOutline .. " Remove") then
+        navmeshBuilder.clear()
+        viewer.refresh()
+    end
+    ImGui.EndDisabled()
+    style.tooltip("Take the built navmesh out of the game. The next export then carries none.", ImGuiHoveredFlags.AllowWhenDisabled)
+
+    local last = navmeshBuilder.last
+    if last then
+        style.styledTextWrapped(last.summary, last.ok and style.regularColor or style.warnColor)
+        for _, issue in ipairs(last.issues) do
+            style.styledTextWrapped(IconGlyphs.AlertOutline .. " " .. issue, style.warnColor)
+        end
+    end
+
     style.sectionHeaderEnd()
 end
 
@@ -148,6 +182,17 @@ end
 ---@return navmeshSourceData
 function navmeshUI.collectSource()
     return navmeshSource.collect(spawnedUI.root)
+end
+
+---Builds the project's navmesh now, as the tab's Build button does.
+---@return navmeshBuildResult
+function navmeshUI.build()
+    local exportUI = require("modules/ui/exportUI")
+
+    source = navmeshSource.collect(spawnedUI.root)
+    sourceAt = os.clock()
+
+    return navmeshBuilder.build(source, exportUI.projectName or "")
 end
 
 ---Turns the viewer on or off, as the tab's checkbox does.

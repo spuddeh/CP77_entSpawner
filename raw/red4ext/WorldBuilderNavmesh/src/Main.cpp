@@ -5,6 +5,7 @@
 #include "Engine.hpp"
 #include "LiveTiles.hpp"
 #include "View.hpp"
+#include "tile/Builder.hpp"
 #include "tile/Tile.hpp"
 
 #include <cmath>
@@ -209,6 +210,108 @@ void Native_Probe(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext:
   }
 }
 
+std::string Base64(const std::vector<uint8_t> &aBytes) {
+  static const char kAlphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  std::string out;
+  out.reserve((aBytes.size() + 2) / 3 * 4);
+  for (size_t i = 0; i < aBytes.size(); i += 3) {
+    const uint32_t b0 = aBytes[i], b1 = i + 1 < aBytes.size() ? aBytes[i + 1] : 0, b2 = i + 2 < aBytes.size() ? aBytes[i + 2] : 0;
+    const uint32_t triple = (b0 << 16) | (b1 << 8) | b2;
+    out.push_back(kAlphabet[(triple >> 18) & 0x3F]);
+    out.push_back(kAlphabet[(triple >> 12) & 0x3F]);
+    out.push_back(i + 1 < aBytes.size() ? kAlphabet[(triple >> 6) & 0x3F] : '=');
+    out.push_back(i + 2 < aBytes.size() ? kAlphabet[triple & 0x3F] : '=');
+  }
+  return out;
+}
+
+// FNV-1a, 64 bit: a link's id from the project and the link's own name, the same on every build.
+uint64_t Fnv1a64(const std::string &aText) {
+  uint64_t hash = 0xcbf29ce484222325ULL;
+  for (const char c : aText) {
+    hash = (hash ^ static_cast<uint8_t>(c)) * 0x100000001b3ULL;
+  }
+  return hash;
+}
+
+// native func WBNavBuild(areas: array<Float>, areaNames: array<String>, links: array<Float>,
+//                        linkNames: array<String>, project: String) -> array<String>
+// Builds the project's navmesh and puts it in the live mesh in place of the last build.
+// areas: for each area its corner count, cut-out (0 or 1), surface area id, shrink edges (0 or 1),
+//   then x, y, z for each corner. links: nine numbers each: from x, y, z, to x, y, z, two-way
+//   (0 or 1), radius, area id. The names are in the same order.
+// Returns the summary line (starts "ok" when every tile went in), then one line per issue.
+void Native_Build(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::DynArray<RED4ext::CString> *aOut, int64_t) {
+  RED4ext::DynArray<float> areas, links;
+  RED4ext::DynArray<RED4ext::CString> areaNames, linkNames;
+  RED4ext::CString project;
+  RED4ext::GetParameter(aFrame, &areas);
+  RED4ext::GetParameter(aFrame, &areaNames);
+  RED4ext::GetParameter(aFrame, &links);
+  RED4ext::GetParameter(aFrame, &linkNames);
+  RED4ext::GetParameter(aFrame, &project);
+  aFrame->code++;
+
+  std::vector<std::string> lines;
+  std::vector<navbuild::Area> areaList;
+  for (uint32_t at = 0, n = 0; at + 4 <= areas.size(); ++n) {
+    const uint32_t corners = static_cast<uint32_t>(areas[at]);
+    if (at + 4 + corners * 3 > areas.size()) {
+      lines.push_back("The area list handed to the builder is cut short.");
+      break;
+    }
+    navbuild::Area area;
+    area.name = n < areaNames.size() ? areaNames[n].c_str() : "Navmesh Area";
+    area.cutOut = areas[at + 1] != 0.0F;
+    area.areaId = static_cast<uint8_t>(areas[at + 2]);
+    area.shrinkEdges = areas[at + 3] != 0.0F;
+    for (uint32_t c = 0; c < corners; ++c) {
+      area.corners.push_back({areas[at + 4 + c * 3], areas[at + 5 + c * 3], areas[at + 6 + c * 3]});
+    }
+    areaList.push_back(std::move(area));
+    at += 4 + corners * 3;
+  }
+  std::vector<navbuild::Link> linkList;
+  for (uint32_t n = 0; (n + 1) * 9 <= links.size(); ++n) {
+    const float *v = &links[n * 9];
+    navbuild::Link link;
+    link.name = n < linkNames.size() ? linkNames[n].c_str() : "Navmesh Link";
+    link.from = {v[0], v[1], v[2]};
+    link.to = {v[3], v[4], v[5]};
+    link.twoWay = v[6] != 0.0F;
+    link.radius = v[7];
+    link.areaId = static_cast<uint8_t>(v[8]);
+    link.id = Fnv1a64(std::string(project.c_str()) + "/navmesh link/" + link.name + "/" + std::to_string(n));
+    linkList.push_back(std::move(link));
+  }
+
+  navbuild::Result result = navbuild::Build(areaList, linkList, navbuild::Settings{});
+  const int polygons = result.polygons, linkCount = result.links;
+  const std::string live = LiveTiles::ReplaceBuilt(std::move(result.tiles), Engine::kHuman);
+  char summary[200];
+  snprintf(summary, sizeof(summary), "%s; %d polygons, %d links", live.c_str(), polygons, linkCount);
+  lines.insert(lines.begin(), summary);
+  lines.insert(lines.end(), result.issues.begin(), result.issues.end());
+  Log(summary);
+  ReturnTexts(aOut, lines);
+}
+
+// native func WBNavBuiltTiles() -> array<String>: the last build's tiles, base64, for an export.
+void Native_BuiltTiles(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::DynArray<RED4ext::CString> *aOut, int64_t) {
+  aFrame->code++;
+  std::vector<std::string> tiles;
+  for (const std::vector<uint8_t> &bytes : LiveTiles::BuiltBytes()) {
+    tiles.push_back(Base64(bytes));
+  }
+  ReturnTexts(aOut, tiles);
+}
+
+// native func WBNavRemoveBuilt() -> String
+void Native_RemoveBuilt(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::CString *aOut, int64_t) {
+  aFrame->code++;
+  Return(aOut, LiveTiles::RemoveBuilt());
+}
+
 void RegisterNative(const char *aName, void *aFunc, std::vector<std::pair<const char *, const char *>> aParams,
                     const char *aReturn = "String") {
   using F = RED4ext::ScriptingFunction_t<void *>;
@@ -234,6 +337,12 @@ void RegisterNatives() {
   RegisterNative("WBNavViewPoints", &Native_ViewPoints, {{"Int32", "group"}, {"Int32", "kind"}}, "array:Vector4");
   RegisterNative("WBNavViewTexts", &Native_ViewTexts, {{"Int32", "kind"}}, "array:String");
   RegisterNative("WBNavProbe", &Native_Probe, {{"Vector4", "point"}, {"Int32", "agent"}});
+  RegisterNative("WBNavBuild", &Native_Build,
+                 {{"array:Float", "areas"}, {"array:String", "areaNames"}, {"array:Float", "links"}, {"array:String", "linkNames"},
+                  {"String", "project"}},
+                 "array:String");
+  RegisterNative("WBNavBuiltTiles", &Native_BuiltTiles, {}, "array:String");
+  RegisterNative("WBNavRemoveBuilt", &Native_RemoveBuilt, {});
 }
 
 // IRTTISystem::AddPostRegisterCallback (vtable 0xC8) takes a Callback by value, which the x64 ABI

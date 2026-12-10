@@ -1,6 +1,6 @@
 // Imports an entitySpawner json export
 // @author keanuwheeze
-// @version 1.0.7
+// @version 1.0.6
 
 //////////////// Modify this //////////////////
 
@@ -10,7 +10,7 @@ const inputFilePathInRawFolder = "new_project_exported.json"
 
 import * as Logger from 'Logger.wscript';
 
-const version = "1.0.7"
+const version = "1.0.6"
 
 const DEFAULT_NODE_FLAGS = "FLAG_AllowForceStreamIn, FLAG_Building"
 const DEFAULT_STREAMING_PRIORITY = 50
