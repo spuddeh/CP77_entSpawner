@@ -14,7 +14,7 @@ if (MSVC)
 endif()
 
 # The tile format, with no game or SDK dependency, so it builds and tests anywhere.
-add_library(navtile STATIC src/tile/Tile.cpp)
+add_library(navtile STATIC src/tile/Tile.cpp src/tile/Builder.cpp)
 target_include_directories(navtile PUBLIC src)
 
 # Reads every tile buffer in a folder and writes it back: navtile_test <folder of .bin files>.
@@ -24,6 +24,10 @@ target_link_libraries(navtile_test PRIVATE navtile)
 # Writes one test tile to a file, for checking that a tile from this writer loads from an archive.
 add_executable(navtile_slab test/navtile_slab.cpp)
 target_link_libraries(navtile_slab PRIVATE navtile)
+
+# Builds tiles from made-up floors, cut-outs and links and checks them.
+add_executable(navbuild_test test/navbuild_test.cpp)
+target_link_libraries(navbuild_test PRIVATE navtile)
 
 # RED4ext.SDK is used header-only. It defaults to the checkout WorldBuilderTools builds against.
 set(RED4EXT_SDK_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../WorldBuilder/vendor/RED4ext.SDK" CACHE PATH "RED4ext.SDK checkout")
