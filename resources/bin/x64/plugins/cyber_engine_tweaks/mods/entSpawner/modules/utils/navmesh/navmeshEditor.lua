@@ -497,7 +497,7 @@ local function addLadder(bottom, top)
 
     document.touch()
     navmeshEditor.selected = { link = last }
-    navmeshEditor.toolStatus = string.format("Ladder added: %.1f m high, a link up and a link down. NPCs only use a ladder after an export and a restart: the game turns ladder, climb and jump links on when it loads them from a file.%s", height,
+    navmeshEditor.toolStatus = string.format("Ladder added: %.1f m high, a link up and a link down. Send an NPC over it with Walk test.%s", height,
         math.abs(length - (LADDER_FOOT + LADDER_TOP)) > 0.7
             and string.format(" The game's ladders have their two ends about %.1f m apart on plan; these clicks were %.1f m apart, so the top end was put where the game would put it.", LADDER_FOOT + LADDER_TOP, length)
             or "")
