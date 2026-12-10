@@ -131,6 +131,7 @@ local config = require("modules/utils/core/config")
 ---@field public navmeshInnerOpacity number Navmesh tab: opacity of the edges between polygons, 0 to 1.
 ---@field public navmeshLabelScale number Navmesh tab: size of the labels.
 ---@field public navmeshDrawFlat boolean Navmesh view: draw flat on the screen even when a mod that draws in the world is installed.
+---@field public navmeshWorldLineWidth number Navmesh view drawn in the world: outline width in metres, 0 for the thinnest line.
 ---@field public navmeshNewSurface integer Navmesh editor: navmesh area id drawn floors get.
 ---@field public navmeshNewShrink boolean Navmesh editor: drawn floors keep a person's width from their outline.
 ---@field public navmeshNewLinkArea integer Navmesh editor: navmesh area id drawn links get.
@@ -285,6 +286,7 @@ local settingsData = {
     navmeshInnerOpacity = 0.2,
     navmeshLabelScale = 1,
     navmeshDrawFlat = false,
+    navmeshWorldLineWidth = 0.006,
     navmeshNewSurface = 3, -- Regular
     navmeshNewShrink = true,
     navmeshNewLinkArea = 3, -- Join
