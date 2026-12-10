@@ -353,6 +353,30 @@ void Native_EditedGameTiles(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame
   ReturnTexts(aOut, tiles);
 }
 
+// native func WBNavCutGame(shapes: array<Float>) -> String
+// Each shape: its corner count, then 1 to keep a person's width from it or 0, then x, y, z per corner.
+void Native_CutGame(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::CString *aOut, int64_t) {
+  RED4ext::DynArray<float> values;
+  RED4ext::GetParameter(aFrame, &values);
+  aFrame->code++;
+  std::vector<navbuild::Area> cuts;
+  for (uint32_t at = 0; at + 2 <= values.size();) {
+    const uint32_t corners = static_cast<uint32_t>(values[at]);
+    if (corners < 3 || at + 2 + corners * 3 > values.size()) {
+      break;
+    }
+    navbuild::Area cut;
+    cut.cutOut = true;
+    cut.shrinkEdges = values[at + 1] != 0.0F;
+    for (uint32_t c = 0; c < corners; ++c) {
+      cut.corners.push_back({values[at + 2 + c * 3], values[at + 3 + c * 3], values[at + 4 + c * 3]});
+    }
+    cuts.push_back(std::move(cut));
+    at += 2 + corners * 3;
+  }
+  Return(aOut, LiveTiles::CutGame(cuts, Engine::kHuman));
+}
+
 // native func WBNavRestoreGame() -> String
 void Native_RestoreGame(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::CString *aOut, int64_t) {
   aFrame->code++;
@@ -398,6 +422,7 @@ void RegisterNatives() {
                  "array:String");
   RegisterNative("WBNavBuiltTiles", &Native_BuiltTiles, {}, "array:String");
   RegisterNative("WBNavEditedGameTiles", &Native_EditedGameTiles, {}, "array:String");
+  RegisterNative("WBNavCutGame", &Native_CutGame, {{"array:Float", "shapes"}});
   RegisterNative("WBNavRestoreGame", &Native_RestoreGame, {});
   RegisterNative("WBNavRemoveBuilt", &Native_RemoveBuilt, {});
 }

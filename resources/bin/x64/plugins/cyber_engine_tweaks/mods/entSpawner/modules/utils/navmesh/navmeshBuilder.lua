@@ -95,6 +95,31 @@ function navmeshBuilder.build(document)
 
     -- The game's tiles are put back first, so the links are added once however often this runs.
     Game.WBNavRestoreGame()
+
+    -- Cut-outs marked for it are cut out of the game's own navmesh too, before the links go in.
+    local gameCuts = {}
+    for _, shape in ipairs(document.shapes) do
+        if shape.kind == "cut" and shape.gameTile and #shape.points >= 3 then
+            table.insert(gameCuts, #shape.points)
+            table.insert(gameCuts, shape.shrink and 1 or 0)
+            for _, point in ipairs(shape.points) do
+                table.insert(gameCuts, point.x)
+                table.insert(gameCuts, point.y)
+                table.insert(gameCuts, point.z)
+            end
+        end
+    end
+    if #gameCuts > 0 then
+        local answer = Game.WBNavCutGame(gameCuts)
+        navmeshBuilder.lastGameCut = answer
+        if answer:sub(1, 2) ~= "ok" then
+            result.ok = false
+            table.insert(result.issues, "The game's navmesh could not be cut: " .. answer)
+        end
+    else
+        navmeshBuilder.lastGameCut = nil
+    end
+
     for _, entry in ipairs(gameLinks) do
         local link = entry.link
         local area = link.area or 3
