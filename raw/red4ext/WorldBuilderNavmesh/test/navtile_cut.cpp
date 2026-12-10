@@ -17,7 +17,7 @@ double FloorArea(const navtile::Tile &aTile, int &aOpenEdges) {
   double area = 0;
   aOpenEdges = 0;
   for (const navtile::Poly &p : aTile.polys) {
-    if (p.Type() != 0) {
+    if (p.Type() == 1) {
       continue;
     }
     const navtile::Vert &a = aTile.verts[p.verts[0]], &b = aTile.verts[p.verts[1]], &c = aTile.verts[p.verts[2]];

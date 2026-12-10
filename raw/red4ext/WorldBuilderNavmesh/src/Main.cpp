@@ -14,6 +14,7 @@
 #include <cmath>
 #include <cstddef>
 #include <new>
+#include <algorithm>
 #include <string>
 #include <utility>
 #include <vector>
@@ -378,11 +379,14 @@ void Native_Build(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext:
   const std::string joined = LiveTiles::FloorGame(areaList, Engine::kHuman, merged, mergeIssues);
   navbuild::Result result = navbuild::Build(areaList, linkList, navbuild::Settings{}, &merged);
   if (!merged.empty()) {
-    // The same areas were looked at twice; their issues are reported once.
-    result.issues.clear();
     lines.push_back(joined);
   }
-  result.issues.insert(result.issues.end(), mergeIssues.begin(), mergeIssues.end());
+  // The same areas were looked at twice; their issues are reported once.
+  for (const std::string &issue : mergeIssues) {
+    if (std::find(result.issues.begin(), result.issues.end(), issue) == result.issues.end()) {
+      result.issues.push_back(issue);
+    }
+  }
   const int polygons = result.polygons, linkCount = result.links;
   const std::string live = LiveTiles::ReplaceBuilt(std::move(result.tiles), Engine::kHuman);
   char summary[200];
