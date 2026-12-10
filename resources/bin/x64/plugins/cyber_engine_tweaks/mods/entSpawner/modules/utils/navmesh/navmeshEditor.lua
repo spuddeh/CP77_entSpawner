@@ -440,6 +440,14 @@ local function drawToolbar()
         style.tooltip("Leave the navmesh editor. What you drew stays, saved and built.")
 
         style.styledTextWrapped(hint, style.mutedColor)
+        if navmeshEditor.tool == navmeshEditor.tools.walk and walkTest.last then
+            ImGui.BeginDisabled(walkTest.running)
+            if ImGui.Button(IconGlyphs.Replay .. " Replay##wbNavmeshReplay") then
+                walkTest.replay()
+            end
+            ImGui.EndDisabled()
+            style.tooltip("Run the last test again, between the same two points. Use it after changing the navmesh to see what the change did.", ImGuiHoveredFlags.AllowWhenDisabled)
+        end
         if navmeshEditor.tool == navmeshEditor.tools.walk and walkTest.status ~= "" then
             local failed = walkTest.last and not walkTest.running and walkTest.last.outcome ~= "arrived"
             style.styledTextWrapped(walkTest.status, failed and style.warnColor or style.regularColor)
