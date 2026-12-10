@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdio>
 #include <map>
+#include <set>
 #include <tuple>
 
 namespace navbuild {
@@ -300,7 +301,7 @@ void JoinSeams(Cell &aCell) {
             continue;
           }
           const double off = std::fabs((v.x - va.x) * ey - (v.y - va.y) * ex) / std::sqrt(len2);
-          if (off > kOnEdge || std::fabs(va.z + (vb.z - va.z) * along - v.z) > 0.02) {
+          if (off > kOnEdge || std::fabs(va.z + (vb.z - va.z) * along - v.z) > kWeldHeight) {
             continue;
           }
           const uint8_t areaId = aCell.tris[t].areaId;
@@ -465,8 +466,9 @@ void EmitCell(const std::pair<int, int> &key, Cell &cell, const std::vector<Link
   result.tiles.push_back(std::move(tile));
 }
 
-Result Build(const std::vector<Area> &aAreas, const std::vector<Link> &aLinks, const Settings &aSettings) {
-  Result result;
+// The floors as triangles per cell: shrunk, cut by the cut-outs and by each other, split on the
+// cell grid and welded. Appends an issue for each area that was left out or changed.
+std::map<std::pair<int, int>, Cell> MakeCells(const std::vector<Area> &aAreas, const Settings &aSettings, Result &result) {
 
   // Outlines, counter-clockwise, with each one's plane.
   struct Outline {
@@ -601,6 +603,19 @@ Result Build(const std::vector<Area> &aAreas, const std::vector<Link> &aLinks, c
     }
   }
 
+  return cells;
+}
+
+Result Build(const std::vector<Area> &aAreas, const std::vector<Link> &aLinks, const Settings &aSettings,
+             const std::set<std::pair<int, int>> *aSkip) {
+  Result result;
+  std::map<std::pair<int, int>, Cell> cells = MakeCells(aAreas, aSettings, result);
+  if (aSkip) {
+    for (const auto &key : *aSkip) {
+      cells.erase(key);
+    }
+  }
+
   // Which tile each link starts in. A two-way link whose start is off the floor is turned round.
   std::map<std::pair<int, int>, std::vector<Link>> cellLinks;
   for (Link link : aLinks) {
@@ -626,6 +641,87 @@ Result Build(const std::vector<Area> &aAreas, const std::vector<Link> &aLinks, c
     EmitCell(key, cell, cellLinks[key], aSettings, result);
   }
   return result;
+}
+
+// Turns an edited cell back into the tile it came from: built as a tile, then given the
+// original's layer, agent sizes, bounds and links. Returns "" and replaces aTile, or why not.
+std::string FinishEdited(navtile::Tile &aTile, Cell &cell, const Settings &aSettings) {
+  const std::pair<int, int> key = {aTile.header.x, aTile.header.y};
+  Result result;
+  EmitCell(key, cell, {}, aSettings, result);
+  if (result.tiles.empty()) {
+    return result.issues.empty() ? "the cut tile could not be built" : result.issues[0];
+  }
+  navtile::Tile out = std::move(result.tiles[0]);
+  out.header.layer = aTile.header.layer;
+  out.header.userId = aTile.header.userId;
+  out.header.walkableHeight = aTile.header.walkableHeight;
+  out.header.walkableRadius = aTile.header.walkableRadius;
+  out.header.walkableClimb = aTile.header.walkableClimb;
+  out.header.bvQuantFactor = aTile.header.bvQuantFactor;
+  for (int k = 0; k < 3; ++k) {
+    out.header.bmin[k] = aTile.header.bmin[k];
+    out.header.bmax[k] = aTile.header.bmax[k];
+  }
+  // The tile's links stay as they were.
+  for (const navtile::OffMeshCon &con : aTile.offMeshCons) {
+    const navtile::Poly &standIn = aTile.polys[con.poly];
+    navtile::Connection link;
+    link.from = {con.pos[0], con.pos[2], con.pos[1]};
+    link.to = {con.pos[3], con.pos[5], con.pos[4]};
+    link.radius = con.radius;
+    link.twoWay = (con.flags & 1) != 0;
+    link.areaId = standIn.Area();
+    link.polyFlags = standIn.flags;
+    link.id = con.id;
+    navtile::AddConnection(out, link);
+  }
+  navtile::BuildDerived(out);
+  const std::string fault = navtile::Validate(out);
+  if (!fault.empty()) {
+    return "the cut tile is not sound: " + fault;
+  }
+  aTile = std::move(out);
+  return "";
+}
+
+// The tile's ground polygons as counter-clockwise triangles with their own planes, and their
+// corners' own heights.
+struct TileTri {
+  Tri tri;
+  Plane plane;
+  double z[3];
+  uint8_t areaId;
+};
+std::vector<TileTri> GroundOf(const navtile::Tile &aTile) {
+  std::vector<TileTri> out;
+  for (const navtile::Poly &p : aTile.polys) {
+    if (p.Type() != 0 || p.vertCount != 3) {
+      continue;
+    }
+    // Stored clockwise; the builder works counter-clockwise.
+    const navtile::Vert *v[3] = {&aTile.verts[p.verts[0]], &aTile.verts[p.verts[2]], &aTile.verts[p.verts[1]]};
+    TileTri t{};
+    t.tri = Tri{{{v[0]->x, v[0]->y}, {v[1]->x, v[1]->y}, {v[2]->x, v[2]->y}}, 0};
+    if (Cross(t.tri.p[0], t.tri.p[1], t.tri.p[2]) < 0) {
+      std::swap(t.tri.p[1], t.tri.p[2]);
+      std::swap(v[1], v[2]);
+    }
+    for (int j = 0; j < 3; ++j) {
+      t.z[j] = v[j]->up;
+    }
+    const double ux = t.tri.p[1].x - t.tri.p[0].x, uy = t.tri.p[1].y - t.tri.p[0].y, uz = t.z[1] - t.z[0];
+    const double wx = t.tri.p[2].x - t.tri.p[0].x, wy = t.tri.p[2].y - t.tri.p[0].y, wz = t.z[2] - t.z[0];
+    const double det = ux * wy - uy * wx;
+    if (std::fabs(det) > 1e-9) {
+      t.plane.a = (uz * wy - uy * wz) / det;
+      t.plane.b = (ux * wz - uz * wx) / det;
+    }
+    t.plane.c = t.z[0] - t.plane.a * t.tri.p[0].x - t.plane.b * t.tri.p[0].y;
+    t.areaId = p.Area();
+    out.push_back(t);
+  }
+  return out;
 }
 
 std::string CutTile(navtile::Tile &aTile, const std::vector<Area> &aCuts, const Settings &aSettings, double &aRemoved) {
@@ -745,43 +841,117 @@ std::string CutTile(navtile::Tile &aTile, const std::vector<Area> &aCuts, const 
     return "the cut would take all of this tile's floor, which is not supported";
   }
 
-  Result result;
-  EmitCell(key, cell, {}, aSettings, result);
-  if (result.tiles.empty()) {
-    return result.issues.empty() ? "the cut tile could not be built" : result.issues[0];
-  }
-  navtile::Tile out = std::move(result.tiles[0]);
-  out.header.layer = aTile.header.layer;
-  out.header.userId = aTile.header.userId;
-  out.header.walkableHeight = aTile.header.walkableHeight;
-  out.header.walkableRadius = aTile.header.walkableRadius;
-  out.header.walkableClimb = aTile.header.walkableClimb;
-  out.header.bvQuantFactor = aTile.header.bvQuantFactor;
-  for (int k = 0; k < 3; ++k) {
-    out.header.bmin[k] = aTile.header.bmin[k];
-    out.header.bmax[k] = aTile.header.bmax[k];
-  }
-  // The tile's links stay as they were.
-  for (const navtile::OffMeshCon &con : aTile.offMeshCons) {
-    const navtile::Poly &standIn = aTile.polys[con.poly];
-    navtile::Connection link;
-    link.from = {con.pos[0], con.pos[2], con.pos[1]};
-    link.to = {con.pos[3], con.pos[5], con.pos[4]};
-    link.radius = con.radius;
-    link.twoWay = (con.flags & 1) != 0;
-    link.areaId = standIn.Area();
-    link.polyFlags = standIn.flags;
-    link.id = con.id;
-    navtile::AddConnection(out, link);
-  }
-  navtile::BuildDerived(out);
-  const std::string fault = navtile::Validate(out);
+  const std::string fault = FinishEdited(aTile, cell, aSettings);
   if (!fault.empty()) {
-    return "the cut tile is not sound: " + fault;
+    return fault;
   }
-  aTile = std::move(out);
   aRemoved = before - after;
   return "";
+}
+
+
+std::map<std::pair<int, int>, std::vector<FloorTri>> FloorsByCell(const std::vector<Area> &aAreas, const Settings &aSettings,
+                                                                  std::vector<std::string> &aIssues) {
+  Result result;
+  std::map<std::pair<int, int>, Cell> cells = MakeCells(aAreas, aSettings, result);
+  aIssues.insert(aIssues.end(), result.issues.begin(), result.issues.end());
+  std::map<std::pair<int, int>, std::vector<FloorTri>> out;
+  for (const auto &[key, cell] : cells) {
+    for (const Cell::T &t : cell.tris) {
+      FloorTri tri{};
+      for (int j = 0; j < 3; ++j) {
+        const Cell::V &v = cell.verts[static_cast<size_t>(t.v[j])];
+        tri.x[j] = v.x, tri.y[j] = v.y, tri.z[j] = v.z;
+      }
+      tri.areaId = t.areaId;
+      out[key].push_back(tri);
+    }
+  }
+  return out;
+}
+
+std::string MergeFloor(navtile::Tile &aTile, const std::vector<FloorTri> &aFloor, const Settings &aSettings, double &aAdded) {
+  const double x0 = aTile.header.x * static_cast<double>(kCellSize), y0 = aTile.header.y * static_cast<double>(kCellSize);
+  const double x1 = x0 + kCellSize, y1 = y0 + kCellSize;
+  const auto areaOf = [](const P2 &a, const P2 &b, const P2 &c) { return std::fabs(Cross(a, b, c)) / 2; };
+  const auto snap = [&](double &x, double &y) {
+    if (std::fabs(x - x0) < kOnEdge) x = x0;
+    if (std::fabs(x - x1) < kOnEdge) x = x1;
+    if (std::fabs(y - y0) < kOnEdge) y = y0;
+    if (std::fabs(y - y1) < kOnEdge) y = y1;
+  };
+
+  // The tile's own floor goes in first and untouched.
+  const std::vector<TileTri> ground = GroundOf(aTile);
+  Cell cell;
+  for (const TileTri &g : ground) {
+    Cell::T t{};
+    for (int j = 0; j < 3; ++j) {
+      double x = g.tri.p[j].x, y = g.tri.p[j].y;
+      snap(x, y);
+      t.v[j] = cell.Vertex(x, y, g.z[j]);
+    }
+    t.areaId = g.areaId;
+    if (t.v[0] != t.v[1] && t.v[1] != t.v[2] && t.v[2] != t.v[0]) {
+      cell.tris.push_back(t);
+    }
+  }
+
+  // The new floor goes in only where the tile has none at its height, so no ground is covered twice.
+  aAdded = 0;
+  for (const FloorTri &f : aFloor) {
+    Tri tri{{{f.x[0], f.y[0]}, {f.x[1], f.y[1]}, {f.x[2], f.y[2]}}, 0};
+    double z[3] = {f.z[0], f.z[1], f.z[2]};
+    if (Cross(tri.p[0], tri.p[1], tri.p[2]) < 0) {
+      std::swap(tri.p[1], tri.p[2]);
+      std::swap(z[1], z[2]);
+    }
+    Plane plane;
+    const double ux = tri.p[1].x - tri.p[0].x, uy = tri.p[1].y - tri.p[0].y, uz = z[1] - z[0];
+    const double wx = tri.p[2].x - tri.p[0].x, wy = tri.p[2].y - tri.p[0].y, wz = z[2] - z[0];
+    const double det = ux * wy - uy * wx;
+    if (std::fabs(det) > 1e-9) {
+      plane.a = (uz * wy - uy * wz) / det;
+      plane.b = (ux * wz - uz * wx) / det;
+    }
+    plane.c = z[0] - plane.a * tri.p[0].x - plane.b * tri.p[0].y;
+
+    double minX = std::min({tri.p[0].x, tri.p[1].x, tri.p[2].x}), maxX = std::max({tri.p[0].x, tri.p[1].x, tri.p[2].x});
+    double minY = std::min({tri.p[0].y, tri.p[1].y, tri.p[2].y}), maxY = std::max({tri.p[0].y, tri.p[1].y, tri.p[2].y});
+    std::vector<Tri> current{tri};
+    for (const TileTri &g : ground) {
+      const double gMinX = std::min({g.tri.p[0].x, g.tri.p[1].x, g.tri.p[2].x}), gMaxX = std::max({g.tri.p[0].x, g.tri.p[1].x, g.tri.p[2].x});
+      const double gMinY = std::min({g.tri.p[0].y, g.tri.p[1].y, g.tri.p[2].y}), gMaxY = std::max({g.tri.p[0].y, g.tri.p[1].y, g.tri.p[2].y});
+      if (gMaxX < minX || gMinX > maxX || gMaxY < minY || gMinY > maxY) {
+        continue;
+      }
+      std::vector<Tri> next;
+      for (const Tri &t : current) {
+        Subtract(t, g.tri.p, plane, g.plane, next);
+      }
+      current = std::move(next);
+    }
+    for (const Tri &piece : current) {
+      if (areaOf(piece.p[0], piece.p[1], piece.p[2]) < kMinArea) {
+        continue;
+      }
+      Cell::T t{};
+      for (int j = 0; j < 3; ++j) {
+        double x = piece.p[j].x, y = piece.p[j].y;
+        snap(x, y);
+        t.v[j] = cell.Vertex(x, y, plane.Z({x, y}));
+      }
+      t.areaId = f.areaId;
+      if (t.v[0] != t.v[1] && t.v[1] != t.v[2] && t.v[2] != t.v[0]) {
+        cell.tris.push_back(t);
+        aAdded += areaOf(piece.p[0], piece.p[1], piece.p[2]);
+      }
+    }
+  }
+  if (aAdded < kMinArea) {
+    return "the tile already has floor everywhere this one would go";
+  }
+  return FinishEdited(aTile, cell, aSettings);
 }
 
 } // namespace navbuild

@@ -19,6 +19,7 @@ local navmeshBuilder = {}
 ---@field ok boolean Every tile went into the live navmesh.
 ---@field summary string
 ---@field issues string[] One line per shape or link that was left out or changed.
+---@field joined string? How much drawn floor went into the game's own navmesh.
 
 ---The outcome of the last build, nil before the first.
 ---@type navmeshBuildResult?
@@ -96,16 +97,21 @@ function navmeshBuilder.build(document)
         end
     end
 
+    -- The game's tiles are put back first, so floor, cuts and links are added once however often
+    -- this runs. The build then puts floor into them where it can.
+    Game.WBNavRestoreGame()
     local lines = Game.WBNavBuild(areas, areaNames, links, linkNames, document.name or "")
     local result = { ok = false, summary = lines[1] or "The plugin gave no answer.", issues = skipped }
     result.ok = result.summary:sub(1, 2) == "ok"
 
     for index = 2, #lines do
-        table.insert(result.issues, lines[index])
+        -- How much floor went into the game's own navmesh is news, not a problem.
+        if lines[index]:find("joined to the game's navmesh", 1, true) then
+            result.joined = lines[index]
+        else
+            table.insert(result.issues, lines[index])
+        end
     end
-
-    -- The game's tiles are put back first, so the links are added once however often this runs.
-    Game.WBNavRestoreGame()
 
     -- Cut-outs marked for it are cut out of the game's own navmesh too, before the links go in.
     local gameCuts = {}

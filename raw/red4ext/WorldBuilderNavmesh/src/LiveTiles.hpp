@@ -34,6 +34,12 @@ struct GameTile {
 // edited tiles in. Edits to one tile add up; RestoreGame puts the game's tiles back.
 std::string CutGame(const std::vector<navbuild::Area> &aCuts, int aAgent);
 
+// Adds the areas' floors to the game's own tiles, in every loaded cell they reach that has one,
+// joined to the floor already there. aMerged gets those cells; the caller builds tiles of its own
+// for the rest.
+std::string FloorGame(const std::vector<navbuild::Area> &aAreas, int aAgent, std::set<std::pair<int, int>> &aMerged,
+                      std::vector<std::string> &aIssues);
+
 // Puts the game's own tile back wherever this tool has an edited copy of it in the mesh.
 std::string RestoreGame();
 
