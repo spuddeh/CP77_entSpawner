@@ -334,6 +334,29 @@ local function doorNear(point)
     return best
 end
 
+---The NodeRef of the World Builder element that stands where a door entity is, "" when the door
+---is not one of World Builder's or has none.
+local function doorNodeRef(origin)
+    for _, entry in pairs(editor.spawnedUI.paths) do
+        local spawnable = entry.ref and entry.ref.spawnable
+        local position = spawnable and spawnable.position
+        if position and type(spawnable.nodeRef) == "string" and spawnable.nodeRef ~= ""
+            and math.abs(position.x - origin.x) < 0.1 and math.abs(position.y - origin.y) < 0.1 and math.abs(position.z - origin.z) < 0.1 then
+            return spawnable.nodeRef
+        end
+    end
+    return ""
+end
+
+---The id a door looks its link up by. The door's entity names the link `~/../offMeshConnection`:
+---the door's own NodeRef with its last part replaced. The id is that path's hash.
+---@param nodeRef string The door's NodeRef.
+---@return string id Decimal.
+local function doorLinkId(nodeRef)
+    local parent = nodeRef:match("^(.*)/[^/]*$") or nodeRef
+    return (tostring(FNV1a64(parent .. "/offMeshConnection")):gsub("ULL$", ""))
+end
+
 local function updateDoorTool(clicked, undo)
     if undo then
         for index = #document.links, 1, -1 do
@@ -376,12 +399,30 @@ local function updateDoorTool(clicked, undo)
     local from = { x = cx + forward.x * length / 2, y = cy + forward.y * length / 2, z = z }
     local to = { x = cx - forward.x * length / 2, y = cy - forward.y * length / 2, z = z }
     local index = document.addLink(from, to, true, DOOR_AREA, not (onDrawnFloor(front) or onDrawnFloor(back)))
-    document.links[index].radius = DOOR_RADIUS
-    document.links[index].door = true
+    local link = document.links[index]
+    link.radius = DOOR_RADIUS
+    link.door = true
     navmeshEditor.selected = { link = index }
-    navmeshEditor.toolStatus = kind
-        and string.format("Door link added (%s).", kind[5])
-        or "Door link added at the door's origin. This kind of door is not one the tool knows, so check the link sits in the doorway."
+
+    local notes = { kind and string.format("Door link added (%s).", kind[5])
+        or "Door link added at the door's origin. This kind of door is not one the tool knows, so check the link sits in the doorway." }
+
+    -- The door only switches its link when the link carries the id the door looks for.
+    local nodeRef = doorNodeRef(origin)
+    if nodeRef == "" then
+        table.insert(notes, "This door has no NodeRef in World Builder, so the link stays on when the door is locked. Give the door a NodeRef and place the link again to tie them together.")
+    else
+        link.id = doorLinkId(nodeRef)
+        local shared = false
+        for other, existing in ipairs(document.links) do
+            shared = shared or (other ~= index and existing.id == link.id)
+        end
+        table.insert(notes, shared
+            and "Another door's link has the same id, because the two doors' NodeRefs share everything but the last part. Each would switch both links: put each door under its own name in its NodeRef."
+            or "The link is tied to this door: locking the door closes it.")
+    end
+    document.touch()
+    navmeshEditor.toolStatus = table.concat(notes, " ")
 end
 
 ---The first click of a walk test.

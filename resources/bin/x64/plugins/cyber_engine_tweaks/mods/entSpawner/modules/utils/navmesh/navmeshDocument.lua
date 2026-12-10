@@ -20,6 +20,8 @@ local FOLDER = "data/navmesh/"
 ---@field twoWay boolean
 ---@field radius number
 ---@field area integer Navmesh area id of the link: 3 join, 10 door, 11 ladder, 12 jump, 14 elevator.
+---@field id string? The link's 64-bit id in decimal. A door switches its link on and off by this number; without one the link gets an id from where it is and is always on.
+---@field door boolean? Placed by the Door tool.
 ---@field gameTile boolean? The link goes into the game's own navmesh tile, as the game's links do, not into a tile built from drawn floor.
 
 ---The open document.
