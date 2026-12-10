@@ -122,6 +122,60 @@ std::string CutVanilla(float aX, float aY, float aZ, float aRadius, int aAgent) 
   return text;
 }
 
+std::string LinkVanilla(const navtile::Connection &aConnection, int aAgent) {
+  std::lock_guard guard(s_mutex);
+  Engine::ExclusiveLock lock;
+  void *navmesh = lock.Held() ? Engine::Navmesh(aAgent) : nullptr;
+  if (!navmesh) {
+    return "no navmesh: no world is loaded";
+  }
+  const int32_t tx = static_cast<int32_t>(std::floor(aConnection.from.x / kTileSize));
+  const int32_t ty = static_cast<int32_t>(std::floor(aConnection.from.y / kTileSize));
+  const void *live = Engine::TileAt(navmesh, tx, ty, 0);
+  if (!live || !Engine::TileData(live) || Engine::TileDataSize(live) <= 0) {
+    return "no layer-0 tile in this cell";
+  }
+  auto mine = s_held.end();
+  for (auto it = s_held.begin(); it != s_held.end(); ++it) {
+    if (it->agent == aAgent && it->x == tx && it->y == ty && it->layer == 0 && Find(navmesh, *it) == live) {
+      mine = it;
+    }
+  }
+  // The tile as it is now, so this edit adds to the ones before it; the game's first bytes are kept
+  // to put back.
+  const std::vector<uint8_t> current(Engine::TileData(live), Engine::TileData(live) + Engine::TileDataSize(live));
+  const std::vector<uint8_t> original = mine != s_held.end() ? mine->original : current;
+  navtile::Tile tile;
+  std::string error;
+  if (!navtile::Parse(current, tile, error)) {
+    return "the tile does not parse: " + error;
+  }
+  navtile::AddConnection(tile, aConnection);
+  navtile::BuildDerived(tile);
+  const std::string fault = navtile::Validate(tile);
+  if (!fault.empty()) {
+    return "the tile with the link is not sound: " + fault;
+  }
+
+  const uint32_t removed = Engine::RemoveTile(navmesh, Engine::TileRef(navmesh, live));
+  if (removed & 0x80000000U) {
+    return "removeTile of the game's tile failed";
+  }
+  if (mine != s_held.end()) {
+    s_held.erase(mine);
+  }
+  uint64_t ref = 0;
+  uint32_t status = AddBytes(navmesh, navtile::Serialize(tile), Held{nullptr, aAgent, tx, ty, 0, original, false}, ref);
+  if (status & 0x80000000U) {
+    status = AddBytes(navmesh, original, Held{nullptr, aAgent, tx, ty, 0, original, true}, ref);
+    return status & 0x80000000U ? "addTile failed and the game's tile could not be put back" : "addTile of the edited tile failed; the game's tile is back";
+  }
+  char text[160];
+  snprintf(text, sizeof(text), "ok tile (%d, %d) layer 0: %zu connections, ref 0x%llX", tx, ty, tile.offMeshCons.size(),
+           static_cast<unsigned long long>(ref));
+  return text;
+}
+
 std::string Add(navtile::Tile aTile, int aAgent, int aFirstLayer) {
   std::lock_guard guard(s_mutex);
   Engine::ExclusiveLock lock;

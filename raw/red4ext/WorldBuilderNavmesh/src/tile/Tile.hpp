@@ -142,6 +142,21 @@ struct GamePoint {
   float x, y, z;
 };
 
+// An off-mesh connection to add to a tile.
+struct Connection {
+  GamePoint from{}, to{};
+  float radius = 1.0F;
+  bool twoWay = true;
+  uint8_t areaId = 3;
+  uint16_t polyFlags = 3; // the game gives 3 to doors and joins, 2 to elevators, 0 to jumps and ladders
+  uint64_t id = 0;
+};
+
+// Adds an off-mesh connection to a tile that may already hold ground and connections: its two
+// end points, its stand-in polygon after every other polygon, and its record. The start must lie
+// in the tile's own cell. Call BuildDerived after.
+void AddConnection(Tile &aTile, const Connection &aConnection);
+
 // What MakeSlab builds.
 struct SlabSpec {
   GamePoint center;       // the square's middle, at its height

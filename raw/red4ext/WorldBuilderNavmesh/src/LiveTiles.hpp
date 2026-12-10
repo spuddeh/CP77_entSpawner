@@ -18,6 +18,10 @@ std::string Add(navtile::Tile aTile, int aAgent, int aFirstLayer);
 // aRadius of it (and 2 m of its height) cut out. The game's buffer is left untouched and unused.
 std::string CutVanilla(float aX, float aY, float aZ, float aRadius, int aAgent);
 
+// Adds an off-mesh connection to the game's own tile in the cell the connection starts in, and
+// swaps the edited copy in. Edits to one tile add up; RemoveAll puts the game's tile back.
+std::string LinkVanilla(const navtile::Connection &aConnection, int aAgent);
+
 // Takes every tile this tool added out of the live mesh and frees its buffer. A replaced game tile
 // gets a copy of its first bytes back; that copy stays this tool's for the rest of the session.
 std::string RemoveAll();

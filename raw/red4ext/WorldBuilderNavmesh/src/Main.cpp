@@ -1,5 +1,6 @@
 // RED4ext plugin entry. Registers the global natives the CET mod calls
 // (Game.WBNavStatus() and the rest).
+#include <cstring>
 #include <RED4ext/RED4ext.hpp>
 
 #include "Engine.hpp"
@@ -74,6 +75,37 @@ void Native_CutVanilla(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED
   RED4ext::GetParameter(aFrame, &radius);
   aFrame->code++;
   Return(aOut, LiveTiles::CutVanilla(center.X, center.Y, center.Z, radius, Engine::kHuman));
+}
+
+// native func WBNavLinkVanilla(from: Vector4, to: Vector4, radius: Float, twoWay: Bool, area: Int32, polyFlags: Int32) -> String
+void Native_LinkVanilla(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::CString *aOut, int64_t) {
+  RED4ext::Vector4 from{}, to{};
+  float radius = 1.0F;
+  bool twoWay = true;
+  int32_t area = 3, polyFlags = 3;
+  RED4ext::GetParameter(aFrame, &from);
+  RED4ext::GetParameter(aFrame, &to);
+  RED4ext::GetParameter(aFrame, &radius);
+  RED4ext::GetParameter(aFrame, &twoWay);
+  RED4ext::GetParameter(aFrame, &area);
+  RED4ext::GetParameter(aFrame, &polyFlags);
+  aFrame->code++;
+  navtile::Connection connection;
+  connection.from = {from.X, from.Y, from.Z};
+  connection.to = {to.X, to.Y, to.Z};
+  connection.radius = radius;
+  connection.twoWay = twoWay;
+  connection.areaId = static_cast<uint8_t>(area);
+  connection.polyFlags = static_cast<uint16_t>(polyFlags);
+  // An id of its own, from where the link is: no two links start and end on the same spots.
+  uint64_t id = 1469598103934665603ULL;
+  for (const float value : {from.X, from.Y, from.Z, to.X, to.Y, to.Z}) {
+    uint32_t bits = 0;
+    std::memcpy(&bits, &value, sizeof(bits));
+    id = (id ^ bits) * 1099511628211ULL;
+  }
+  connection.id = id;
+  Return(aOut, LiveTiles::LinkVanilla(connection, Engine::kHuman));
 }
 
 // native func WBNavRemoveAll() -> String
@@ -328,6 +360,8 @@ void RegisterNatives() {
   RegisterNative("WBNavAddTestSlab", &Native_AddTestSlab,
                  {{"Vector4", "center"}, {"Float", "half"}, {"Bool", "link"}, {"Vector4", "linkTo"}, {"Bool", "twoWay"}});
   RegisterNative("WBNavCutVanilla", &Native_CutVanilla, {{"Vector4", "center"}, {"Float", "radius"}});
+  RegisterNative("WBNavLinkVanilla", &Native_LinkVanilla,
+                 {{"Vector4", "from"}, {"Vector4", "to"}, {"Float", "radius"}, {"Bool", "twoWay"}, {"Int32", "area"}, {"Int32", "polyFlags"}});
   RegisterNative("WBNavRemoveAll", &Native_RemoveAll, {});
   RegisterNative("WBNavViewBuild", &Native_ViewBuild,
                  {{"Vector4", "center"}, {"Float", "radius"}, {"Float", "height"}, {"Int32", "agent"}, {"Int32", "mode"},
