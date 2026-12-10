@@ -24,6 +24,8 @@ target_link_libraries(navtile_test PRIVATE navtile)
 # Writes one test tile to a file, for checking that a tile from this writer loads from an archive.
 add_executable(navtile_slab test/navtile_slab.cpp)
 target_link_libraries(navtile_slab PRIVATE navtile)
+add_executable(navtile_cut test/navtile_cut.cpp)
+target_link_libraries(navtile_cut PRIVATE navtile)
 
 # Builds tiles from made-up floors, cut-outs and links and checks them.
 add_executable(navbuild_test test/navbuild_test.cpp)
