@@ -22,6 +22,16 @@ std::string CutVanilla(float aX, float aY, float aZ, float aRadius, int aAgent);
 // swaps the edited copy in. Edits to one tile add up; RemoveAll puts the game's tile back.
 std::string LinkVanilla(const navtile::Connection &aConnection, int aAgent);
 
+// A game tile this tool has edited, as it is in the mesh now.
+struct GameTile {
+  int agent;
+  int32_t x, y;
+  std::vector<uint8_t> bytes;
+};
+
+// Every game tile that stands edited, for the export.
+std::vector<GameTile> EditedGameTiles();
+
 // Takes every tile this tool added out of the live mesh and frees its buffer. A replaced game tile
 // gets a copy of its first bytes back; that copy stays this tool's for the rest of the session.
 std::string RemoveAll();

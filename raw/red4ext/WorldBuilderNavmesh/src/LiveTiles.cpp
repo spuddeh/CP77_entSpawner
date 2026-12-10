@@ -23,6 +23,7 @@ struct Held {
   std::vector<uint8_t> original; // the game's tile at this cell as first read, when this entry stands in its place
   bool standIn = false;          // a copy of a game tile put back after a replacement: never removed
   bool built = false;            // made by the last build from the project's areas and links
+  size_t size = 0;               // bytes in buffer
 };
 
 // The navmesh grid: square cells this wide.
@@ -45,6 +46,7 @@ const void *Find(const void *aNavmesh, const Held &aHeld) {
 // Serialises the tile into a buffer of its own and adds it. On success the entry is held.
 uint32_t AddBytes(void *aNavmesh, const std::vector<uint8_t> &aBytes, Held aHeld, uint64_t &aRef) {
   aHeld.buffer = std::make_unique<uint8_t[]>(aBytes.size());
+  aHeld.size = aBytes.size();
   std::memcpy(aHeld.buffer.get(), aBytes.data(), aBytes.size());
   const uint32_t status = Engine::AddTile(aNavmesh, aHeld.buffer.get(), static_cast<int32_t>(aBytes.size()), &aRef);
   if (!(status & 0x80000000U)) {
@@ -335,6 +337,17 @@ std::string RemoveBuilt() {
   const int failed = DropBuilt(lock);
   s_builtBytes.clear();
   return failed == 0 ? "ok" : "fail: " + std::to_string(failed) + " tiles would not leave the mesh";
+}
+
+std::vector<GameTile> EditedGameTiles() {
+  std::lock_guard guard(s_mutex);
+  std::vector<GameTile> out;
+  for (const Held &held : s_held) {
+    if (held.layer == 0 && !held.standIn && !held.built && !held.original.empty() && held.size > 0) {
+      out.push_back({held.agent, held.x, held.y, std::vector<uint8_t>(held.buffer.get(), held.buffer.get() + held.size)});
+    }
+  }
+  return out;
 }
 
 std::vector<std::vector<uint8_t>> BuiltBytes() {

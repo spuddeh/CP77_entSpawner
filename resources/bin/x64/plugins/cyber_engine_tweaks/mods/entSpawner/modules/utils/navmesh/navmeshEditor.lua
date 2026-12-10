@@ -49,6 +49,38 @@ local SHAPE_PICK_HEIGHT = 2
 
 local PENDING_COLOR = { 0, 255, 178 }
 local SELECTED_COLOR = { 255, 255, 255 }
+-- A link that does nothing because an end has no navmesh in reach.
+local DEAD_LINK_COLOR = { 255, 64, 64 }
+
+---What is wrong with each link, by its index in the file: an end with no navmesh in reach does
+---nothing in game and gives no error. Checked after every build.
+---@type table<integer, string>
+navmeshEditor.linkIssues = {}
+
+-- How far up or down (metres) a link's end finds navmesh: the height a person steps.
+local LINK_REACH_HEIGHT = 0.6
+
+---Whether a link's end has navmesh within the link's radius.
+local function endLands(point, radius)
+    return Game.GetAINavigationSystem():IsPointOnNavmesh(GetPlayer(), Vector4.new(point.x, point.y, point.z, 1),
+        Vector4.new(radius, radius, LINK_REACH_HEIGHT, 1)) == true
+end
+
+---Checks every link of the file against the navmesh as it is now.
+function navmeshEditor.checkLinks()
+    local issues = {}
+    for index, link in ipairs(document.links) do
+        local radius = link.radius or 0.5
+        local from, to = endLands(link.from, radius), endLands(link.to, radius)
+        if not from and not to then
+            issues[index] = string.format("Neither end has navmesh within %.1f m, so this link does nothing.", radius)
+        elseif not from or not to then
+            issues[index] = string.format("Its %s end has no navmesh within %.1f m, so this link does nothing. Move that end onto or next to navmesh.",
+                from and "second" or "first", radius)
+        end
+    end
+    navmeshEditor.linkIssues = issues
+end
 
 ---The tools in toolbar order, with what each one's clicks do.
 navmeshEditor.toolList = {
@@ -398,7 +430,7 @@ local function drawDocument(ctx)
     end
 
     for linkIndex, link in ipairs(document.links) do
-        local rgb = colors.get("link")
+        local rgb = navmeshEditor.linkIssues[linkIndex] and DEAD_LINK_COLOR or colors.get("link")
         local isSelected = selected ~= nil and selected.link == linkIndex
 
         overlay.lines(ctx, outline({ link.from, link.to }, false), rgb, 255, isSelected and 3 or 2)
@@ -455,6 +487,7 @@ local function frame(overlayOpen)
             builder.build(document)
             if navmeshEditor.onBuilt then navmeshEditor.onBuilt() end
         end
+        navmeshEditor.checkLinks()
     end
 
     viewer.forceShown = navmeshEditor.enabled and navmeshEditor.showLoaded

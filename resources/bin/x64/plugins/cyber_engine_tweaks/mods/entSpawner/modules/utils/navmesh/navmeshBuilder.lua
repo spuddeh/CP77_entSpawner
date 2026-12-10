@@ -1,6 +1,14 @@
 ---Hands a navmesh document's floors, cut-outs and links to the WorldBuilderNavmesh plugin, which turns them
 ---into tiles, puts those in the running game's navmesh and keeps them for the next export.
 
+local config = require("modules/utils/core/config")
+local logger = require("modules/utils/core/logger")
+
+-- A navmesh resource covers this many cells each way.
+local CELLS_PER_RESOURCE = 5
+
+local resourceTable = nil
+
 local navmeshBuilder = {}
 
 ---@class navmeshBuildResult
@@ -11,6 +19,17 @@ local navmeshBuilder = {}
 ---The outcome of the last build, nil before the first.
 ---@type navmeshBuildResult?
 navmeshBuilder.last = nil
+
+---Where each of the game's navmesh resources lives, keyed "resourceX_resourceY_agent": the
+---navigation sector's name, the row of its node in that sector's node data, and how many rows the
+---sector has. Read from `data/static/navmesh_resources.json` on first use.
+---@return table<string, table>
+function navmeshBuilder.resources()
+    if not resourceTable then
+        resourceTable = config.loadFile("data/static/navmesh_resources.json")
+    end
+    return resourceTable
+end
 
 ---Whether the plugin is there to build with.
 ---@return boolean
@@ -85,9 +104,27 @@ function navmeshBuilder.getExportData()
         table.insert(tiles, { agent = 0, bytes = bytes })
     end
 
-    if #tiles == 0 then return nil end
+    -- Edited copies of the game's own tiles go out with where each came from: the navigation sector
+    -- and node that hold its resource, which the mod deletes so its copy loads in their place.
+    local gameTiles = {}
+    for _, line in ipairs(Game.WBNavEditedGameTiles()) do
+        local agent, x, y, bytes = line:match("^(%d+)|(-?%d+)|(-?%d+)|(.+)$")
+        agent, x, y = tonumber(agent), tonumber(x), tonumber(y)
+        local key = string.format("%d_%d_%d", math.floor(x / CELLS_PER_RESOURCE), math.floor(y / CELLS_PER_RESOURCE), agent)
+        local source = navmeshBuilder.resources()[key]
+        if source then
+            table.insert(gameTiles, {
+                agent = agent, x = x, y = y, bytes = bytes, resource = key,
+                sector = source[1], row = source[2], expectedNodes = source[3]
+            })
+        else
+            logger:warn("Navmesh: the game tile at cell " .. x .. ", " .. y .. " belongs to no known resource and was left out of the export.")
+        end
+    end
 
-    return { tiles = tiles }
+    if #tiles == 0 and #gameTiles == 0 then return nil end
+
+    return { tiles = tiles, gameTiles = gameTiles }
 end
 
 return navmeshBuilder

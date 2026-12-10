@@ -113,6 +113,10 @@ local function drawSelected()
         end
         style.tooltip("On: a floor is pulled in, and a cut-out pushed out, by the width of a person.\nOff: NPCs can walk right up to the outline. Auto fill measures that width itself, so its shapes come with this off.")
     elseif link then
+        local issue = navmeshEditor.linkIssues[selected.link]
+        if issue then
+            style.styledTextWrapped(IconGlyphs.AlertOutline .. " " .. issue, style.warnColor)
+        end
         ImGui.SetNextItemWidth(150 * style.viewSize)
         local index, picked = ImGui.Combo("Type##navmeshSelected", indexOf(linkAreaIds, link.area), linkLabels, #linkLabels)
         if picked then
@@ -150,8 +154,17 @@ local function drawList()
             ImGui.PushID(#shapes + index)
             local label = string.format("%s Link %d  (%s, %s)", IconGlyphs.TransitConnectionVariant, index,
                 linkLabels[indexOf(linkAreaIds, link.area) + 1], link.twoWay and "two-way" or "one-way")
+            local issue = navmeshEditor.linkIssues[index]
+            if issue then
+                label = IconGlyphs.AlertOutline .. " " .. label
+                ImGui.PushStyleColor(ImGuiCol.Text, style.warnColor)
+            end
             if ImGui.Selectable(label, selected ~= nil and selected.link == index) then
                 navmeshEditor.selected = { link = index }
+            end
+            if issue then
+                ImGui.PopStyleColor()
+                style.tooltip(issue)
             end
             ImGui.PopID()
         end
@@ -203,6 +216,7 @@ navmeshUI.editor = navmeshEditor
 navmeshUI.document = navmeshDocument
 navmeshUI.suggest = navmeshSuggest
 navmeshUI.viewer = viewer
+navmeshUI.builder = navmeshBuilder
 
 -- A build changes the live mesh, so the viewer reads it again.
 navmeshEditor.onBuilt = viewer.refresh
