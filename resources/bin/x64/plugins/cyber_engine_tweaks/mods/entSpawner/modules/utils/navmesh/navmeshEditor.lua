@@ -181,6 +181,8 @@ function navmeshEditor.commitPending()
     -- A cut-out takes away whatever navmesh is there, the game's own included.
     if kind == "cut" then
         document.shapes[index].gameTile = true
+    else
+        document.shapes[index].repaint = settings.navmeshNewRepaint
     end
     navmeshEditor.pending = {}
     navmeshEditor.selected = { shape = index }

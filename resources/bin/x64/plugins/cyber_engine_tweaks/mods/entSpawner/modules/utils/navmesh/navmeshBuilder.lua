@@ -60,7 +60,7 @@ end
 ---@return navmeshBuildResult
 function navmeshBuilder.build(document)
     -- The plugin reads shapes as one flat list: for each, its corner count, cut-out, surface area
-    -- id and shrink edges, then x, y, z for each corner. Links are nine numbers each.
+    -- id and options (1 shrink edges, 2 change floor already there), then x, y, z for each corner. Links are nine numbers each.
     local areas, areaNames, links, linkNames = {}, {}, {}, {}
     local skipped = {}
 
@@ -72,7 +72,9 @@ function navmeshBuilder.build(document)
             table.insert(areas, #shape.points)
             table.insert(areas, shape.kind == "cut" and 1 or 0)
             table.insert(areas, shape.surface or 3)
-            table.insert(areas, shape.shrink and 1 or 0)
+            -- A Drones floor is in the air: it never takes floor people walk on.
+            local repaint = shape.repaint and shape.kind ~= "cut" and shape.surface ~= 16
+            table.insert(areas, (shape.shrink and 1 or 0) + (repaint and 2 or 0))
             for _, point in ipairs(shape.points) do
                 table.insert(areas, point.x)
                 table.insert(areas, point.y)

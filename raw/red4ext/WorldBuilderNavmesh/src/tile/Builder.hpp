@@ -17,6 +17,7 @@ struct Area {
   bool cutOut = false;
   uint8_t areaId = 3;      // the surface, for a floor
   bool shrinkEdges = true; // move the outline by the agent's radius: a floor in, a cut-out out
+  bool repaint = false;   // a floor also changes the surface of floor already there
 };
 
 // A connection between two places no floor joins.
@@ -64,6 +65,12 @@ std::map<std::pair<int, int>, std::vector<FloorTri>> FloorsByCell(const std::vec
 // it meets, and keeps the tile's links. Returns "" and the square metres added, or why nothing
 // was done; the tile is then untouched.
 std::string MergeFloor(navtile::Tile &aTile, const std::vector<FloorTri> &aFloor, const Settings &aSettings, double &aAdded);
+
+// Gives a tile's floor the surface of the painted triangles that cover it at its height. The floor
+// keeps its shape and heights; a polygon is split along the edge of the paint. Where two painted
+// triangles overlap the first wins. Returns "" and the square metres changed, or why nothing was
+// done; the tile is then untouched.
+std::string PaintTile(navtile::Tile &aTile, const std::vector<FloorTri> &aPaint, const Settings &aSettings, double &aPainted);
 
 // Cuts cut-outs out of an existing tile's floor: every polygon is kept less the parts inside a
 // cut-out near its own height, and the tile's links stay. Returns "" and the square metres

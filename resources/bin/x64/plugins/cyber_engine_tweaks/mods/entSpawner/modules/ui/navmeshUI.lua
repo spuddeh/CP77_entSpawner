@@ -86,6 +86,8 @@ local SURFACE_TOOLTIPS = {
     "A flat layer in the air for drones to fly along."
 }
 
+local REPAINT_TOOLTIP = "On: floor already inside the outline gets this surface too, and keeps its shape.\nOff: only places with no floor are filled in."
+
 ---The surface the next floor gets. Read when the outline is finished, so it can be changed midway.
 local function drawSurfaces()
     ImGui.Spacing()
@@ -111,6 +113,13 @@ local function drawSurfaces()
             settings.save()
         end
         style.tooltip("How far up the floor goes. Most of the game's own are 5 to 13 m above the ground.")
+    else
+        local repaint, toggled = ImGui.Checkbox("Change floor that is already there##navmeshNewRepaint", settings.navmeshNewRepaint)
+        if toggled then
+            settings.navmeshNewRepaint = repaint
+            settings.save()
+        end
+        style.tooltip(REPAINT_TOOLTIP)
     end
 end
 
@@ -268,6 +277,15 @@ local function drawSelected()
             ImGui.SameLine()
             if ImGui.Button(IconGlyphs.ArrowDown .. " Down##navmeshSelected") then moveShape(shape, -0.5) end
             style.tooltip("Move this floor down half a metre. Below 1 m over the game's own navmesh there is nothing to add.")
+        end
+
+        if shape.kind ~= "cut" and shape.surface ~= navmeshEditor.DRONES then
+            local repaint, changed = ImGui.Checkbox("Change floor that is already there##navmeshSelected", shape.repaint == true)
+            if changed then
+                shape.repaint = repaint
+                navmeshDocument.touch()
+            end
+            style.tooltip(REPAINT_TOOLTIP)
         end
 
         local shrink, toggled = ImGui.Checkbox("Keep a person's width from the outline##navmeshSelected", shape.shrink == true)
