@@ -22,6 +22,7 @@ struct Held {
   int32_t x, y, layer;
   std::vector<uint8_t> original; // the game's tile at this cell as first read, when this entry stands in its place
   bool standIn = false;          // a copy of a game tile put back after a replacement: never removed
+  bool built = false;            // made by the last build from the project's areas and links
 };
 
 // The navmesh grid: square cells this wide.
@@ -29,6 +30,9 @@ constexpr float kTileSize = 32.4F;
 
 std::mutex s_mutex;
 std::vector<Held> s_held;
+
+// The last build's tiles, as serialised. Guarded by s_mutex.
+std::vector<std::vector<uint8_t>> s_builtBytes;
 
 // The live tile that is this entry's, or null when the mesh no longer has it (a new world was
 // loaded, which builds a new mesh). The data pointer is the proof: a tile at the same cell and
@@ -158,6 +162,7 @@ std::string Add(navtile::Tile aTile, int aAgent, int aFirstLayer) {
 
 std::string RemoveAll() {
   std::lock_guard guard(s_mutex);
+  s_builtBytes.clear();
   int removed = 0, gone = 0, failed = 0, restored = 0;
   {
     Engine::ExclusiveLock lock;
@@ -203,6 +208,84 @@ std::string RemoveAll() {
   snprintf(text, sizeof(text), "%s removed %d, game tiles put back %d, already gone %d, failed %d",
            failed == 0 ? "ok" : "fail", removed, restored, gone, failed);
   return text;
+}
+
+namespace {
+
+// Takes every built tile out of the mesh. The caller holds s_mutex and the navigation lock.
+int DropBuilt(const Engine::ExclusiveLock &aLock) {
+  int failed = 0;
+  for (auto it = s_held.begin(); it != s_held.end();) {
+    if (!it->built) {
+      ++it;
+      continue;
+    }
+    void *navmesh = aLock.Held() ? Engine::Navmesh(it->agent) : nullptr;
+    const void *tile = navmesh ? Find(navmesh, *it) : nullptr;
+    if (tile && (Engine::RemoveTile(navmesh, Engine::TileRef(navmesh, tile)) & 0x80000000U)) {
+      ++failed; // still in the mesh: the buffer has to stay
+      ++it;
+      continue;
+    }
+    it = s_held.erase(it);
+  }
+  return failed;
+}
+
+} // namespace
+
+std::string ReplaceBuilt(std::vector<navtile::Tile> aTiles, int aAgent) {
+  std::lock_guard guard(s_mutex);
+  Engine::ExclusiveLock lock;
+  void *navmesh = lock.Held() ? Engine::Navmesh(aAgent) : nullptr;
+  if (!navmesh) {
+    return "no navmesh: no world is loaded";
+  }
+  int failed = DropBuilt(lock);
+  s_builtBytes.clear();
+  int added = 0;
+  for (navtile::Tile &tile : aTiles) {
+    int layer = 1;
+    while (layer <= kMaxLayer && Engine::TileAt(navmesh, tile.header.x, tile.header.y, layer)) {
+      ++layer;
+    }
+    if (layer > kMaxLayer) {
+      ++failed;
+      continue;
+    }
+    tile.header.layer = layer;
+    std::vector<uint8_t> bytes = navtile::Serialize(tile);
+    Held held;
+    held.buffer = std::make_unique<uint8_t[]>(bytes.size());
+    held.agent = aAgent;
+    held.x = tile.header.x, held.y = tile.header.y, held.layer = layer;
+    held.built = true;
+    std::memcpy(held.buffer.get(), bytes.data(), bytes.size());
+    uint64_t ref = 0;
+    if (Engine::AddTile(navmesh, held.buffer.get(), static_cast<int32_t>(bytes.size()), &ref) & 0x80000000U) {
+      ++failed;
+      continue;
+    }
+    s_held.push_back(std::move(held));
+    s_builtBytes.push_back(std::move(bytes));
+    ++added;
+  }
+  char text[96];
+  snprintf(text, sizeof(text), "%s %d tiles in the live mesh, %d failed", failed == 0 ? "ok" : "fail", added, failed);
+  return text;
+}
+
+std::string RemoveBuilt() {
+  std::lock_guard guard(s_mutex);
+  Engine::ExclusiveLock lock;
+  const int failed = DropBuilt(lock);
+  s_builtBytes.clear();
+  return failed == 0 ? "ok" : "fail: " + std::to_string(failed) + " tiles would not leave the mesh";
+}
+
+std::vector<std::vector<uint8_t>> BuiltBytes() {
+  std::lock_guard guard(s_mutex);
+  return s_builtBytes;
 }
 
 std::set<const uint8_t *> OwnedBuffers() {

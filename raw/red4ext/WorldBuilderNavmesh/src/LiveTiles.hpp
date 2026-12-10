@@ -5,6 +5,7 @@
 
 #include <set>
 #include <string>
+#include <vector>
 
 namespace LiveTiles {
 
@@ -20,6 +21,17 @@ std::string CutVanilla(float aX, float aY, float aZ, float aRadius, int aAgent);
 // Takes every tile this tool added out of the live mesh and frees its buffer. A replaced game tile
 // gets a copy of its first bytes back; that copy stays this tool's for the rest of the session.
 std::string RemoveAll();
+
+// Swaps the tiles of the last build for these: the old ones leave the live mesh, each new one
+// goes in on the first free layer of its cell from 1 up. Returns a line that starts "ok" when
+// every tile went in.
+std::string ReplaceBuilt(std::vector<navtile::Tile> aTiles, int aAgent);
+
+// Takes the last build's tiles out of the live mesh.
+std::string RemoveBuilt();
+
+// The last build's tiles as the game was given them, layer included: what an export writes.
+std::vector<std::vector<uint8_t>> BuiltBytes();
 
 // The buffers of the tiles this tool holds, to tell its tiles from the game's.
 std::set<const uint8_t *> OwnedBuffers();

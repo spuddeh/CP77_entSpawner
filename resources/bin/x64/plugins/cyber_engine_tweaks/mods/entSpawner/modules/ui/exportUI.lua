@@ -10,6 +10,7 @@ local pipelineCommon = require("modules/utils/pipeline/common")
 local streamingBox = require("modules/utils/pipeline/streamingBox")
 local soundSystemData = require("modules/utils/data/soundSystem")
 local moddedAssetsUI = require("modules/ui/moddedAssetsUI")
+local navmeshBuilder = require("modules/utils/navmesh/navmeshBuilder")
 
 -- 1.0.6 is the first script that reads `nodeFlags` and `streamingPriority`.
 local minScriptVersion = "1.0.6"
@@ -2497,6 +2498,8 @@ function exportUI.export(mode)
         xlFormat = exportUI.xlFormat,
         archivePath = archivePath,
         version = archivePath ~= "" and archivePathScriptVersion or minScriptVersion,
+        -- The navmesh last built in the Navmesh tab, nil when there is none.
+        navmesh = navmeshBuilder.getExportData(),
         groups = exportUI.groups,
         sectorCategory = sectorCategory,
         shouldExportNode = shouldExportNode,

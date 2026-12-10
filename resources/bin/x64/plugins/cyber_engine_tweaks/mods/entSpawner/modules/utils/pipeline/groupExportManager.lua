@@ -1227,6 +1227,7 @@ function groupExportManager.start(request)
         sectors = {},
         devices = {},
         psEntries = {},
+        navmesh = request.navmesh,
         version = request.version
     }
     runtime.projectPath = groupExportSidecar.getExportPath(runtime.project.name)
