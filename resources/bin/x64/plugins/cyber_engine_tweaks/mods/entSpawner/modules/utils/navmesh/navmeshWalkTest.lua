@@ -100,11 +100,14 @@ end
 ---@param from table { x, y, z } where the NPC appears.
 ---@param to table { x, y, z } where it is told to go.
 ---@param keep boolean? Leave the NPC standing where it ended.
-function navmeshWalkTest.start(from, to, keep)
+---@param follow boolean? Turn the view toward the NPC as it walks. Off unless asked for: a tool that
+---moves the user's camera reads as a fault. It is for a test run from outside the game, where
+---nobody is steering.
+function navmeshWalkTest.start(from, to, keep, follow)
     navmeshWalkTest.cancel()
 
     local length, route = predictedRoute(from, to)
-    state = { from = from, to = to, keep = keep == true, predicted = length, route = route, samples = {}, doors = {}, started = os.clock(), nextSample = 0 }
+    state = { from = from, to = to, keep = keep == true, follow = follow == true, predicted = length, route = route, samples = {}, doors = {}, started = os.clock(), nextSample = 0 }
     navmeshWalkTest.running = true
     navmeshWalkTest.status = "Spawning the NPC..."
 
@@ -147,8 +150,8 @@ function navmeshWalkTest.cancel()
     end
 end
 
----Turns the view toward a point, so the walk can be watched: the editor camera when it is on,
----else V.
+---Turns the view toward a point: the editor camera when it is on, else V. Only for a test
+---started with `follow`.
 local function lookAt(point)
     local player = GetPlayer()
     local eye = player:GetWorldPosition()
@@ -215,7 +218,7 @@ function navmeshWalkTest.tick()
     local position = npc:GetWorldPosition()
     local sample = { t = now - state.walkStarted, x = position.x, y = position.y, z = position.z }
 
-    lookAt(sample)
+    if state.follow then lookAt(sample) end
 
     -- Doors the NPC comes close to: how many it passed, and how many of those were seen open.
     -- The query is the player's: asked of the NPC it returns no doors.
