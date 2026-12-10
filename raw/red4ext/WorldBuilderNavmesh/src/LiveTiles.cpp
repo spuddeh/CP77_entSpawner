@@ -244,6 +244,32 @@ std::string CutGame(const std::vector<navbuild::Area> &aCuts, int aAgent) {
   return text;
 }
 
+std::string FloorGame(const std::vector<navbuild::Area> &aAreas, int aAgent, std::set<std::pair<int, int>> &aMerged,
+                      std::vector<std::string> &aIssues) {
+  std::lock_guard guard(s_mutex);
+  navbuild::Settings settings;
+  const auto cells = navbuild::FloorsByCell(aAreas, settings, aIssues);
+  double total = 0;
+  for (const auto &[key, floor] : cells) {
+    double added = 0;
+    const std::string why = EditGame(key.first, key.second, aAgent,
+                                     [&](navtile::Tile &aTile) { return navbuild::MergeFloor(aTile, floor, settings, added); });
+    if (why.empty()) {
+      total += added;
+      aMerged.insert(key);
+    } else if (why == "the tile already has floor everywhere this one would go") {
+      // Nothing to add here, and nothing to build beside it either.
+      aMerged.insert(key);
+    } else if (why != "no layer-0 tile in this cell") {
+      aIssues.push_back("Floor in cell " + std::to_string(key.first) + ", " + std::to_string(key.second) +
+                        " could not be joined to the game's navmesh (" + why + ") and was built beside it.");
+    }
+  }
+  char text[120];
+  snprintf(text, sizeof(text), "%.2f m2 of floor joined to the game's navmesh in %zu tile(s)", total, aMerged.size());
+  return text;
+}
+
 std::string Add(navtile::Tile aTile, int aAgent, int aFirstLayer) {
   std::lock_guard guard(s_mutex);
   Engine::ExclusiveLock lock;

@@ -3,6 +3,8 @@
 
 #include "Tile.hpp"
 
+#include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -43,7 +45,25 @@ struct Result {
 // Floors are shrunk, cut, triangulated and split on the cell grid; each cell that ends up with
 // floor becomes one tile. A cut-out, and an earlier floor, only cuts floor within
 // kSameFloorHeight of its own height, so one storey does not cut the storey above it.
-Result Build(const std::vector<Area> &aAreas, const std::vector<Link> &aLinks, const Settings &aSettings);
+// aSkip names cells to leave out: the ones whose floor went into an existing tile instead.
+Result Build(const std::vector<Area> &aAreas, const std::vector<Link> &aLinks, const Settings &aSettings,
+             const std::set<std::pair<int, int>> *aSkip = nullptr);
+
+// One triangle of floor, counter-clockwise or not, with its corners' heights.
+struct FloorTri {
+  double x[3], y[3], z[3];
+  uint8_t areaId;
+};
+
+// The areas' floors as triangles per cell, as Build would put them in tiles: shrunk, cut by the
+// cut-outs and split on the cell grid.
+std::map<std::pair<int, int>, std::vector<FloorTri>> FloorsByCell(const std::vector<Area> &aAreas, const Settings &aSettings,
+                                                                  std::vector<std::string> &aIssues);
+
+// Adds floor to an existing tile wherever the tile has none at that height, joined to the floor
+// it meets, and keeps the tile's links. Returns "" and the square metres added, or why nothing
+// was done; the tile is then untouched.
+std::string MergeFloor(navtile::Tile &aTile, const std::vector<FloorTri> &aFloor, const Settings &aSettings, double &aAdded);
 
 // Cuts cut-outs out of an existing tile's floor: every polygon is kept less the parts inside a
 // cut-out near its own height, and the tile's links stay. Returns "" and the square metres

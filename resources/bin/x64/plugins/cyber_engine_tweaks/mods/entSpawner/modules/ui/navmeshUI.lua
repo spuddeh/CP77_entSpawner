@@ -203,6 +203,9 @@ local function drawList()
     end
 
     local last = navmeshBuilder.last
+    if last and last.joined then
+        style.styledTextWrapped(last.joined, style.mutedColor)
+    end
     if last and (not last.ok or #last.issues > 0) then
         style.styledTextWrapped(last.summary, last.ok and style.mutedColor or style.warnColor)
         for _, issue in ipairs(last.issues) do

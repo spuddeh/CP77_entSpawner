@@ -322,7 +322,18 @@ void Native_Build(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext:
     linkList.push_back(std::move(link));
   }
 
-  navbuild::Result result = navbuild::Build(areaList, linkList, navbuild::Settings{});
+  // Floor goes into the game's own tiles where there are any, so it is one mesh with what it
+  // meets; tiles of the tool's own are built for the cells the game has none in.
+  std::set<std::pair<int, int>> merged;
+  std::vector<std::string> mergeIssues;
+  const std::string joined = LiveTiles::FloorGame(areaList, Engine::kHuman, merged, mergeIssues);
+  navbuild::Result result = navbuild::Build(areaList, linkList, navbuild::Settings{}, &merged);
+  if (!merged.empty()) {
+    // The same areas were looked at twice; their issues are reported once.
+    result.issues.clear();
+    lines.push_back(joined);
+  }
+  result.issues.insert(result.issues.end(), mergeIssues.begin(), mergeIssues.end());
   const int polygons = result.polygons, linkCount = result.links;
   const std::string live = LiveTiles::ReplaceBuilt(std::move(result.tiles), Engine::kHuman);
   char summary[200];
