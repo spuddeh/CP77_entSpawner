@@ -227,7 +227,9 @@ local function settingsKey()
         settings.navmeshAgent, settings.navmeshRadius, settings.navmeshHeight, settings.navmeshColorBy,
         tostring(settings.wireframeColorStyle),
         tostring(settings.navmeshFill), tostring(settings.navmeshInnerEdges), tostring(settings.navmeshLabels),
-        tostring(settings.navmeshLinks), tostring(settings.navmeshDrawFlat)
+        tostring(settings.navmeshLinks), tostring(settings.navmeshDrawFlat),
+        -- Drawn in the world the shapes are sent once, so how they look is part of what a rebuild depends on.
+        settings.navmeshWorldLineWidth, settings.navmeshLabelScale, settings.navmeshFillOpacity, settings.navmeshInnerOpacity
     }, "|")
 end
 

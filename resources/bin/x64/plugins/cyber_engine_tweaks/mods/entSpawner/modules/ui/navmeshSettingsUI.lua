@@ -23,7 +23,7 @@ navmeshSettingsUI.searchText = table.concat({
     table.concat(navmeshSettingsUI.surfaceLabels, " "), table.concat(navmeshSettingsUI.linkLabels, " "),
     "Auto fill", "Skip ground that already has navmesh", "Reach", "Add links", "Highest ledge", "Smallest patch",
     "Loaded navmesh view", "Show loaded navmesh", "Draw flat on the screen", "Agent", "Color by", "Radius", "Height", "Refresh",
-    "Fill", "Inner edges", "Labels", "Links", "Outline width", "Fill opacity", "Inner edge opacity", "Label size"
+    "Fill", "Inner edges", "Labels", "Links", "Outline width in the world", "Outline width when flat", "Fill opacity", "Inner edge opacity", "Label size"
 }, " ")
 
 ---@param list integer[]
@@ -116,10 +116,12 @@ function navmeshSettingsUI.draw()
     checkbox("Inner edges", "navmeshInnerEdges", "Draw the edges between polygons, not only the mesh outline.")
     checkbox("Labels", "navmeshLabels", "Name each tile and each off-mesh connection in the world.")
     checkbox("Links", "navmeshLinks", "Draw off-mesh connections as arrows. Grey ones are switched off.")
-    slider("Outline width", "navmeshLineWidth", 0.5, 5, "%.1f px", "Width of the mesh outline.")
+    slider("Outline width in the world", "navmeshWorldLineWidth", 0, 0.03, "%.3f m",
+        "Width of the mesh outline when it is drawn in the world. It is a real width, so it looks thicker up close. 0 is a hairline at any distance.")
+    slider("Outline width when flat", "navmeshLineWidth", 0.5, 5, "%.1f px", "Width of the mesh outline when it is drawn flat on the screen.")
     slider("Fill opacity", "navmeshFillOpacity", 0.02, 1, "%.2f", "How solid the polygon fill is.")
     slider("Inner edge opacity", "navmeshInnerOpacity", 0.05, 1, "%.2f", "How solid the edges between polygons are.")
-    slider("Label size", "navmeshLabelScale", 0.5, 2, "%.1f", "Size of the world labels.")
+    slider("Label size", "navmeshLabelScale", 0.2, 3, "%.1f", "Size of the labels on tiles and links.")
     style.sectionHeaderEnd()
 end
 

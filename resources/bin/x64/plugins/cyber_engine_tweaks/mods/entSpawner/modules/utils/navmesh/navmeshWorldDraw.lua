@@ -2,6 +2,8 @@
 ---it needs no camera maths. The renderer is only reachable through another mod's hooks, so this
 ---uses whichever mod has them: another mod's natives. With neither, the viewer draws flat on the screen with ImGui.
 
+local settings = require("modules/utils/core/settings")
+
 local navmeshWorldDraw = {}
 
 -- Natives are named <prefix>_Lines, <prefix>_Triangles, <prefix>_Text and <prefix>_Clear.
@@ -10,10 +12,10 @@ local PREFIXES = { "WBNavDraw" }
 local CHANNEL = "wb_navmesh"
 -- Shapes stay until cleared; the viewer clears and sends them again on every read of the mesh.
 local SECONDS = 3600
--- Line widths in metres; 0 is the renderer's thinnest line, one pixel at any distance.
-local OUTLINE_WIDTH, INNER_WIDTH, LINK_WIDTH = 0, 0, 0.006
 -- World text is this many times the label size setting, which is tuned for the flat badges.
-local TEXT_SCALE = 2.5
+local TEXT_SCALE = 1.2
+-- A link is drawn this many times as wide as the outline, so it stands out from it.
+local LINK_WIDTH_RATIO = 1.5
 -- Everything is drawn this far (metres) above the navmesh, which lies on the collision and so
 -- sits at or just under the floor that is seen.
 local LIFT = 0.05
@@ -80,7 +82,9 @@ end
 ---@param kind string "outline", "inner" or "link".
 function navmeshWorldDraw.lines(points, rgb, alpha, kind)
     if #points >= 2 then
-        local width = kind == "inner" and INNER_WIDTH or kind == "link" and LINK_WIDTH or OUTLINE_WIDTH
+        -- Widths are metres in the world; 0 is the renderer's thinnest line, one pixel at any distance.
+        local outline = settings.navmeshWorldLineWidth
+        local width = kind == "inner" and 0 or kind == "link" and outline * LINK_WIDTH_RATIO or outline
         Game[prefix .. "_Lines"](lifted(points), color(rgb, alpha), SECONDS, false, CHANNEL, width)
     end
 end
