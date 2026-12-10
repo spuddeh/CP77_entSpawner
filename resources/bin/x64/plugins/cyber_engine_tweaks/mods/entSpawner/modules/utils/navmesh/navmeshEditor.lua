@@ -4,6 +4,7 @@
 ---into the running game's navmesh straight away.
 
 local input = require("modules/utils/core/input")
+local config = require("modules/utils/core/config")
 local editor = require("modules/utils/editor/editor")
 local overlay = require("modules/utils/navmesh/navmeshOverlay")
 local colors = require("modules/utils/navmesh/navmeshColors")
@@ -18,12 +19,12 @@ local style = require("modules/ui/style")
 local navmeshEditor = {}
 
 ---Tools of the editor.
-navmeshEditor.tools = { select = "select", floor = "floor", cut = "cut", link = "link", suggest = "suggest", walk = "walk" }
+navmeshEditor.tools = { select = "select", floor = "floor", cut = "cut", link = "link", suggest = "suggest", walk = "walk", door = "door" }
 
 ---Whether the viewport belongs to the navmesh editor.
 navmeshEditor.enabled = false
 ---@type string One of `navmeshEditor.tools`.
-navmeshEditor.tool = navmeshEditor.tools.suggest
+navmeshEditor.tool = navmeshEditor.tools.select
 ---Whether the loaded navmesh is shown while the editor is on.
 navmeshEditor.showLoaded = true
 ---Corners of the outline being drawn.
@@ -85,8 +86,8 @@ end
 
 ---The tools in toolbar order, with what each one's clicks do.
 navmeshEditor.toolList = {
-    { id = "suggest", icon = "AutoFix", label = "Auto fill",
-      hint = "Click ground that has no navmesh. The floor round it is drawn for you and linked to the navmesh beside it. Right click removes the last fill." },
+    { id = "door", icon = "DoorOpen", label = "Door",
+      hint = "Click a door. It gets the link the game gives its own doors, in the middle of the doorway, so NPCs can walk through and the door opens for them. Right click removes the last one." },
     { id = "floor", icon = "VectorPolygon", label = "Floor",
       hint = "Click the corners of a floor. Right click undoes the last corner. Enter, or a click on the first corner, finishes." },
     { id = "cut", icon = "ContentCut", label = "Cut-out",
@@ -101,6 +102,8 @@ navmeshEditor.toolList = {
 
 local dragging = false
 local toolbarHovered = false
+-- Set when the editor turns on: the toolbar is put back clear of World Builder's window.
+local placeToolbar = 0
 local dragRebuildAt = 0
 local builtRevision = -1
 local builtAt = nil
@@ -120,6 +123,7 @@ end
 ---@param state boolean
 function navmeshEditor.setEnabled(state)
     navmeshEditor.enabled = state == true
+    placeToolbar = navmeshEditor.enabled and 2 or 0
     navmeshEditor.pending = {}
     navmeshEditor.linkStart = nil
     dragging = false
@@ -129,6 +133,7 @@ end
 ---@param tool string One of `navmeshEditor.tools`.
 function navmeshEditor.setTool(tool)
     navmeshEditor.tool = tool
+    navmeshEditor.toolStatus = ""
     navmeshEditor.pending = {}
     navmeshEditor.linkStart = nil
     navmeshEditor.walkStart = nil
@@ -265,6 +270,13 @@ local function updateOutlineTool(ctx, clicked, undo, mouseX, mouseY)
     end
 end
 
+---Whether a point stands on floor built from the file. A game tile this tool has edited reads as
+---the tool's too, but it is still the game's floor, on layer 0; built floor is on a layer above.
+local function onDrawnFloor(point)
+    local text = Game.WBNavProbe(Vector4.new(point.x, point.y, point.z, 1), 0)
+    return text:find("  tool  ", 1, true) ~= nil and text:find("layer 0  ", 1, true) == nil
+end
+
 local function updateLinkTool(clicked, undo)
     if undo then
         navmeshEditor.linkStart = nil
@@ -277,9 +289,8 @@ local function updateLinkTool(clicked, undo)
             -- A link with neither end on drawn floor has no tile of this file to live in: it goes
             -- into the game's own, as the game's links do.
             local start, finish = navmeshEditor.linkStart, navmeshEditor.cursor
-            local onDrawn = Game.WBNavProbe(Vector4.new(start.x, start.y, start.z, 1), 0):find("  tool  ", 1, true)
-                or Game.WBNavProbe(Vector4.new(finish.x, finish.y, finish.z, 1), 0):find("  tool  ", 1, true)
-            local index = document.addLink(start, finish, settings.navmeshNewTwoWay, settings.navmeshNewLinkArea, onDrawn == nil)
+            local index = document.addLink(start, finish, settings.navmeshNewTwoWay, settings.navmeshNewLinkArea,
+                not (onDrawnFloor(start) or onDrawnFloor(finish)))
             navmeshEditor.linkStart = nil
             navmeshEditor.selected = { link = index }
         end
@@ -288,6 +299,89 @@ local function updateLinkTool(clicked, undo)
     if ImGui.IsKeyPressed(ImGuiKey.Escape, false) then
         navmeshEditor.linkStart = nil
     end
+end
+
+---One line from the tool in use about what the last click did.
+navmeshEditor.toolStatus = ""
+
+-- Where each kind of door's link sits, from the game's own doors: keyed by the door template's
+-- hash, { right, forward, up, length, name } in the door's axes and metres.
+local doorTable = nil
+-- A door further than this (metres) from the click is not the one meant.
+local DOOR_PICK = 3
+-- How far (metres) each side of a door a path is asked for, to see whether it is already joined.
+local DOOR_PROBE = 1.2
+-- The game's door link: this long when the door's kind is not known, this radius, area Door.
+local DOOR_LENGTH, DOOR_RADIUS, DOOR_AREA = 0.4, 1, 10
+
+local function doorKinds()
+    if not doorTable then
+        doorTable = config.loadFile("data/static/navmesh_doors.json")
+    end
+    return doorTable
+end
+
+---The door nearest a point, within DOOR_PICK.
+local function doorNear(point)
+    local best, bestDistance = nil, DOOR_PICK
+    for _, entity in ipairs(GetPlayer():GetEntitiesAroundObject(80)) do
+        if entity:IsA("Door") then
+            local position = entity:GetWorldPosition()
+            local distance = math.sqrt((position.x - point.x) ^ 2 + (position.y - point.y) ^ 2 + (position.z - point.z) ^ 2)
+            if distance < bestDistance then best, bestDistance = entity, distance end
+        end
+    end
+    return best
+end
+
+local function updateDoorTool(clicked, undo)
+    if undo then
+        for index = #document.links, 1, -1 do
+            if document.links[index].door then
+                document.removeLink(index)
+                navmeshEditor.selected = nil
+                navmeshEditor.toolStatus = "Removed the last door link."
+                return
+            end
+        end
+        return
+    end
+    if not clicked or not navmeshEditor.cursor then return end
+
+    local door = doorNear(navmeshEditor.cursor)
+    if not door then
+        navmeshEditor.toolStatus = string.format("No door within %d m of that click.", DOOR_PICK)
+        return
+    end
+
+    local origin, forward, right = door:GetWorldPosition(), door:GetWorldForward(), door:GetWorldRight()
+    local template = door:GetTemplatePath()
+    local hash = tostring(template.resource and template.resource.hash or template.hash):gsub("ULL$", "")
+    local kind = doorKinds()[hash]
+    local offRight, offForward, offUp, length = 0, 0, 0, DOOR_LENGTH
+    if kind then offRight, offForward, offUp, length = kind[1], kind[2], kind[3], kind[4] end
+
+    local cx = origin.x + right.x * offRight + forward.x * offForward
+    local cy = origin.y + right.y * offRight + forward.y * offForward
+    local z = origin.z + offUp
+
+    local player = GetPlayer()
+    local front = Vector4.new(cx + forward.x * DOOR_PROBE, cy + forward.y * DOOR_PROBE, z, 1)
+    local back = Vector4.new(cx - forward.x * DOOR_PROBE, cy - forward.y * DOOR_PROBE, z, 1)
+    if AINavigationSystem.HasPathFromAtoB(player, front, back) then
+        navmeshEditor.toolStatus = "NPCs can already get through this door, so nothing was added."
+        return
+    end
+
+    local from = { x = cx + forward.x * length / 2, y = cy + forward.y * length / 2, z = z }
+    local to = { x = cx - forward.x * length / 2, y = cy - forward.y * length / 2, z = z }
+    local index = document.addLink(from, to, true, DOOR_AREA, not (onDrawnFloor(front) or onDrawnFloor(back)))
+    document.links[index].radius = DOOR_RADIUS
+    document.links[index].door = true
+    navmeshEditor.selected = { link = index }
+    navmeshEditor.toolStatus = kind
+        and string.format("Door link added (%s).", kind[5])
+        or "Door link added at the door's origin. This kind of door is not one the tool knows, so check the link sits in the doorway."
 end
 
 ---The first click of a walk test.
@@ -395,6 +489,8 @@ local function update()
         updateSuggestTool(clicked, undo)
     elseif navmeshEditor.tool == navmeshEditor.tools.walk then
         updateWalkTool(clicked, undo)
+    elseif navmeshEditor.tool == navmeshEditor.tools.door then
+        updateDoorTool(clicked, undo)
     else
         updateOutlineTool(ctx, clicked, undo, mouseX, mouseY)
     end
@@ -402,8 +498,19 @@ end
 
 ---The bar of tools at the top of the screen, with the way out of the editor on it.
 local function drawToolbar()
-    local width = GetDisplayResolution()
-    ImGui.SetNextWindowPos(width / 2, 40 * style.viewSize, ImGuiCond.FirstUseEver, 0.5, 0)
+    if placeToolbar > 0 then
+        -- Centred over the part of the screen World Builder's own window leaves free, whichever
+        -- side of it that is. Done on two frames: the first has no size to centre by yet.
+        placeToolbar = placeToolbar - 1
+        local width = GetDisplayResolution()
+        local left, right = 0, width
+        local panel = editor.baseUI and editor.baseUI.mainWindowPosition
+        if panel and settings.mainWindowWidth then
+            local panelLeft, panelRight = panel[1], panel[1] + settings.mainWindowWidth
+            if panelLeft > width - panelRight then right = panelLeft else left = panelRight end
+        end
+        ImGui.SetNextWindowPos((left + right) / 2, 40 * style.viewSize, ImGuiCond.Always, 0.5, 0)
+    end
 
     toolbarHovered = false
     if ImGui.Begin("Navmesh editor##wbNavmeshToolbar", ImGuiWindowFlags.AlwaysAutoResize + ImGuiWindowFlags.NoCollapse) then
@@ -440,6 +547,9 @@ local function drawToolbar()
         style.tooltip("Leave the navmesh editor. What you drew stays, saved and built.")
 
         style.styledTextWrapped(hint, style.mutedColor)
+        if navmeshEditor.tool == navmeshEditor.tools.door and navmeshEditor.toolStatus ~= "" then
+            style.styledTextWrapped(navmeshEditor.toolStatus, style.regularColor)
+        end
         if navmeshEditor.tool == navmeshEditor.tools.walk and walkTest.last then
             ImGui.BeginDisabled(walkTest.running)
             if ImGui.Button(IconGlyphs.Replay .. " Replay##wbNavmeshReplay") then

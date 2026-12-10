@@ -21,7 +21,6 @@ navmeshSettingsUI.searchText = table.concat({
     "Navmesh",
     "Drawing", "New floors are", "Keep a person's width from what is drawn", "New links are", "New links are two-way",
     table.concat(navmeshSettingsUI.surfaceLabels, " "), table.concat(navmeshSettingsUI.linkLabels, " "),
-    "Auto fill", "Skip ground that already has navmesh", "Reach", "Add links", "Highest ledge", "Smallest patch",
     "Loaded navmesh view", "Show loaded navmesh", "Draw flat on the screen", "Agent", "Color by", "Radius", "Height", "Refresh",
     "Fill", "Inner edges", "Labels", "Links", "Outline width in the world", "Outline width when flat", "Fill opacity", "Inner edge opacity", "Label size"
 }, " ")
@@ -80,17 +79,6 @@ end
 
 ---Draws the section's rows. The caller owns the tree node round them.
 function navmeshSettingsUI.draw()
-    style.sectionHeaderStart("Auto fill")
-    checkbox("Skip ground that already has navmesh", "navmeshFillSkipExisting",
-        "On: Auto fill only draws floor where the game has none, and links it to the navmesh that is there.\nOff: it draws floor over everything it measures.")
-    slider("Reach", "navmeshFillReach", 3, 25, "%.0f m", "How far from the click the ground is measured. Further takes longer.")
-    checkbox("Add links", "navmeshFillLinks",
-        "Link the new floor to the navmesh beside it, put a door link across every door it reaches, and add a jump link where two floors meet at a ledge: both ways up to 1 m, down only above that.")
-    slider("Highest ledge", "navmeshFillMaxDrop", 0.5, 6, "%.1f m", "Ledges higher than this get no link, and the ground below them is not measured.")
-    slider("Smallest patch", "navmeshFillMinArea", 0.5, 10, "%.1f m2", "Measured patches of floor smaller than this are left out.")
-    style.sectionHeaderEnd()
-
-    ImGui.Dummy(0, 8 * style.viewSize)
     style.sectionHeaderStart("Drawing")
     valueCombo("New floors are", "navmeshNewSurface", navmeshSettingsUI.surfaceLabels, navmeshSettingsUI.surfaceAreaIds,
         "The surface a floor gets when it is drawn. NPCs choose their way by it: crowds keep to pavement, and roads cost more to cross.\nChange a drawn floor by selecting it in the Navmesh tab.")
