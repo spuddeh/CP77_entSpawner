@@ -1,15 +1,33 @@
 local settings = require("modules/utils/core/settings")
 local style = require("modules/ui/style")
 local viewer = require("modules/utils/navmesh/navmeshViewer")
-local navmeshSource = require("modules/utils/navmesh/navmeshSource")
+local navmeshDocument = require("modules/utils/navmesh/navmeshDocument")
+local navmeshEditor = require("modules/utils/navmesh/navmeshEditor")
 local navmeshBuilder = require("modules/utils/navmesh/navmeshBuilder")
-local spawnedUI = require("modules/ui/spawnedUI")
 
 ---@class navmeshUI
 local navmeshUI = {}
 
--- Seconds between walks of the element tree for navmesh areas and links.
-local SOURCE_INTERVAL = 1
+-- Surfaces a floor can be, with the navmesh area id each is written as.
+local surfaceLabels = { "Regular", "Road", "Pavement", "Stairs", "Terrain" }
+local surfaceAreaIds = { 3, 4, 5, 15, 1 }
+
+-- What a link can be, with the navmesh area id each is written as.
+local linkLabels = { "Join", "Door", "Ladder", "Jump", "Elevator" }
+local linkAreaIds = { 3, 10, 11, 12, 14 }
+
+local tools = {
+    { id = navmeshEditor.tools.select, label = IconGlyphs.CursorDefault .. " Select",
+      hint = "Click a shape, a corner or a link end. Drag a corner to move it. Delete removes what is selected." },
+    { id = navmeshEditor.tools.floor, label = IconGlyphs.VectorPolygon .. " Floor",
+      hint = "Click the corners of a floor NPCs can walk. Each corner takes the height of what you click, so a ramp or stairs is just an outline that climbs.\nEnter or a click on the first corner finishes. Backspace removes the last corner. Esc starts over." },
+    { id = navmeshEditor.tools.cut, label = IconGlyphs.ContentCut .. " Cut-out",
+      hint = "Click the corners of a hole to cut out of the floors it overlaps, round a pillar or a counter.\nEnter or a click on the first corner finishes." },
+    { id = navmeshEditor.tools.link, label = IconGlyphs.TransitConnectionVariant .. " Link",
+      hint = "Click where a link starts, then where it ends. It joins two places no floor joins: a doorway, a ladder, a drop." }
+}
+
+local newName = ""
 
 local agentLabels = { "People", "Vehicles" }
 local colorByLabels = { "Area", "Layer", "Tile", "Island" }
@@ -114,58 +132,111 @@ local function drawLoadedMesh()
     end
 end
 
----@type navmeshSourceData?
-local source = nil
-local sourceAt = -1e9
-
----What the project's navmesh areas and links add up to.
-local function drawProject()
-    local now = os.clock()
-    if not source or now - sourceAt >= SOURCE_INTERVAL then
-        source = navmeshSource.collect(spawnedUI.root)
-        sourceAt = now
+---@param list integer[]
+---@param value integer
+---@return integer index 0-based
+local function indexOf(list, value)
+    for index, entry in ipairs(list) do
+        if entry == value then return index - 1 end
     end
 
-    style.sectionHeaderStart("PROJECT", "Navmesh Area and Navmesh Link elements in the Spawned tab. Add them from Spawn New > AI.")
+    return 0
+end
 
-    local walkable, cutOuts = 0, 0
-    for _, entry in ipairs(source.areas) do
-        if entry.cutOut then cutOuts = cutOuts + 1 else walkable = walkable + 1 end
+local function drawEdit()
+    style.sectionHeaderStart("EDIT", "Draw navmesh by clicking in the world, from editor mode's free camera.")
+
+    local enabled, changed = style.toggleButton(IconGlyphs.Pencil .. " Edit navmesh", navmeshEditor.enabled)
+    if changed then
+        navmeshEditor.setEnabled(not navmeshEditor.enabled)
+    end
+    style.tooltip("Turns editor mode on and gives its viewport to the navmesh tools. Selecting and moving World Builder elements is paused while this is on.")
+
+    if not navmeshBuilder.available() then
+        style.styledTextWrapped("The WorldBuilderNavmesh plugin is not loaded, so what you draw is saved but not built. It needs RED4ext and game version 2.5.", style.warnColor)
     end
 
-    if walkable + cutOuts + #source.links + #source.issues == 0 then
-        style.mutedText("No navmesh areas or links yet.")
-    else
-        ImGui.Text(string.format("%d walkable, %d cut-out, %d links", walkable, cutOuts, #source.links))
-        for _, issue in ipairs(source.issues) do
-            style.styledTextWrapped(IconGlyphs.AlertOutline .. " " .. issue, style.warnColor)
+    if navmeshEditor.enabled then
+        for index, tool in ipairs(tools) do
+            if index > 1 then ImGui.SameLine() end
+            local _, picked = style.toggleButton(tool.label .. "##navmeshTool", navmeshEditor.tool == tool.id)
+            if picked then
+                navmeshEditor.setTool(tool.id)
+            end
+            style.tooltip(tool.hint)
+        end
+
+        if navmeshEditor.tool == navmeshEditor.tools.floor then
+            style.setNextItemWidth(160)
+            local index, picked = ImGui.Combo("Surface", indexOf(surfaceAreaIds, navmeshEditor.surface), surfaceLabels, #surfaceLabels)
+            if picked then navmeshEditor.surface = surfaceAreaIds[index + 1] end
+            style.tooltip("What the floors you draw next are. NPCs choose their way by it: crowds keep to pavement, and roads cost more to cross.")
+
+            local shrink, toggled = ImGui.Checkbox("Shrink edges", navmeshEditor.shrink)
+            if toggled then navmeshEditor.shrink = shrink end
+            style.tooltip("Pull each floor's outline in by the width of a person, so NPCs do not walk into the walls round it.\nTurn off when you click that far from the walls yourself.")
+        elseif navmeshEditor.tool == navmeshEditor.tools.link then
+            style.setNextItemWidth(160)
+            local index, picked = ImGui.Combo("Type", indexOf(linkAreaIds, navmeshEditor.linkArea), linkLabels, #linkLabels)
+            if picked then navmeshEditor.linkArea = linkAreaIds[index + 1] end
+            style.tooltip("What the links you draw next stand for. Join is a plain connection between two pieces of navmesh.")
+
+            local twoWay, toggled = ImGui.Checkbox("Two-way", navmeshEditor.twoWay)
+            if toggled then navmeshEditor.twoWay = twoWay end
+            style.tooltip("On: NPCs can take the link in both directions.\nOff: only from its first click to its second, as for a drop.")
+        end
+
+        for _, tool in ipairs(tools) do
+            if tool.id == navmeshEditor.tool then
+                style.styledTextWrapped(tool.hint, style.mutedColor)
+            end
         end
     end
 
-    local canBuild = navmeshBuilder.available() and #source.areas > 0
+    style.sectionHeaderEnd()
+end
 
-    ImGui.BeginDisabled(not canBuild)
-    if ImGui.Button(IconGlyphs.Hammer .. " Build") then
-        navmeshUI.build()
-        viewer.refresh()
-    end
-    ImGui.EndDisabled()
-    if not navmeshBuilder.available() then
-        style.tooltip("The WorldBuilderNavmesh plugin is not loaded. It needs RED4ext and game version 2.5.", ImGuiHoveredFlags.AllowWhenDisabled)
-    elseif #source.areas == 0 then
-        style.tooltip("Add a Navmesh Area with an outline first.", ImGuiHoveredFlags.AllowWhenDisabled)
-    else
-        style.tooltip("Turn the project's navmesh areas and links into navmesh, put it in the game now, and keep it for the next export.\nNPCs can use it straight away.")
-    end
+local function drawDocument()
+    style.sectionHeaderStart("NAVMESH", "What you have drawn. It is saved in its own file and goes out with the next export.")
 
+    style.setNextItemWidth(200)
+    if ImGui.BeginCombo("##navmeshDocument", navmeshDocument.name) then
+        for _, name in ipairs(navmeshDocument.list()) do
+            if ImGui.Selectable(name, name == navmeshDocument.name) and name ~= navmeshDocument.name then
+                navmeshDocument.open(name)
+                navmeshEditor.selected = nil
+            end
+        end
+        ImGui.EndCombo()
+    end
+    style.tooltip("The navmesh file that is open.")
+
+    style.setNextItemWidth(140)
+    newName = ImGui.InputTextWithHint("##navmeshNewName", "New name...", newName, 64)
     ImGui.SameLine()
-    ImGui.BeginDisabled(navmeshBuilder.last == nil)
-    if ImGui.Button(IconGlyphs.DeleteOutline .. " Remove") then
-        navmeshBuilder.clear()
-        viewer.refresh()
+    local cleanName = newName:gsub("[^%w_%-]", "_")
+    ImGui.BeginDisabled(cleanName == "")
+    if ImGui.Button(IconGlyphs.Plus .. " New##navmeshNew") then
+        navmeshDocument.open(cleanName)
+        navmeshDocument.save()
+        navmeshEditor.selected = nil
+        newName = ""
     end
     ImGui.EndDisabled()
-    style.tooltip("Take the built navmesh out of the game. The next export then carries none.", ImGuiHoveredFlags.AllowWhenDisabled)
+    style.tooltip("Start an empty navmesh file with this name.", ImGuiHoveredFlags.AllowWhenDisabled)
+
+    local floors, cuts = 0, 0
+    for _, shape in ipairs(navmeshDocument.shapes) do
+        if shape.kind == "cut" then cuts = cuts + 1 else floors = floors + 1 end
+    end
+    ImGui.Text(string.format("%d floors, %d cut-outs, %d links", floors, cuts, #navmeshDocument.links))
+
+    ImGui.BeginDisabled(navmeshEditor.selected == nil)
+    if ImGui.Button(IconGlyphs.DeleteOutline .. " Delete selected##navmesh") then
+        navmeshEditor.deleteSelected()
+    end
+    ImGui.EndDisabled()
+    style.tooltip("Remove the selected corner, shape or link. The Delete key does the same in the viewport.", ImGuiHoveredFlags.AllowWhenDisabled)
 
     local last = navmeshBuilder.last
     if last then
@@ -178,21 +249,10 @@ local function drawProject()
     style.sectionHeaderEnd()
 end
 
----The navmesh areas and links of the project, read from the element tree now.
----@return navmeshSourceData
-function navmeshUI.collectSource()
-    return navmeshSource.collect(spawnedUI.root)
-end
-
----Builds the project's navmesh now, as the tab's Build button does.
----@return navmeshBuildResult
-function navmeshUI.build()
-    local exportUI = require("modules/ui/exportUI")
-
-    source = navmeshSource.collect(spawnedUI.root)
-    sourceAt = os.clock()
-
-    return navmeshBuilder.build(source, exportUI.projectName or "")
+---Turns the navmesh editor on or off, as the tab's button does.
+---@param state boolean
+function navmeshUI.setEditing(state)
+    navmeshEditor.setEnabled(state)
 end
 
 ---Turns the viewer on or off, as the tab's checkbox does.
@@ -202,8 +262,16 @@ function navmeshUI.setViewerShown(state)
     settings.save()
 end
 
+---The editor and the open navmesh file, for other modules and for checks from the console.
+navmeshUI.editor = navmeshEditor
+navmeshUI.document = navmeshDocument
+
+-- A build changes the live mesh, so the viewer reads it again.
+navmeshEditor.onBuilt = viewer.refresh
+
 function navmeshUI.draw()
-    drawProject()
+    drawEdit()
+    drawDocument()
     drawViewerSettings()
     drawLoadedMesh()
 end

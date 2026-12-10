@@ -289,11 +289,7 @@ function outlineConsumer.addMarker(consumer, outlineGroup, position, height)
 
     local marker = markerClass:new()
     marker:loadSpawnData(
-        {
-            height = tonumber(height) or outlineConsumer.NEW_OUTLINE_HEIGHT,
-            -- A consumer whose outline follows the ground lets each marker keep its own z.
-            freeZ = consumer.outlineFreeHeight == true
-        },
+        { height = tonumber(height) or outlineConsumer.NEW_OUTLINE_HEIGHT },
         Vector4.new(position.x or 0, position.y or 0, position.z or 0, 0),
         EulerAngles.new(0, 0, 0)
     )

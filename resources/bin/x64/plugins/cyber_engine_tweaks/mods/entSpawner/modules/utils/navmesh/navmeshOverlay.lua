@@ -183,6 +183,39 @@ function navmeshOverlay.triangles(ctx, flat, rgb, alpha)
     end
 end
 
+---Where a world point lands on the screen.
+---@param ctx navmeshOverlayContext
+---@param x number
+---@param y number
+---@param z number
+---@return number? sx Pixels from the left, nil when the point is behind the camera.
+---@return number? sy Pixels from the top.
+function navmeshOverlay.project(ctx, x, y, z)
+    local px, py, w = clip(ctx.m, x, y, z)
+    if w < NEAR then return nil, nil end
+
+    return ctx.cx + px / w * ctx.cx, ctx.cy - py / w * ctx.cy
+end
+
+---Draws a filled dot at a world point, a ring round it when `ring` is set.
+---@param ctx navmeshOverlayContext
+---@param x number
+---@param y number
+---@param z number
+---@param rgb integer[] { r, g, b }
+---@param radius number Pixels.
+---@param ring integer[]? Color of a ring round the dot.
+function navmeshOverlay.dot(ctx, x, y, z, rgb, radius, ring)
+    local sx, sy = navmeshOverlay.project(ctx, x, y, z)
+    if not sx then return end
+
+    if ring then
+        ImGui.ImDrawListAddCircleFilled(ctx.list, sx, sy, radius + 2, pack(ring[1], ring[2], ring[3], 255))
+    end
+    ImGui.ImDrawListAddCircleFilled(ctx.list, sx, sy, radius, pack(rgb[1], rgb[2], rgb[3], 255))
+    ctx.shapes = ctx.shapes + 1
+end
+
 ---Draws a text badge centred on a world point.
 ---@param ctx navmeshOverlayContext
 ---@param x number
