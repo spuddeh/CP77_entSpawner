@@ -22,7 +22,7 @@ navmeshSettingsUI.searchText = table.concat({
     "Drawing", "New floors are", "Keep a person's width from what is drawn", "New links are", "New links are two-way",
     table.concat(navmeshSettingsUI.surfaceLabels, " "), table.concat(navmeshSettingsUI.linkLabels, " "),
     "Auto fill", "Skip ground that already has navmesh", "Reach", "Add links", "Highest ledge", "Smallest patch",
-    "Loaded navmesh view", "Show loaded navmesh", "Agent", "Color by", "Radius", "Height", "Refresh",
+    "Loaded navmesh view", "Show loaded navmesh", "Draw flat on the screen", "Agent", "Color by", "Radius", "Height", "Refresh",
     "Fill", "Inner edges", "Labels", "Links", "Outline width", "Fill opacity", "Inner edge opacity", "Label size"
 }, " ")
 
@@ -104,6 +104,8 @@ function navmeshSettingsUI.draw()
     ImGui.Dummy(0, 8 * style.viewSize)
     style.sectionHeaderStart("Loaded navmesh view")
     checkbox("Show loaded navmesh", "navmeshShow", "Draw the navmesh the game has loaded round the player. The navmesh editor shows it while it is on, whatever this says.")
+    checkbox("Draw flat on the screen", "navmeshDrawFlat",
+        "Off: where it can be, the navmesh is drawn in the world by the game, so walls hide it.\nOn: it is always drawn flat over the picture, through walls.")
     combo("Agent", "navmeshAgent", agentLabels, "Which navmesh to read: the one people walk or the one vehicles drive.")
     combo("Color by", "navmeshColorBy", colorByLabels,
         "Area: what the surface is.\nLayer: the game's tiles or added ones.\nTile: one color per tile.\nIsland: one color per joined group.")
