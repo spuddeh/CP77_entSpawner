@@ -1,6 +1,7 @@
 // The engine's live navmesh: where it is, its lock, and Detour's own tile calls.
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 
 namespace navtile {
@@ -62,6 +63,21 @@ private:
   void *m_lock = nullptr;
 };
 
+// The navigation system, or null with no world loaded.
+char *System();
+
+// Exclusive hold on another of the system's spin locks, by its offset, for the object's lifetime.
+class SystemLock {
+public:
+  explicit SystemLock(size_t aOffset);
+  ~SystemLock();
+  SystemLock(const SystemLock &) = delete;
+  SystemLock &operator=(const SystemLock &) = delete;
+
+private:
+  void *m_lock = nullptr;
+};
+
 // A live dtMeshTile, read in place. The caller holds a lock on the mesh.
 struct LiveTile {
   const char *tile = nullptr;
@@ -83,6 +99,7 @@ int TilesAt(const void *aNavmesh, int32_t aX, int32_t aY, LiveTile *aOut, int aM
 LiveTile TileByRef(const void *aNavmesh, uint64_t aRef, uint32_t &aPoly);
 
 // Detour's calls. The caller holds the exclusive lock.
+// AddTile and RemoveTile also file a Human tile's links in the engine's registers and take them out.
 // Status has its top bit set on failure.
 uint32_t AddTile(void *aNavmesh, uint8_t *aData, int32_t aSize, uint64_t *aRef);
 uint32_t RemoveTile(void *aNavmesh, uint64_t aRef);

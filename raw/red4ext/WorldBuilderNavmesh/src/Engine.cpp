@@ -1,6 +1,8 @@
 // The engine's live navmesh: where it is, its lock, and Detour's own tile calls.
 #include "Engine.hpp"
 
+#include "Links.hpp"
+
 #include "tile/Tile.hpp"
 
 #include <RED4ext/RED4ext.hpp>
@@ -100,6 +102,7 @@ bool Load() {
   s_sharedCtor = Resolve<LockCtor_t>(kScopedSharedLock_ctor);
   s_sharedDtor = Resolve<LockDtor_t>(kScopedSharedLock_dtor);
   s_getTilesAt = Resolve<GetTilesAt_t>(kGetTilesAt);
+  Links::Load();
   return s_addTile && s_removeTile && s_getTileAt && s_getTileRef && s_lockCtor && s_lockDtor && s_sharedCtor &&
          s_sharedDtor && s_getTilesAt;
 }
@@ -110,6 +113,21 @@ void *Navmesh(int aAgent) {
     return nullptr;
   }
   return *reinterpret_cast<void **>(system + kNavigationNavmesh + 8 * static_cast<size_t>(aAgent));
+}
+
+char *System() { return NavigationSystem(); }
+
+SystemLock::SystemLock(size_t aOffset) {
+  auto system = NavigationSystem();
+  if (system && s_lockCtor) {
+    s_lockCtor(&m_lock, system + aOffset);
+  }
+}
+
+SystemLock::~SystemLock() {
+  if (m_lock) {
+    s_lockDtor(&m_lock);
+  }
 }
 
 ExclusiveLock::ExclusiveLock() {
@@ -173,10 +191,19 @@ LiveTile TileByRef(const void *aNavmesh, uint64_t aRef, uint32_t &aPoly) {
 }
 
 uint32_t AddTile(void *aNavmesh, uint8_t *aData, int32_t aSize, uint64_t *aRef) {
-  return s_addTile(aNavmesh, aData, aSize, 0, 0, aRef);
+  uint64_t ref = 0;
+  const uint32_t status = s_addTile(aNavmesh, aData, aSize, 0, 0, &ref);
+  if (!(status & 0x80000000U)) {
+    Links::Register(aNavmesh, ref);
+  }
+  if (aRef) {
+    *aRef = ref;
+  }
+  return status;
 }
 
 uint32_t RemoveTile(void *aNavmesh, uint64_t aRef) {
+  Links::Forget(aNavmesh, aRef);
   uint8_t *data = nullptr;
   int32_t size = 0;
   return s_removeTile(aNavmesh, aRef, &data, &size);

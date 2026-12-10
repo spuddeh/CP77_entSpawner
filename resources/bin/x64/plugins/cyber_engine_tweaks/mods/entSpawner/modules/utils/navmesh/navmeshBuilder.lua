@@ -140,6 +140,12 @@ function navmeshBuilder.build(document)
     for _, entry in ipairs(gameLinks) do
         local link = entry.link
         local area = link.area or 3
+        -- Tags and the animation a link plays are filed with the link when its tile goes in.
+        if link.tags or link.smartObject then
+            local t, n = link.trajectory or {}, link.node or {}
+            Game.WBNavLinkData(navmeshBuilder.linkId(link), table.concat(link.tags or {}, ","), link.smartObject or "", link.linkType or "Custom",
+                { t[1] or 0, t[2] or 0, t[3] or 0, t[4] or 0, t[5] or 0, t[6] or 0, n.x or 0, n.y or 0, n.z or 0, n.yaw or 0 })
+        end
         local answer = Game.WBNavLinkVanilla(
             Vector4.new(link.from.x, link.from.y, link.from.z, 1), Vector4.new(link.to.x, link.to.y, link.to.z, 1),
             link.radius or 1, link.twoWay == true, area, link.polyFlags or POLY_FLAGS[area] or 3, navmeshBuilder.linkId(link))
