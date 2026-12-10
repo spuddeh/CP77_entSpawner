@@ -10,7 +10,6 @@ local LINE_THICKNESS = 1.5
 local FADE_LIMIT = 0.8
 local MIN_LINE_ALPHA = 0x44
 local MIN_FILL_ALPHA = 0x08
-local LABEL_COLOR = { 0xD1, 0xD8, 0xDC }
 local BADGE_FONT_RATIO = 0.8
 local BADGE_PAD_X, BADGE_PAD_Y, BADGE_ROUNDING = 5, 2, 4
 
@@ -191,8 +190,9 @@ end
 ---@param z number
 ---@param text string
 ---@param rgb integer[] Badge color, { r, g, b }.
+---@param textRgb integer[] Text color, { r, g, b }.
 ---@param scale number? Size multiplier.
-function navmeshOverlay.badge(ctx, x, y, z, text, rgb, scale)
+function navmeshOverlay.badge(ctx, x, y, z, text, rgb, textRgb, scale)
     local px, py, w = clip(ctx.m, x, y, z)
     if w < NEAR then return end
 
@@ -206,8 +206,8 @@ function navmeshOverlay.badge(ctx, x, y, z, text, rgb, scale)
     local left, top = ctx.cx + sx * ctx.cx - textWidth / 2, ctx.cy - sy * ctx.cy - textHeight / 2
     local a = 255 * fade(ctx, w)
     ImGui.ImDrawListAddRectFilled(ctx.list, left - BADGE_PAD_X, top - BADGE_PAD_Y, left + textWidth + BADGE_PAD_X,
-        top + textHeight + BADGE_PAD_Y, pack(rgb[1], rgb[2], rgb[3], a * 0.85), BADGE_ROUNDING)
-    ImGui.ImDrawListAddText(ctx.list, ctx.fontSize * ratio, left, top, pack(LABEL_COLOR[1], LABEL_COLOR[2], LABEL_COLOR[3], a), text)
+        top + textHeight + BADGE_PAD_Y, pack(rgb[1], rgb[2], rgb[3], a), BADGE_ROUNDING)
+    ImGui.ImDrawListAddText(ctx.list, ctx.fontSize * ratio, left, top, pack(textRgb[1], textRgb[2], textRgb[3], a), text)
     ctx.shapes = ctx.shapes + 2
 end
 

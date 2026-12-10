@@ -128,6 +128,13 @@ function area:getOutlineParent()
     return self.object:ensureParentGroup()
 end
 
+---Height given to the markers of an outline this area creates.
+---@protected
+---@return number
+function area:getNewOutlineHeight()
+    return outlineConsumer.NEW_OUTLINE_HEIGHT
+end
+
 ---Builds a square outline group next to this area and binds it.
 ---@return element? outlineGroup
 function area:generateSquareOutline()
@@ -140,7 +147,7 @@ function area:generateSquareOutline()
     local areaChange = history.getElementChange(self.object)
     local outlineGroup = outlineConsumer.createMarkerGroup(self, parent, {
         offsets = outlineConsumer.getSquareOffsets(),
-        height = outlineConsumer.NEW_OUTLINE_HEIGHT
+        height = self:getNewOutlineHeight()
     })
 
     if not outlineGroup then return nil end
@@ -179,7 +186,7 @@ function area:addOutlinePoint(position)
         self:bindOutline(outlineGroup)
     end
 
-    local markerElement = outlineConsumer.addMarker(self, outlineGroup, position, outlineConsumer.NEW_OUTLINE_HEIGHT)
+    local markerElement = outlineConsumer.addMarker(self, outlineGroup, position, self:getNewOutlineHeight())
     if not markerElement then return nil end
 
     self:refreshOutline()
