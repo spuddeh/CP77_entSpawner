@@ -27,6 +27,10 @@ target_link_libraries(navtile_slab PRIVATE navtile)
 add_executable(navtile_cut test/navtile_cut.cpp)
 target_link_libraries(navtile_cut PRIVATE navtile)
 
+# Edits every tile buffer in a folder and checks the tile's own floor is kept: navtile_keep <folder>.
+add_executable(navtile_keep test/navtile_keep.cpp)
+target_link_libraries(navtile_keep PRIVATE navtile)
+
 # Builds tiles from made-up floors, cut-outs and links and checks them.
 add_executable(navbuild_test test/navbuild_test.cpp)
 target_link_libraries(navbuild_test PRIVATE navtile)

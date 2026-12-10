@@ -236,7 +236,8 @@ struct Floor {
   std::vector<std::array<P2, 3>> tris;
 };
 
-// One cell's triangles while they are being joined up.
+// One cell's triangles while they are being joined up. A triangle's areaId is a polygon's areaAndType
+// byte: one that came out of a game tile keeps its type, and new floor is type 0.
 struct Cell {
   struct V {
     double x, y, z;
@@ -419,7 +420,7 @@ void EmitCell(const std::pair<int, int> &key, Cell &cell, const std::vector<Link
     p.neis[0] = across(t.v[2], t.v[0]);
     p.neis[1] = across(t.v[1], t.v[2]);
     p.neis[2] = across(t.v[0], t.v[1]);
-    p.flags = FlagsFor(t.areaId);
+    p.flags = FlagsFor(t.areaId & 0x3F);
     p.vertCount = 3;
     p.areaAndType = t.areaId;
     tile.polys.push_back(p);
@@ -696,7 +697,7 @@ struct TileTri {
 std::vector<TileTri> GroundOf(const navtile::Tile &aTile) {
   std::vector<TileTri> out;
   for (const navtile::Poly &p : aTile.polys) {
-    if (p.Type() != 0 || p.vertCount != 3) {
+    if (p.Type() == 1 || p.vertCount != 3) {
       continue;
     }
     // Stored clockwise; the builder works counter-clockwise.
@@ -718,7 +719,7 @@ std::vector<TileTri> GroundOf(const navtile::Tile &aTile) {
       t.plane.b = (ux * wz - uz * wx) / det;
     }
     t.plane.c = t.z[0] - t.plane.a * t.tri.p[0].x - t.plane.b * t.tri.p[0].y;
-    t.areaId = p.Area();
+    t.areaId = p.areaAndType;
     out.push_back(t);
   }
   return out;
@@ -772,7 +773,7 @@ std::string CutTile(navtile::Tile &aTile, const std::vector<Area> &aCuts, const 
   double before = 0, after = 0;
   bool changed = false;
   for (const navtile::Poly &p : aTile.polys) {
-    if (p.Type() != 0 || p.vertCount != 3) {
+    if (p.Type() == 1 || p.vertCount != 3) {
       continue;
     }
     // Stored clockwise; the builder works counter-clockwise.
@@ -827,7 +828,7 @@ std::string CutTile(navtile::Tile &aTile, const std::vector<Area> &aCuts, const 
         if (std::fabs(y - y1) < kOnEdge) y = y1;
         t.v[j] = cell.Vertex(x, y, z);
       }
-      t.areaId = p.Area();
+      t.areaId = p.areaAndType;
       if (t.v[0] != t.v[1] && t.v[1] != t.v[2] && t.v[2] != t.v[0]) {
         cell.tris.push_back(t);
         after += areaOf(piece.p[0], piece.p[1], piece.p[2]);
