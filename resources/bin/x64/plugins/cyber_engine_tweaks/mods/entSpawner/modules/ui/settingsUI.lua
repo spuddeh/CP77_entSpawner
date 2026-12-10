@@ -1,4 +1,5 @@
 local style = require("modules/ui/style")
+local navmeshSettingsUI = require("modules/ui/navmeshSettingsUI")
 local about = require("modules/utils/core/about")
 local settings = require("modules/utils/core/settings")
 local field = require("modules/utils/ui/field")
@@ -51,6 +52,7 @@ local sectionIcons = {
     editing = IconGlyphs.AxisArrow,
     editorMode = IconGlyphs.Rotate3d,
     visualizers = IconGlyphs.HospitalMarker,
+    navmesh = IconGlyphs.VectorPolygon,
     appearance = IconGlyphs.PaletteOutline,
     misc = IconGlyphs.CogOutline,
     savingRecovery = IconGlyphs.ContentSaveCogOutline,
@@ -225,6 +227,7 @@ local settingsSectionSearchText = {
         "Exclude from cache reads",
         "base ent"
     }, " "),
+    navmesh = navmeshSettingsUI.searchText,
     about = table.concat({
         "About",
         "Version",
@@ -251,6 +254,7 @@ local topLevelSettingsSearchSections = {
     { "bindings" },
     { "editorMode" },
     { "visualizers" },
+    { "navmesh" },
     { "appearance" },
     { "misc" },
     { "savingRecovery" },
@@ -1571,6 +1575,11 @@ function settingsUI.draw(spawner)
         style.sectionHeaderEnd()
 
         ImGui.Dummy(0, 4 * style.viewSize)
+        ImGui.TreePop()
+    end
+
+    if drawSettingsTreeNode("navmesh", "Navmesh") then
+        navmeshSettingsUI.draw()
         ImGui.TreePop()
     end
 

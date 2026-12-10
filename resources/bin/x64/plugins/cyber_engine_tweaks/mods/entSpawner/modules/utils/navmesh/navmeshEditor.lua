@@ -10,6 +10,7 @@ local colors = require("modules/utils/navmesh/navmeshColors")
 local document = require("modules/utils/navmesh/navmeshDocument")
 local builder = require("modules/utils/navmesh/navmeshBuilder")
 local suggest = require("modules/utils/navmesh/navmeshSuggest")
+local viewer = require("modules/utils/navmesh/navmeshViewer")
 local settings = require("modules/utils/core/settings")
 local style = require("modules/ui/style")
 
@@ -21,15 +22,9 @@ navmeshEditor.tools = { select = "select", floor = "floor", cut = "cut", link = 
 ---Whether the viewport belongs to the navmesh editor.
 navmeshEditor.enabled = false
 ---@type string One of `navmeshEditor.tools`.
-navmeshEditor.tool = navmeshEditor.tools.floor
----Navmesh area id new floors get.
-navmeshEditor.surface = 3
----Whether new floors are pulled in by the width of a person.
-navmeshEditor.shrink = true
----Whether new links run both ways.
-navmeshEditor.twoWay = true
----Navmesh area id new links get.
-navmeshEditor.linkArea = 3
+navmeshEditor.tool = navmeshEditor.tools.suggest
+---Whether the loaded navmesh is shown while the editor is on.
+navmeshEditor.showLoaded = true
 ---Corners of the outline being drawn.
 ---@type table[]
 navmeshEditor.pending = {}
@@ -57,16 +52,16 @@ local SELECTED_COLOR = { 255, 255, 255 }
 
 ---The tools in toolbar order, with what each one's clicks do.
 navmeshEditor.toolList = {
-    { id = "select", icon = "CursorDefault", label = "Select",
-      hint = "Click a shape, a corner or a link end. Drag a corner to move it. Delete removes it. Right click clears the selection." },
+    { id = "suggest", icon = "AutoFix", label = "Auto fill",
+      hint = "Click ground that has no navmesh. The floor round it is drawn for you and linked to the navmesh beside it. Right click removes the last fill." },
     { id = "floor", icon = "VectorPolygon", label = "Floor",
       hint = "Click the corners of a floor. Right click undoes the last corner. Enter, or a click on the first corner, finishes." },
     { id = "cut", icon = "ContentCut", label = "Cut-out",
-      hint = "Click the corners of a hole in the floor. Right click undoes the last corner. Enter, or a click on the first corner, finishes." },
+      hint = "Click the corners of a hole in a floor you drew. Right click undoes the last corner. Enter, or a click on the first corner, finishes." },
     { id = "link", icon = "TransitConnectionVariant", label = "Link",
-      hint = "Click where the link starts, then where it ends. Right click undoes the first click." },
-    { id = "suggest", icon = "AutoFix", label = "Suggest",
-      hint = "Click the ground. The floor round it is measured and drawn for you, with cut-outs and links. Right click removes the last suggestion." }
+      hint = "Click where the link starts, then where it ends: either side of a doorway, the top and bottom of a ladder or a drop. Right click undoes the first click." },
+    { id = "select", icon = "CursorDefault", label = "Edit",
+      hint = "Click a shape, a corner or a link end. Drag a corner to move it. Delete removes it. Right click clears the selection." }
 }
 
 local dragging = false
@@ -105,7 +100,7 @@ function navmeshEditor.commitPending()
     if #navmeshEditor.pending < 3 then return end
 
     local kind = navmeshEditor.tool == navmeshEditor.tools.cut and "cut" or "floor"
-    local index = document.addShape(kind, navmeshEditor.pending, navmeshEditor.surface, navmeshEditor.shrink)
+    local index = document.addShape(kind, navmeshEditor.pending, settings.navmeshNewSurface, settings.navmeshNewShrink)
     navmeshEditor.pending = {}
     navmeshEditor.selected = { shape = index }
 end
@@ -238,7 +233,7 @@ local function updateLinkTool(clicked, undo)
         if not navmeshEditor.linkStart then
             navmeshEditor.linkStart = navmeshEditor.cursor
         else
-            local index = document.addLink(navmeshEditor.linkStart, navmeshEditor.cursor, navmeshEditor.twoWay, navmeshEditor.linkArea)
+            local index = document.addLink(navmeshEditor.linkStart, navmeshEditor.cursor, settings.navmeshNewTwoWay, settings.navmeshNewLinkArea)
             navmeshEditor.linkStart = nil
             navmeshEditor.selected = { link = index }
         end
@@ -354,12 +349,11 @@ local function drawToolbar()
         style.tooltip("On: fly round with World Builder's editor camera.\nOff: draw from first person, where V stands.")
         ImGui.SameLine()
 
-        local _, shown = style.toggleButton(IconGlyphs.EyeOutline .. " Loaded navmesh##wbNavmeshShow", settings.navmeshShow)
+        local _, shown = style.toggleButton(IconGlyphs.EyeOutline .. " Show navmesh##wbNavmeshShow", navmeshEditor.showLoaded)
         if shown then
-            settings.navmeshShow = not settings.navmeshShow
-            settings.save()
+            navmeshEditor.showLoaded = not navmeshEditor.showLoaded
         end
-        style.tooltip("Draw the navmesh the game has loaded round you, yours included.")
+        style.tooltip("Draw the navmesh the game has loaded round you, so the gaps are easy to see. What you drew is always drawn.")
         ImGui.SameLine()
 
         if ImGui.Button(IconGlyphs.ExitToApp .. " Exit##wbNavmeshExit") then
@@ -463,6 +457,7 @@ local function frame(overlayOpen)
         end
     end
 
+    viewer.forceShown = navmeshEditor.enabled and navmeshEditor.showLoaded
     if not navmeshEditor.enabled then return end
 
     if overlayOpen then
@@ -487,6 +482,7 @@ function navmeshEditor.onDraw(overlayOpen)
     local ok, err = pcall(frame, overlayOpen)
     if not ok then
         navmeshEditor.enabled = false
+        viewer.forceShown = false
         suggest.cancel()
         suggest.status = "The navmesh editor stopped on an error: " .. tostring(err)
         print("[World Builder] navmesh editor: " .. tostring(err))

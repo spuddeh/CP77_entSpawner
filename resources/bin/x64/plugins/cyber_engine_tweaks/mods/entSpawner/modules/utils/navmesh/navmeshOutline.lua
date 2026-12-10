@@ -422,12 +422,12 @@ end
 ---@class navmeshOutlineResult
 ---@field floors table[] Each `{ points = { {x, y, z}, ... } }`, smallest first.
 ---@field cuts table[] Each `{ points = ... }`.
----@field links table[] Each `{ from = {x, y, z}, to = {x, y, z}, twoWay = boolean }`, `from` the higher end.
+---@field links table[] Each `{ from = {x, y, z}, to = {x, y, z}, twoWay = boolean, area = integer }`. A ledge link is a jump (12) from the higher end; a join (3) runs from the new floor to navmesh that is already there.
 ---@field dropped integer Patches left out for being too small.
 
 ---Makes floors, cut-outs and links from walkable cells.
 ---@param cells table<integer, { i: integer, j: integer, z: number, nx: number, ny: number, nz: number }> Keyed by `navmeshOutline.key`.
----@param ledges table[] Each `{ a = cellKey, az = height, b = cellKey, bz = height }`: two neighbouring cells with a drop between them. The cells need not be in `cells`.
+---@param ledges table[] Each `{ a = cellKey, az = height, b = cellKey, bz = height }`: two neighbouring cells with a drop between them. The cells need not be in `cells`. With `to = {x, y, z}` in place of `b` it is a join from cell `a` to that point.
 ---@param opts navmeshOutlineOptions
 ---@return navmeshOutlineResult
 function navmeshOutline.build(cells, ledges, opts)
@@ -533,14 +533,34 @@ function navmeshOutline.build(cells, ledges, opts)
         return best
     end
 
+    local function centre(k)
+        local cell = cells[k]
+        return { x = opts.originX + cell.i * step, y = opts.originY + cell.j * step, z = cell.z }
+    end
+
+    -- Candidates grouped by the two things they connect, each with both ends as world points.
     local groups = {}
+    local function add(name, candidate)
+        groups[name] = groups[name] or {}
+        table.insert(groups[name], candidate)
+    end
+
     for _, ledge in ipairs(ledges) do
-        local a, b = nearestKept(ledge.a, ledge.az), nearestKept(ledge.b, ledge.bz)
-        if a and b and label[a] ~= label[b] then
-            if cells[a].z < cells[b].z then a, b = b, a end
-            local name = label[a] .. ">" .. label[b]
-            groups[name] = groups[name] or {}
-            table.insert(groups[name], { a = a, b = b })
+        if ledge.to then
+            -- A join: one end is a measured cell, the other a point on navmesh that is already there.
+            local a = nearestKept(ledge.a, ledge.az)
+            if a then
+                add(label[a] .. ">existing", { order = a, from = centre(a), to = ledge.to, twoWay = true, area = 3 })
+            end
+        else
+            local a, b = nearestKept(ledge.a, ledge.az), nearestKept(ledge.b, ledge.bz)
+            if a and b and label[a] ~= label[b] then
+                if cells[a].z < cells[b].z then a, b = b, a end
+                add(label[a] .. ">" .. label[b], {
+                    order = a, from = centre(a), to = centre(b),
+                    twoWay = cells[a].z - cells[b].z <= opts.twoWayHeight, area = 12
+                })
+            end
         end
     end
 
@@ -548,25 +568,25 @@ function navmeshOutline.build(cells, ledges, opts)
     for name in pairs(groups) do names[#names + 1] = name end
     table.sort(names)
 
-    local perLink = math.max(1, math.floor(opts.linkSpacing / step))
+    -- One link per stretch: a candidate is taken when no taken one of its group is within the spacing.
     for _, name in ipairs(names) do
         local group = groups[name]
-        table.sort(group, function(p, q) return p.a < q.a end)
+        table.sort(group, function(p, q) return p.order < q.order end)
 
-        local index = math.ceil(math.min(perLink, #group) / 2)
-        local used = {}
-        while index <= #group do
-            local pair = group[index]
-            if not used[pair.a .. ">" .. pair.b] then
-                used[pair.a .. ">" .. pair.b] = true
-                local high, low = cells[pair.a], cells[pair.b]
-                result.links[#result.links + 1] = {
-                    from = { x = opts.originX + high.i * step, y = opts.originY + high.j * step, z = high.z },
-                    to = { x = opts.originX + low.i * step, y = opts.originY + low.j * step, z = low.z },
-                    twoWay = high.z - low.z <= opts.twoWayHeight
-                }
+        local taken = {}
+        for _, candidate in ipairs(group) do
+            local free = true
+            for _, other in ipairs(taken) do
+                local dx, dy = candidate.from.x - other.from.x, candidate.from.y - other.from.y
+                if dx * dx + dy * dy < opts.linkSpacing * opts.linkSpacing then
+                    free = false
+                    break
+                end
             end
-            index = index + perLink
+            if free then
+                taken[#taken + 1] = candidate
+                result.links[#result.links + 1] = { from = candidate.from, to = candidate.to, twoWay = candidate.twoWay, area = candidate.area }
+            end
         end
     end
 

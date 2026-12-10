@@ -16,7 +16,7 @@ local BADGE_PAD_X, BADGE_PAD_Y, BADGE_ROUNDING = 5, 2, 4
 -- Anything nearer the camera plane than this is clipped away, in metres.
 local NEAR = 0.08
 
--- Shapes drawn in one frame before the rest are skipped.
+-- Shapes one frame draws without a budget set by `navmeshOverlay.budget`.
 local MAX_SHAPES = 9000
 
 -- Metres ahead of the camera of the point that measures the projection's scale.
@@ -107,8 +107,17 @@ function navmeshOverlay.begin(fadeNear, fadeFar)
         fadeNear = fadeNear,
         fadeSpan = math.max(fadeFar - fadeNear, 0.01),
         fontSize = ImGui.GetFontSize(),
-        shapes = 0
+        shapes = 0,
+        limit = MAX_SHAPES
     }
+end
+
+---Lets the calls that follow draw up to `count` more shapes. Each kind of shape gets its own
+---share, so a screen full of one kind cannot use up the frame and leave the next kind undrawn.
+---@param ctx navmeshOverlayContext
+---@param count integer
+function navmeshOverlay.budget(ctx, count)
+    ctx.limit = ctx.shapes + count
 end
 
 ---Ends the frame started by `begin`.
@@ -129,7 +138,7 @@ function navmeshOverlay.lines(ctx, flat, rgb, alpha, thickness)
     thickness = thickness or LINE_THICKNESS
 
     for i = 1, #flat - 5, 6 do
-        if ctx.shapes >= MAX_SHAPES then return end
+        if ctx.shapes >= ctx.limit then return end
 
         local x1, y1, w1 = clip(m, flat[i], flat[i + 1], flat[i + 2])
         local x2, y2, w2 = clip(m, flat[i + 3], flat[i + 4], flat[i + 5])
@@ -164,7 +173,7 @@ function navmeshOverlay.triangles(ctx, flat, rgb, alpha)
     local r, g, b = rgb[1], rgb[2], rgb[3]
 
     for i = 1, #flat - 8, 9 do
-        if ctx.shapes >= MAX_SHAPES then return end
+        if ctx.shapes >= ctx.limit then return end
 
         local x1, y1, w1 = clip(m, flat[i], flat[i + 1], flat[i + 2])
         local x2, y2, w2 = clip(m, flat[i + 3], flat[i + 4], flat[i + 5])

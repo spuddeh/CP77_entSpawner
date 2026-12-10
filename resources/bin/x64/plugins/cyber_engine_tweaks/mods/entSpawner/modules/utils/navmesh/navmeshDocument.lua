@@ -121,7 +121,7 @@ function navmeshDocument.addLink(from, to, twoWay, area)
 end
 
 ---Adds a set of proposed floors, cut-outs and links as one batch, so it can be removed as one.
----@param proposal { floors: table[], cuts: table[], links: table[] } Each floor and cut has `points`; each link `from`, `to`, `twoWay`.
+---@param proposal { floors: table[], cuts: table[], links: table[] } Each floor and cut has `points`; each link `from`, `to`, `twoWay` and `area`.
 function navmeshDocument.addBatch(proposal)
     local batch = 1
     for _, shape in ipairs(navmeshDocument.shapes) do batch = math.max(batch, (shape.batch or 0) + 1) end
@@ -135,7 +135,7 @@ function navmeshDocument.addBatch(proposal)
         table.insert(navmeshDocument.shapes, { kind = "cut", surface = 3, shrink = false, points = cut.points, batch = batch })
     end
     for _, link in ipairs(proposal.links) do
-        table.insert(navmeshDocument.links, { from = link.from, to = link.to, twoWay = link.twoWay, radius = 0.5, area = 12, batch = batch })
+        table.insert(navmeshDocument.links, { from = link.from, to = link.to, twoWay = link.twoWay, radius = 0.5, area = link.area or 12, batch = batch })
     end
 
     navmeshDocument.touch()

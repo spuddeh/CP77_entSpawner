@@ -1,10 +1,12 @@
----Measures the ground round a clicked point with raycasts and proposes floors, cut-outs and links
----for it. The measuring is spread over frames; the proposal is added to the navmesh file as
----ordinary shapes the user can then edit.
+---Measures the ground round a clicked point with raycasts and fills the parts with no navmesh:
+---floors, cut-outs, links at ledges and links onto the navmesh that is already there. The measuring
+---is spread over frames; the result is added to the navmesh file as ordinary shapes the user can
+---then edit.
 
 local editor = require("modules/utils/editor/editor")
 local document = require("modules/utils/navmesh/navmeshDocument")
 local outline = require("modules/utils/navmesh/navmeshOutline")
+local settings = require("modules/utils/core/settings")
 
 local navmeshSuggest = {}
 
@@ -12,18 +14,6 @@ local navmeshSuggest = {}
 navmeshSuggest.running = false
 ---One line for the user: progress, the result, or why nothing was made.
 navmeshSuggest.status = ""
-
----@class navmeshSuggestOptions
-navmeshSuggest.options = {
-    ---How far from the click the ground is measured, metres.
-    radius = 10,
-    ---The highest ledge that gets a link, metres.
-    maxDrop = 3,
-    ---Patches smaller than this are left out, square metres.
-    minArea = 2,
-    ---Whether ledges get links.
-    links = true
-}
 
 -- Side of a measured cell, metres: the width a person needs from a wall.
 local STEP = 0.3
@@ -41,6 +31,8 @@ local FRAME_BUDGET = 0.006
 local MAX_CELLS = 30000
 -- The collision a person walks on and into.
 local COLLISION_GROUP = "PlayerBlocker"
+-- How far (metres) a cell may be from navmesh and still count as having it.
+local ON_NAVMESH = { 0.1, 0.1, 0.5 }
 
 local SIDES = { { 1, 0 }, { 0, 1 }, { -1, 0 }, { 0, -1 } }
 
@@ -54,6 +46,12 @@ local function cast(x1, y1, z1, x2, y2, z2)
         return hit.position, hit.normal
     end
     return nil, nil
+end
+
+---Whether the game's navmesh already covers a point.
+local function hasNavmesh(x, y, z)
+    return Game.GetAINavigationSystem():IsPointOnNavmesh(GetPlayer(), Vector4.new(x, y, z, 1),
+        Vector4.new(ON_NAVMESH[1], ON_NAVMESH[2], ON_NAVMESH[3], 1)) == true
 end
 
 local function edgeKey(a, b)
@@ -92,7 +90,8 @@ local function expand(k)
                     stands = false
                 end
                 if stands then
-                    other = { i = ni, j = nj, z = position.z, nx = normal.x, ny = normal.y, nz = normal.z }
+                    other = { i = ni, j = nj, z = position.z, nx = normal.x, ny = normal.y, nz = normal.z,
+                        covered = s.skipExisting and hasNavmesh(bx, by, position.z) }
                     s.cells[nk] = other
                     s.count = s.count + 1
                     s.queue[#s.queue + 1] = nk
@@ -116,9 +115,14 @@ local function expand(k)
     end
 end
 
----The cells a person's centre can be on: every way to the eight cells round them is open.
+---The cells a person's centre can be on that still need navmesh: every way to the eight cells
+---round them is open, and the game's navmesh does not cover them. Also the places where such a
+---cell sits beside one the navmesh covers.
+---@return table kept
+---@return table[] joins
+---@return integer covered
 local function standable(s)
-    local kept = {}
+    local kept, joins, covered = {}, {}, 0
 
     local function open(a, b)
         return s.edges[edgeKey(a, b)] == true
@@ -135,10 +139,25 @@ local function standable(s)
                 ok = ok and open(outline.key(cell.i + di, cell.j), corner) and open(outline.key(cell.i, cell.j + dj), corner)
             end
         end
-        if ok then kept[k] = cell end
+
+        if ok and cell.covered then
+            covered = covered + 1
+        elseif ok then
+            kept[k] = cell
+            for _, side in ipairs(SIDES) do
+                local near = s.cells[outline.key(cell.i + side[1], cell.j + side[2])]
+                if near and near.covered then
+                    -- The far end stands a cell further onto the navmesh when it reaches that far.
+                    local far = s.cells[outline.key(cell.i + 2 * side[1], cell.j + 2 * side[2])]
+                    local target = (far and far.covered) and far or near
+                    joins[#joins + 1] = { a = k, az = cell.z,
+                        to = { x = s.ox + target.i * STEP, y = s.oy + target.j * STEP, z = target.z } }
+                end
+            end
+        end
     end
 
-    return kept
+    return kept, joins, covered
 end
 
 local function finish()
@@ -146,23 +165,30 @@ local function finish()
     state = nil
     navmeshSuggest.running = false
 
-    local options = navmeshSuggest.options
-    local result = outline.build(standable(s), options.links and s.ledges or {}, {
+    local kept, joins, covered = standable(s)
+    local candidates = {}
+    if settings.navmeshFillLinks then
+        for _, ledge in ipairs(s.ledges) do candidates[#candidates + 1] = ledge end
+        for _, join in ipairs(joins) do candidates[#candidates + 1] = join end
+    end
+
+    local result = outline.build(kept, candidates, {
         step = STEP, originX = s.ox, originY = s.oy,
         sameFacing = 0.985, planeTolerance = 0.12,
-        minArea = options.minArea, simplify = 0.75,
+        minArea = settings.navmeshFillMinArea, simplify = 0.75,
         linkSpacing = 3, twoWayHeight = 1
     })
 
     if #result.floors == 0 then
-        navmeshSuggest.status = "Nothing wide enough for a person to walk was found there."
+        navmeshSuggest.status = covered > 0
+            and "This ground already has navmesh, so there was nothing to fill."
+            or "Nothing wide enough for a person to walk was found there."
         return
     end
 
     document.addBatch(result)
-    navmeshSuggest.status = string.format("Added %d floors, %d cut-outs and %d links.%s Right click removes them.",
-        #result.floors, #result.cuts, #result.links,
-        result.dropped > 0 and string.format(" %d patches too small to matter were left out.", result.dropped) or "")
+    navmeshSuggest.status = string.format("Added %d floors, %d cut-outs and %d links. Right click removes them.",
+        #result.floors, #result.cuts, #result.links)
 end
 
 ---Starts measuring round a point on the ground.
@@ -179,13 +205,14 @@ function navmeshSuggest.start(seed)
         return
     end
 
-    local options = navmeshSuggest.options
     local first = outline.key(0, 0)
     state = {
         ox = seed.x, oy = seed.y,
-        radiusCells = math.floor(options.radius / STEP),
-        maxDrop = options.maxDrop,
-        cells = { [first] = { i = 0, j = 0, z = position.z, nx = normal.x, ny = normal.y, nz = normal.z } },
+        radiusCells = math.floor(settings.navmeshFillReach / STEP),
+        maxDrop = settings.navmeshFillMaxDrop,
+        skipExisting = settings.navmeshFillSkipExisting,
+        cells = { [first] = { i = 0, j = 0, z = position.z, nx = normal.x, ny = normal.y, nz = normal.z,
+            covered = settings.navmeshFillSkipExisting and hasNavmesh(seed.x, seed.y, position.z) } },
         count = 1, edges = {}, ledges = {}, queue = { first }, head = 1
     }
     navmeshSuggest.running = true
