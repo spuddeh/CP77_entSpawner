@@ -339,6 +339,44 @@ std::string RemoveBuilt() {
   return failed == 0 ? "ok" : "fail: " + std::to_string(failed) + " tiles would not leave the mesh";
 }
 
+std::string RestoreGame() {
+  std::lock_guard guard(s_mutex);
+  int restored = 0, failed = 0;
+  Engine::ExclusiveLock lock;
+  std::vector<Held> standIns;
+  for (auto it = s_held.begin(); it != s_held.end();) {
+    const bool edited = it->layer == 0 && !it->standIn && !it->built && !it->original.empty();
+    void *navmesh = edited && lock.Held() ? Engine::Navmesh(it->agent) : nullptr;
+    const void *tile = navmesh ? Find(navmesh, *it) : nullptr;
+    if (!tile) {
+      ++it;
+      continue;
+    }
+    if (Engine::RemoveTile(navmesh, Engine::TileRef(navmesh, tile)) & 0x80000000U) {
+      ++failed;
+      ++it;
+      continue;
+    }
+    Held standIn{std::make_unique<uint8_t[]>(it->original.size()), it->agent, it->x, it->y, it->layer, it->original, true};
+    standIn.size = it->original.size();
+    std::memcpy(standIn.buffer.get(), it->original.data(), it->original.size());
+    uint64_t ref = 0;
+    if (Engine::AddTile(navmesh, standIn.buffer.get(), static_cast<int32_t>(it->original.size()), &ref) & 0x80000000U) {
+      ++failed;
+    } else {
+      ++restored;
+      standIns.push_back(std::move(standIn));
+    }
+    it = s_held.erase(it);
+  }
+  for (Held &standIn : standIns) {
+    s_held.push_back(std::move(standIn));
+  }
+  char text[100];
+  snprintf(text, sizeof(text), "%s game tiles put back %d, failed %d", failed == 0 ? "ok" : "fail", restored, failed);
+  return text;
+}
+
 std::vector<GameTile> EditedGameTiles() {
   std::lock_guard guard(s_mutex);
   std::vector<GameTile> out;

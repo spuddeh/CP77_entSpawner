@@ -11,6 +11,7 @@ local document = require("modules/utils/navmesh/navmeshDocument")
 local builder = require("modules/utils/navmesh/navmeshBuilder")
 local suggest = require("modules/utils/navmesh/navmeshSuggest")
 local viewer = require("modules/utils/navmesh/navmeshViewer")
+local walkTest = require("modules/utils/navmesh/navmeshWalkTest")
 local settings = require("modules/utils/core/settings")
 local style = require("modules/ui/style")
 
@@ -100,6 +101,11 @@ local dragging = false
 local toolbarHovered = false
 local dragRebuildAt = 0
 local builtRevision = -1
+local builtAt = nil
+local retryAt = 0
+-- Seconds between checks of whether the file needs building again, and how far (metres) the
+-- player moves before it is.
+local RETRY_SECONDS, REBUILD_DISTANCE = 3, 25
 local opened = false
 
 ---@return boolean
@@ -265,7 +271,12 @@ local function updateLinkTool(clicked, undo)
         if not navmeshEditor.linkStart then
             navmeshEditor.linkStart = navmeshEditor.cursor
         else
-            local index = document.addLink(navmeshEditor.linkStart, navmeshEditor.cursor, settings.navmeshNewTwoWay, settings.navmeshNewLinkArea)
+            -- A link with neither end on drawn floor has no tile of this file to live in: it goes
+            -- into the game's own, as the game's links do.
+            local start, finish = navmeshEditor.linkStart, navmeshEditor.cursor
+            local onDrawn = Game.WBNavProbe(Vector4.new(start.x, start.y, start.z, 1), 0):find("  tool  ", 1, true)
+                or Game.WBNavProbe(Vector4.new(finish.x, finish.y, finish.z, 1), 0):find("  tool  ", 1, true)
+            local index = document.addLink(start, finish, settings.navmeshNewTwoWay, settings.navmeshNewLinkArea, onDrawn == nil)
             navmeshEditor.linkStart = nil
             navmeshEditor.selected = { link = index }
         end
@@ -480,10 +491,25 @@ local function frame(overlayOpen)
 
     document.tick()
     suggest.tick()
+    walkTest.tick()
+
+    -- The game's tiles come and go as the player moves, and a link can only be put in one that is
+    -- loaded: a build that could not place everything is tried again, and so is one made far from here.
+    local now = os.clock()
+    if builtRevision == document.revision and now >= retryAt and #document.links > 0 then
+        retryAt = now + RETRY_SECONDS
+        local position = GetPlayer():GetWorldPosition()
+        local moved = builtAt and math.sqrt((position.x - builtAt.x) ^ 2 + (position.y - builtAt.y) ^ 2) or 0
+        if (builder.last and not builder.last.ok) or moved > REBUILD_DISTANCE then
+            builtRevision = -1
+        end
+    end
 
     if document.revision ~= builtRevision and builder.available() then
         builtRevision = document.revision
-        if #document.shapes > 0 or builder.last then
+        local position = GetPlayer():GetWorldPosition()
+        builtAt = { x = position.x, y = position.y }
+        if #document.shapes > 0 or #document.links > 0 or builder.last then
             builder.build(document)
             if navmeshEditor.onBuilt then navmeshEditor.onBuilt() end
         end

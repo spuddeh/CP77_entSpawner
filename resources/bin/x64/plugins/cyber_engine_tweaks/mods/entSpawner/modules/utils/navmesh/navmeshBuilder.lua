@@ -9,6 +9,10 @@ local CELLS_PER_RESOURCE = 5
 
 local resourceTable = nil
 
+-- The flags the game gives a link's stand-in polygon, by area: elevators 2, ladders and jumps 0,
+-- every other 3.
+local POLY_FLAGS = { [14] = 2, [11] = 0, [12] = 0 }
+
 local navmeshBuilder = {}
 
 ---@class navmeshBuildResult
@@ -66,12 +70,19 @@ function navmeshBuilder.build(document)
         end
     end
 
+    -- A link marked for the game's navmesh goes into the game's own tile, as the game's links do;
+    -- the others go into the tiles built from the floors.
+    local gameLinks = {}
     for index, link in ipairs(document.links) do
-        for _, value in ipairs({ link.from.x, link.from.y, link.from.z, link.to.x, link.to.y, link.to.z,
-            link.twoWay and 1 or 0, link.radius or 0.5, link.area or 3 }) do
-            table.insert(links, value)
+        if link.gameTile then
+            table.insert(gameLinks, { index = index, link = link })
+        else
+            for _, value in ipairs({ link.from.x, link.from.y, link.from.z, link.to.x, link.to.y, link.to.z,
+                link.twoWay and 1 or 0, link.radius or 0.5, link.area or 3 }) do
+                table.insert(links, value)
+            end
+            table.insert(linkNames, string.format("Link %d", index))
         end
-        table.insert(linkNames, string.format("Link %d", index))
     end
 
     local lines = Game.WBNavBuild(areas, areaNames, links, linkNames, document.name or "")
@@ -80,6 +91,20 @@ function navmeshBuilder.build(document)
 
     for index = 2, #lines do
         table.insert(result.issues, lines[index])
+    end
+
+    -- The game's tiles are put back first, so the links are added once however often this runs.
+    Game.WBNavRestoreGame()
+    for _, entry in ipairs(gameLinks) do
+        local link = entry.link
+        local area = link.area or 3
+        local answer = Game.WBNavLinkVanilla(
+            Vector4.new(link.from.x, link.from.y, link.from.z, 1), Vector4.new(link.to.x, link.to.y, link.to.z, 1),
+            link.radius or 1, link.twoWay == true, area, POLY_FLAGS[area] or 3)
+        if answer:sub(1, 2) ~= "ok" then
+            result.ok = false
+            table.insert(result.issues, string.format("Link %d could not be put in the game's navmesh: %s", entry.index, answer))
+        end
     end
 
     navmeshBuilder.last = result

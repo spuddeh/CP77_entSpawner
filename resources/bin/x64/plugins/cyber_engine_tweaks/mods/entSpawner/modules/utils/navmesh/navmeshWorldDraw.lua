@@ -10,8 +10,10 @@ local PREFIXES = { "WBNavDraw" }
 local CHANNEL = "wb_navmesh"
 -- Shapes stay until cleared; the viewer clears and sends them again on every read of the mesh.
 local SECONDS = 3600
--- Line widths in metres; 0 is the renderer's thinnest line.
-local OUTLINE_WIDTH, INNER_WIDTH, LINK_WIDTH = 0.015, 0, 0.02
+-- Line widths in metres; 0 is the renderer's thinnest line, one pixel at any distance.
+local OUTLINE_WIDTH, INNER_WIDTH, LINK_WIDTH = 0, 0, 0.006
+-- World text is this many times the label size setting, which is tuned for the flat badges.
+local TEXT_SCALE = 2.5
 -- Everything is drawn this far (metres) above the navmesh, which lies on the collision and so
 -- sits at or just under the floor that is seen.
 local LIFT = 0.05
@@ -88,7 +90,7 @@ end
 ---@param rgb integer[]
 ---@param scale number
 function navmeshWorldDraw.text(position, text, rgb, scale)
-    Game[prefix .. "_Text"](position, text, color(rgb, 255), SECONDS, CHANNEL, scale)
+    Game[prefix .. "_Text"](position, text, color(rgb, 255), SECONDS, CHANNEL, scale * TEXT_SCALE)
 end
 
 return navmeshWorldDraw

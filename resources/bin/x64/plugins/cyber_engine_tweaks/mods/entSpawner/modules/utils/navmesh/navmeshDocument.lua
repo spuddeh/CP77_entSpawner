@@ -20,6 +20,7 @@ local FOLDER = "data/navmesh/"
 ---@field twoWay boolean
 ---@field radius number
 ---@field area integer Navmesh area id of the link: 3 join, 10 door, 11 ladder, 12 jump, 14 elevator.
+---@field gameTile boolean? The link goes into the game's own navmesh tile, as the game's links do, not into a tile built from drawn floor.
 
 ---The open document.
 navmeshDocument.name = "navmesh"
@@ -113,9 +114,10 @@ end
 ---@param to table { x, y, z }
 ---@param twoWay boolean
 ---@param area integer
+---@param gameTile boolean? Put it in the game's own tile.
 ---@return integer index
-function navmeshDocument.addLink(from, to, twoWay, area)
-    table.insert(navmeshDocument.links, { from = from, to = to, twoWay = twoWay, radius = 0.5, area = area })
+function navmeshDocument.addLink(from, to, twoWay, area, gameTile)
+    table.insert(navmeshDocument.links, { from = from, to = to, twoWay = twoWay, radius = 1, area = area, gameTile = gameTile == true })
     navmeshDocument.touch()
     return #navmeshDocument.links
 end

@@ -131,6 +131,14 @@ local function drawSelected()
             navmeshDocument.touch()
         end
         style.tooltip("On: NPCs can take the link in both directions.\nOff: only from its first end to its second, as for a drop.")
+
+        local gameTile
+        gameTile, toggled = ImGui.Checkbox("In the game's own navmesh##navmeshSelected", link.gameTile == true)
+        if toggled then
+            link.gameTile = gameTile
+            navmeshDocument.touch()
+        end
+        style.tooltip("On: the link is added to the game's navmesh where it starts, the way the game's own doors and jumps are. Use it between two places the game already has navmesh.\nOff: the link lives with floor you drew, so one of its ends has to be on that floor.")
     end
 end
 
@@ -152,8 +160,9 @@ local function drawList()
         end
         for index, link in ipairs(links) do
             ImGui.PushID(#shapes + index)
-            local label = string.format("%s Link %d  (%s, %s)", IconGlyphs.TransitConnectionVariant, index,
-                linkLabels[indexOf(linkAreaIds, link.area) + 1], link.twoWay and "two-way" or "one-way")
+            local label = string.format("%s Link %d  (%s, %s%s)", IconGlyphs.TransitConnectionVariant, index,
+                linkLabels[indexOf(linkAreaIds, link.area) + 1], link.twoWay and "two-way" or "one-way",
+                link.gameTile and ", in the game's navmesh" or "")
             local issue = navmeshEditor.linkIssues[index]
             if issue then
                 label = IconGlyphs.AlertOutline .. " " .. label
@@ -217,6 +226,7 @@ navmeshUI.document = navmeshDocument
 navmeshUI.suggest = navmeshSuggest
 navmeshUI.viewer = viewer
 navmeshUI.builder = navmeshBuilder
+navmeshUI.walk = require("modules/utils/navmesh/navmeshWalkTest")
 
 -- A build changes the live mesh, so the viewer reads it again.
 navmeshEditor.onBuilt = viewer.refresh
