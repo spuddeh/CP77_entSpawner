@@ -3,6 +3,7 @@
 
 local settings = require("modules/utils/core/settings")
 local overlay = require("modules/utils/navmesh/navmeshOverlay")
+local worldDraw = require("modules/utils/navmesh/navmeshWorldDraw")
 local colors = require("modules/utils/navmesh/navmeshColors")
 
 local navmeshViewer = {}
@@ -122,16 +123,61 @@ local function linkShape(a, b, twoWay)
     return flat
 end
 
+---Whether the mesh is drawn in the world by the game's renderer, not flat on the screen.
+---@return boolean
+local function inWorld()
+    return settings.navmeshDrawFlat ~= true and worldDraw.backend() ~= nil
+end
+
+-- How far each point is moved toward the camera when drawn in the world, as a share of its
+-- distance. A line lying exactly on a surface wins and loses the depth test on alternate frames.
+local WORLD_BIAS = 0.01
+
+local function toPoints(flat)
+    local points = {}
+    for i = 1, #flat - 2, 3 do
+        points[#points + 1] = Vector4.new(flat[i], flat[i + 1], flat[i + 2], 1)
+    end
+    return points
+end
+
 local function clear()
     scene = { groups = {}, links = {}, labels = {} }
     navmeshViewer.legend = {}
+    worldDraw.clear()
+end
+
+---Sends the scene to the game's renderer once; it stays until the next clear.
+local function sendToWorld()
+    local labelText = colors.get("labelText")
+    worldDraw.begin()
+    for index, group in ipairs(scene.groups) do
+        local id = index - 1
+        if group.fill then worldDraw.triangles(Game.WBNavViewPoints(id, KIND_FILL), group.rgb, settings.navmeshFillOpacity * 255) end
+        if group.inner then worldDraw.lines(Game.WBNavViewPoints(id, KIND_INNER), group.rgb, settings.navmeshInnerOpacity * 255, "inner") end
+        worldDraw.lines(Game.WBNavViewPoints(id, KIND_OUTER), group.rgb, 255, "outline")
+    end
+    for _, link in ipairs(scene.links) do
+        worldDraw.lines(toPoints(link.flat), link.rgb, 255, "link")
+        if settings.navmeshLabels then
+            worldDraw.text(Vector4.new(link.x, link.y, link.z, 1), link.text, labelText, settings.navmeshLabelScale)
+        end
+    end
+    for _, label in ipairs(scene.labels) do
+        worldDraw.text(Vector4.new(label.x, label.y, label.z, 1), label.text, labelText, settings.navmeshLabelScale)
+    end
 end
 
 ---Reads the mesh round a position and rebuilds what is drawn.
 ---@param pos Vector4
 local function build(pos)
+    local world = inWorld()
+    local eye = pos
+    if world then
+        eye = GetPlayer():GetFPPCameraComponent():GetLocalToWorld():GetTranslation()
+    end
     local keys = Game.WBNavViewBuild(pos, settings.navmeshRadius, settings.navmeshHeight, settings.navmeshAgent,
-        settings.navmeshColorBy, pos, 0)
+        settings.navmeshColorBy, eye, world and WORLD_BIAS or 0)
     clear()
     navmeshViewer.summary = keys[1] or ""
 
@@ -170,6 +216,8 @@ local function build(pos)
             table.insert(scene.labels, { x = points[i].x, y = points[i].y, z = points[i].z, text = texts[i], rgb = rgb })
         end
     end
+
+    if world then sendToWorld() end
 end
 
 ---Everything a rebuild depends on, as one string: a change in it means the mesh is read again.
@@ -179,7 +227,7 @@ local function settingsKey()
         settings.navmeshAgent, settings.navmeshRadius, settings.navmeshHeight, settings.navmeshColorBy,
         tostring(settings.wireframeColorStyle),
         tostring(settings.navmeshFill), tostring(settings.navmeshInnerEdges), tostring(settings.navmeshLabels),
-        tostring(settings.navmeshLinks)
+        tostring(settings.navmeshLinks), tostring(settings.navmeshDrawFlat)
     }, "|")
 end
 
@@ -196,6 +244,9 @@ end
 local FILL_BUDGET, INNER_BUDGET, OUTLINE_BUDGET, LINK_BUDGET = 3000, 2500, 5000, 1000
 
 local function draw()
+    -- In the world the game draws what build() sent; there is nothing to do each frame.
+    if inWorld() then return end
+
     local ctx = overlay.begin(settings.navmeshRadius * 0.5, settings.navmeshRadius)
     if not ctx then return end
 
