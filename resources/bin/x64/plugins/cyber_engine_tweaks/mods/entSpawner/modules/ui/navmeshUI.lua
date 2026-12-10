@@ -82,7 +82,7 @@ local SURFACE_TOOLTIPS = {
     "Where crowds walk.",
     "Steps and ramps between floors.",
     "Open ground, such as dirt and grass.",
-    "The game marks low spaces with this, where there is no room to stand. People and drones do not path over it.",
+    "For low spaces the player crouches through. The GPS line crosses it; people and drones do not.",
     "A flat layer in the air for drones to fly along."
 }
 
