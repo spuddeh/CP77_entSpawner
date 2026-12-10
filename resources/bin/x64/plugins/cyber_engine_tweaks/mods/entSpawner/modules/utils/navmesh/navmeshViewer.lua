@@ -3,6 +3,7 @@
 
 local settings = require("modules/utils/core/settings")
 local overlay = require("modules/utils/navmesh/navmeshOverlay")
+local colors = require("modules/utils/navmesh/navmeshColors")
 
 local navmeshViewer = {}
 
@@ -21,19 +22,6 @@ local AREA_NAMES = {
     [10] = "Door", [11] = "Ladder", [12] = "Jump", [14] = "Elevator", [15] = "Stairs", [16] = "Drones",
     [17] = "Exploration"
 }
-local AREA_COLORS = {
-    [1] = { 150, 110, 70 }, [2] = { 200, 120, 200 }, [3] = { 70, 200, 110 }, [4] = { 110, 140, 200 },
-    [5] = { 235, 210, 80 }, [10] = { 255, 140, 60 }, [11] = { 255, 90, 160 }, [12] = { 90, 220, 230 },
-    [14] = { 180, 120, 255 }, [15] = { 190, 100, 240 }
-}
-local PALETTE = {
-    { 70, 200, 110 }, { 110, 140, 200 }, { 235, 210, 80 }, { 255, 140, 60 }, { 255, 90, 160 }, { 90, 220, 230 },
-    { 180, 120, 255 }, { 150, 110, 70 }, { 200, 200, 200 }, { 240, 80, 80 }, { 120, 230, 60 }, { 60, 120, 255 }
-}
-local GAME_LAYER = { 50, 120, 255 }
-local ADDED_TILE = { 255, 120, 30 }
-local LINK_ON, LINK_OFF = { 90, 220, 230 }, { 130, 130, 130 }
-local LABEL_BADGE = { 45, 45, 55 }
 local LINK_HEAD = 0.6 -- metres, the arrow head's length
 local LINK_POST = 1.0 -- metres, the post at each end
 
@@ -73,18 +61,18 @@ end
 local function describe(entry, index)
     local key, count = entry:match("^(%S+) (%d+)$")
     local kind, rest = (key or entry):match("^(%a+):(.*)$")
-    local name, rgb = key or entry, PALETTE[(index - 1) % #PALETTE + 1]
+    local name, rgb = key or entry, colors.cycle(index)
 
     if kind == "area" then
-        local id = tonumber(rest)
+        local id = tonumber(rest) or 3
         name = (AREA_NAMES[id] or "Area") .. " (" .. rest .. ")"
-        rgb = AREA_COLORS[id] or rgb
+        rgb = colors.surface(id)
     elseif kind == "layer" then
         name = "Game, layer " .. rest
-        rgb = rest == "0" and GAME_LAYER or PALETTE[(tonumber(rest) or 0) % #PALETTE + 1]
+        rgb = rest == "0" and colors.get("gameLayer") or colors.cycle((tonumber(rest) or 0) + 1)
     elseif kind == "tool" then
         name = "Added, layer " .. rest
-        rgb = ADDED_TILE
+        rgb = colors.get("added")
     elseif kind == "tile" then
         name = "Tile " .. rest
     elseif kind == "island" then
@@ -165,7 +153,7 @@ local function build(pos)
         for i = 1, #texts do
             local a, b = points[2 * i - 1], points[2 * i]
             table.insert(scene.links, {
-                rgb = texts[i]:find("  off", 1, true) and LINK_OFF or LINK_ON,
+                rgb = colors.get(texts[i]:find("  off", 1, true) and "linkOff" or "link"),
                 flat = linkShape(a, b, texts[i]:find("two-way", 1, true) ~= nil),
                 x = (a.x + b.x) / 2, y = (a.y + b.y) / 2, z = (a.z + b.z) / 2 + 0.3,
                 text = texts[i]
@@ -177,7 +165,9 @@ local function build(pos)
         local points = Game.WBNavViewPoints(0, KIND_LABELS)
         local texts = Game.WBNavViewTexts(KIND_LABELS)
         for i = 1, #texts do
-            table.insert(scene.labels, { x = points[i].x, y = points[i].y, z = points[i].z, text = texts[i] })
+            -- A tile's badge takes the color of the layer it is on: the game's, or an added one.
+            local rgb = colors.get(texts[i]:find("  tool  ", 1, true) and "added" or "gameLayer")
+            table.insert(scene.labels, { x = points[i].x, y = points[i].y, z = points[i].z, text = texts[i], rgb = rgb })
         end
     end
 end
@@ -187,6 +177,7 @@ end
 local function settingsKey()
     return table.concat({
         settings.navmeshAgent, settings.navmeshRadius, settings.navmeshHeight, settings.navmeshColorBy,
+        tostring(settings.wireframeColorStyle),
         tostring(settings.navmeshFill), tostring(settings.navmeshInnerEdges), tostring(settings.navmeshLabels),
         tostring(settings.navmeshLinks)
     }, "|")
@@ -201,6 +192,8 @@ local function draw()
     local ctx = overlay.begin(settings.navmeshRadius * 0.5, settings.navmeshRadius)
     if not ctx then return end
 
+    local labelText = colors.get("labelText")
+
     for _, group in ipairs(scene.groups) do
         if group.fill then overlay.triangles(ctx, group.fill, group.rgb, settings.navmeshFillOpacity * 255) end
     end
@@ -212,10 +205,10 @@ local function draw()
     end
     for _, link in ipairs(scene.links) do
         overlay.lines(ctx, link.flat, link.rgb, 255, settings.navmeshLineWidth + 1)
-        if settings.navmeshLabels then overlay.badge(ctx, link.x, link.y, link.z, link.text, LABEL_BADGE, settings.navmeshLabelScale) end
+        if settings.navmeshLabels then overlay.badge(ctx, link.x, link.y, link.z, link.text, link.rgb, labelText, settings.navmeshLabelScale) end
     end
     for _, label in ipairs(scene.labels) do
-        overlay.badge(ctx, label.x, label.y, label.z, label.text, LABEL_BADGE, settings.navmeshLabelScale)
+        overlay.badge(ctx, label.x, label.y, label.z, label.text, label.rgb, labelText, settings.navmeshLabelScale)
     end
 
     overlay.finish(ctx)

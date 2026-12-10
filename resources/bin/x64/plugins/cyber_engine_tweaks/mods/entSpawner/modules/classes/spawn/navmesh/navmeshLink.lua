@@ -3,15 +3,13 @@ local style = require("modules/ui/style")
 local utils = require("modules/utils/core/utils")
 local history = require("modules/utils/project/history")
 local projectedWireframe = require("modules/utils/editor/projectedWireframe")
+local colors = require("modules/utils/navmesh/navmeshColors")
 
 -- What a link is, with the navmesh area id each one is written as.
 local typeLabels = { "Join", "Door", "Ladder", "Jump", "Elevator" }
 local typeAreaIds = { 3, 10, 11, 12, 14 }
 
 local propertyNames = { "Visualize", "Type", "Two-way", "Radius", "End" }
-
-local OVERLAY_COLOR = 0xFFE6DC5A
-local OVERLAY_LABEL_COLOR = 0xFFDCD8D1
 
 ---A link between two places on the navmesh that no walkable floor joins: a doorway, a ladder, a
 ---drop. It starts at the element's position and ends at a second point. Every island of navmesh
@@ -205,11 +203,12 @@ function navmeshLink:drawViewportOverlay(screen, drawList)
     if not self.object or not self.previewed or not self.targetSet then return end
 
     local target = Vector4.new(self.target.x, self.target.y, self.target.z, 1)
+    local color = colors.pack(colors.get("link"))
 
-    projectedWireframe.drawWorldLine(drawList, screen, self.position, target, { color = OVERLAY_COLOR, thickness = 2 })
+    projectedWireframe.drawWorldLine(drawList, screen, self.position, target, { color = color, thickness = 2 })
     projectedWireframe.drawWorldMarker(drawList, screen, target, {
-        color = OVERLAY_COLOR,
-        labelColor = OVERLAY_LABEL_COLOR,
+        color = color,
+        labelColor = colors.pack(colors.get("labelText")),
         text = self.twoWay and "two-way" or "one-way",
         radius = 5 * style.viewSize,
         innerRadius = 2 * style.viewSize,
