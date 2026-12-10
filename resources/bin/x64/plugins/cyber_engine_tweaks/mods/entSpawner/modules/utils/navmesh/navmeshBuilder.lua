@@ -137,7 +137,9 @@ function navmeshBuilder.build(document)
         local answer = Game.WBNavLinkVanilla(
             Vector4.new(link.from.x, link.from.y, link.from.z, 1), Vector4.new(link.to.x, link.to.y, link.to.z, 1),
             link.radius or 1, link.twoWay == true, area, link.polyFlags or POLY_FLAGS[area] or 3, navmeshBuilder.linkId(link))
-        if answer:sub(1, 2) ~= "ok" then
+        -- A link whose tile is not loaded is somewhere else in the world: it goes in when the
+        -- player gets there, and is nothing to report.
+        if answer:sub(1, 2) ~= "ok" and not answer:find("no layer-0 tile", 1, true) then
             result.ok = false
             table.insert(result.issues, string.format("Link %d could not be put in the game's navmesh: %s", entry.index, answer))
         end

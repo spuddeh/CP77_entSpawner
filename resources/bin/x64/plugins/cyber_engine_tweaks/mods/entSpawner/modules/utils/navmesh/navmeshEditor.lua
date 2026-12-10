@@ -59,6 +59,8 @@ local DEAD_LINK_COLOR = { 255, 64, 64 }
 ---@type table<integer, string>
 navmeshEditor.linkIssues = {}
 
+-- Links further than this (metres) from the player are not checked.
+local LINK_CHECK_RANGE = 120
 -- How far up or down (metres) a link's end finds navmesh: the height a person steps.
 local LINK_REACH_HEIGHT = 0.6
 
@@ -71,10 +73,15 @@ end
 ---Checks every link of the file against the navmesh as it is now.
 function navmeshEditor.checkLinks()
     local issues = {}
+    local here = GetPlayer():GetWorldPosition()
     for index, link in ipairs(document.links) do
         local radius = link.radius or 0.5
+        -- Navmesh is only loaded near the player: a link further off cannot be judged from here.
+        local near = math.sqrt((link.from.x - here.x) ^ 2 + (link.from.y - here.y) ^ 2) <= LINK_CHECK_RANGE
         local from, to = endLands(link.from, radius), endLands(link.to, radius)
-        if not from and not to then
+        if not near then
+            issues[index] = nil
+        elseif not from and not to then
             issues[index] = string.format("Neither end has navmesh within %.1f m, so this link does nothing.", radius)
         elseif not from or not to then
             issues[index] = string.format("Its %s end has no navmesh within %.1f m, so this link does nothing. Move that end onto or next to navmesh.",
@@ -490,7 +497,7 @@ local function addLadder(bottom, top)
 
     document.touch()
     navmeshEditor.selected = { link = last }
-    navmeshEditor.toolStatus = string.format("Ladder added: %.1f m high, a link up and a link down.%s", height,
+    navmeshEditor.toolStatus = string.format("Ladder added: %.1f m high, a link up and a link down. NPCs only use a ladder after an export and a restart: the game turns ladder, climb and jump links on when it loads them from a file.%s", height,
         math.abs(length - (LADDER_FOOT + LADDER_TOP)) > 0.7
             and string.format(" The game's ladders have their two ends about %.1f m apart on plan; these clicks were %.1f m apart, so the top end was put where the game would put it.", LADDER_FOOT + LADDER_TOP, length)
             or "")
@@ -574,6 +581,25 @@ local function updateSuggestTool(clicked, undo)
     end
 end
 
+---After an end of a ladder link was moved: lays the whole ladder out again from that link's two
+---ends, so its other link, its animation path and its node follow.
+local function relayLadder()
+    local selected = navmeshEditor.selected
+    local link = selected and selected.link and document.links[selected.link]
+    if not link or link.linkType ~= "Ladder" or not link.pair then return end
+
+    -- The way up runs bottom to top, the way down top to bottom.
+    local bottom, top = link.from, link.to
+    if link.smartObject == "ladder_down" then bottom, top = link.to, link.from end
+    bottom, top = { x = bottom.x, y = bottom.y, z = bottom.z }, { x = top.x, y = top.y, z = top.z }
+
+    for index = #document.links, 1, -1 do
+        if document.links[index].pair == link.pair then table.remove(document.links, index) end
+    end
+    navmeshEditor.selected = nil
+    navmeshEditor.addLadder(bottom, top)
+end
+
 local function updateSelectTool(ctx, clicked, undo, mouseX, mouseY)
     if undo then
         navmeshEditor.selected = nil
@@ -588,6 +614,7 @@ local function updateSelectTool(ctx, clicked, undo, mouseX, mouseY)
         local point = selectedPoint()
         if not point or not ImGui.IsMouseDown(ImGuiMouseButton.Left) then
             dragging = false
+            relayLadder()
             document.touch()
         elseif navmeshEditor.cursor then
             point.x, point.y, point.z = navmeshEditor.cursor.x, navmeshEditor.cursor.y, navmeshEditor.cursor.z

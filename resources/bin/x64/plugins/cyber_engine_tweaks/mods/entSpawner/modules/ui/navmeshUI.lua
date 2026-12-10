@@ -162,7 +162,11 @@ local function drawList()
         local selected = navmeshEditor.selected
         for index, shape in ipairs(shapes) do
             ImGui.PushID(index)
-            if ImGui.Selectable(shapeLabel(index, shape), selected ~= nil and selected.shape == index) then
+            -- Selectable hands back the row's new state, true on every frame it is selected: only a
+            -- change is a click. Selecting on "true" would re-select each frame and drop the corner
+            -- a drag in the world is holding.
+            local was = selected ~= nil and selected.shape == index
+            if ImGui.Selectable(shapeLabel(index, shape), was) ~= was then
                 navmeshEditor.selected = { shape = index }
             end
             ImGui.PopID()
@@ -177,7 +181,8 @@ local function drawList()
                 label = IconGlyphs.AlertOutline .. " " .. label
                 ImGui.PushStyleColor(ImGuiCol.Text, style.warnColor)
             end
-            if ImGui.Selectable(label, selected ~= nil and selected.link == index) then
+            local was = selected ~= nil and selected.link == index
+            if ImGui.Selectable(label, was) ~= was then
                 navmeshEditor.selected = { link = index }
             end
             if issue then
