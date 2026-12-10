@@ -135,7 +135,7 @@ function navmeshDocument.addBatch(proposal)
         table.insert(navmeshDocument.shapes, { kind = "cut", surface = 3, shrink = false, points = cut.points, batch = batch })
     end
     for _, link in ipairs(proposal.links) do
-        table.insert(navmeshDocument.links, { from = link.from, to = link.to, twoWay = link.twoWay, radius = 0.5, area = link.area or 12, batch = batch })
+        table.insert(navmeshDocument.links, { from = link.from, to = link.to, twoWay = link.twoWay, radius = link.radius or 0.5, area = link.area or 12, batch = batch })
     end
 
     navmeshDocument.touch()

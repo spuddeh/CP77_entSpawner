@@ -85,7 +85,7 @@ function navmeshSettingsUI.draw()
         "On: Auto fill only draws floor where the game has none, and links it to the navmesh that is there.\nOff: it draws floor over everything it measures.")
     slider("Reach", "navmeshFillReach", 3, 25, "%.0f m", "How far from the click the ground is measured. Further takes longer.")
     checkbox("Add links", "navmeshFillLinks",
-        "Link the new floor to the navmesh beside it, and add a jump link where two floors meet at a ledge: both ways up to 1 m, down only above that.")
+        "Link the new floor to the navmesh beside it, put a door link across every door it reaches, and add a jump link where two floors meet at a ledge: both ways up to 1 m, down only above that.")
     slider("Highest ledge", "navmeshFillMaxDrop", 0.5, 6, "%.1f m", "Ledges higher than this get no link, and the ground below them is not measured.")
     slider("Smallest patch", "navmeshFillMinArea", 0.5, 10, "%.1f m2", "Measured patches of floor smaller than this are left out.")
     style.sectionHeaderEnd()
