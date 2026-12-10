@@ -480,7 +480,46 @@ const NAVMESH_GAME_SECTOR_FOLDER = "base\\worlds\\03_night_city\\_compiled\\defa
 // the mod holding the game's resource with the edited tiles put in, and the game's node for that
 // resource is listed for deletion, so the copy loads in its place. Returns the entries for the
 // .xl file's streaming.sectors
-const addGameNavmesh = (block, gameTiles, root) => {
+const NAVMESH_FIXED_POINT = 131072
+
+// The user data of a link that plays an animation, as the game stores it beside the tile: the
+// smart object by path, where its animation runs in the node's own space, and the node's place
+// and facing. takeHandle hands out handle ids the file does not use yet
+const navmeshSmartObjectUserData = (data, takeHandle) => {
+	const fixed = (value) => ({ "$type": "FixedPoint", "Bits": Math.round(value * NAVMESH_FIXED_POINT) })
+	const point = (x, y, z) => ({ "$type": "Vector3", "X": x, "Y": y, "Z": z })
+	const depot = (path) => ({ "DepotPath": { "$type": "ResourcePath", "$storage": "string", "$value": path }, "Flags": "Default" })
+	const halfYaw = data.node.yaw * Math.PI / 360
+	const t = data.trajectory
+
+	return {
+		"HandleId": takeHandle(),
+		"Data": {
+			"$type": "worldOffMeshSmartObjectUserData",
+			"localSpaceTrajectoryEndPoint": point(t[3], t[4], t[5]),
+			"localSpaceTrajectoryStartPoint": point(t[0], t[1], t[2]),
+			"nodeTransform": {
+				"$type": "WorldTransform",
+				"Orientation": { "$type": "Quaternion", "i": 0, "j": 0, "k": Math.sin(halfYaw), "r": Math.cos(halfYaw) },
+				"Position": { "$type": "WorldPosition", "x": fixed(data.node.x), "y": fixed(data.node.y), "z": fixed(data.node.z) }
+			},
+			"smartObjectDefinition": {
+				"HandleId": takeHandle(),
+				"Data": {
+					"$type": "gameSmartObjectDefinition",
+					"actions": [{ "$type": "CName", "$storage": "string", "$value": "CoverGetOut" }],
+					"enabled": 1,
+					"motionActionDatabase": depot("base\\animations\\anim_motion_database\\action_animation.actionanimdb"),
+					"overrideGeneratedParameters": 0,
+					"resource": depot(`base\\gameplay\\smart_objects\\${data.smartObject}.smartobject`)
+				}
+			},
+			"type": data.linkType ?? "Custom"
+		}
+	}
+}
+
+const addGameNavmesh = (block, gameTiles, root, linkData = {}) => {
 	let resources = new Map()
 	gameTiles.forEach((tile) => {
 		if (!resources.has(tile.resource)) {
@@ -583,8 +622,16 @@ const addGameNavmesh = (block, gameTiles, root) => {
 				next.globalNodeIDs.push({ "$type": "worldGlobalNodeID", "hash": connection.id })
 				next.ids.push(connection.id)
 				next.radii.push(connection.radius)
-				next.tagIntervals.push(next.tagsX.length, 0)
-				next.userData.push({ "HandleId": (handleId++).toString(), "Data": { "$type": "worldOffMeshUserData" } })
+				// What the tool knows about the link beyond its bytes: its tags and the animation it plays
+				const data = linkData[connection.id]
+				const tags = data !== undefined && data.tags !== undefined ? data.tags : []
+				next.tagIntervals.push(next.tagsX.length, tags.length)
+				tags.forEach((tag) => next.tagsX.push({ "$type": "CName", "$storage": "string", "$value": tag }))
+				if (data !== undefined && data.smartObject !== undefined && data.trajectory !== undefined && data.node !== undefined) {
+					next.userData.push(navmeshSmartObjectUserData(data, () => (handleId++).toString()))
+				} else {
+					next.userData.push({ "HandleId": (handleId++).toString(), "Data": { "$type": "worldOffMeshUserData" } })
+				}
 				next.verts.push(...connection.verts)
 			})
 
@@ -697,7 +744,7 @@ export function RunEntitySpawnerImport(filePath = inputFilePathInRawFolder, call
 
 		let navmeshDeletions = []
 		if (data.navmesh !== undefined && data.navmesh.gameTiles !== undefined && data.navmesh.gameTiles.length > 0) {
-			navmeshDeletions = addGameNavmesh(block, data.navmesh.gameTiles, data.name)
+			navmeshDeletions = addGameNavmesh(block, data.navmesh.gameTiles, data.name, data.navmesh.linkData ?? {})
 		}
 
 		let hasDevices = data.devices !== undefined && Object.keys(data.devices).length > 0

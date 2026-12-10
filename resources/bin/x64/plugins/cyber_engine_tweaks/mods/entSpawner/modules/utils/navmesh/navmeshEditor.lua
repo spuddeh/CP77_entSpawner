@@ -19,7 +19,7 @@ local style = require("modules/ui/style")
 local navmeshEditor = {}
 
 ---Tools of the editor.
-navmeshEditor.tools = { select = "select", floor = "floor", cut = "cut", link = "link", suggest = "suggest", walk = "walk", door = "door" }
+navmeshEditor.tools = { select = "select", floor = "floor", cut = "cut", link = "link", suggest = "suggest", walk = "walk", door = "door", ladder = "ladder" }
 
 ---Whether the viewport belongs to the navmesh editor.
 navmeshEditor.enabled = false
@@ -88,6 +88,8 @@ end
 navmeshEditor.toolList = {
     { id = "door", icon = "DoorOpen", label = "Door",
       hint = "Click a door. It gets the link the game gives its own doors, in the middle of the doorway, so NPCs can walk through and the door opens for them. Right click removes the last one." },
+    { id = "ladder", icon = "Ladder", label = "Ladder",
+      hint = "Click the ground where an NPC stands to start climbing, facing the ladder, then the floor at the top where it steps off. It places the game's two ladder links: one up, one down. Right click undoes the first click, or removes the last ladder." },
     { id = "floor", icon = "VectorPolygon", label = "Floor",
       hint = "Click the corners of a floor. Right click undoes the last corner. Enter, or a click on the first corner, finishes." },
     { id = "cut", icon = "ContentCut", label = "Cut-out",
@@ -137,6 +139,7 @@ function navmeshEditor.setTool(tool)
     navmeshEditor.pending = {}
     navmeshEditor.linkStart = nil
     navmeshEditor.walkStart = nil
+    navmeshEditor.ladderStart = nil
     dragging = false
     suggest.cancel()
 end
@@ -429,6 +432,105 @@ local function updateDoorTool(clicked, undo)
     navmeshEditor.toolStatus = table.concat(notes, " ")
 end
 
+---The first click of a ladder: where the climb starts.
+---@type table?
+navmeshEditor.ladderStart = nil
+
+-- A ladder as the game lays one out, in metres. The ladder stands LADDER_FOOT in front of where
+-- the climber starts. The way up ends LADDER_TOP beyond it; the way down starts LADDER_TOP_DOWN
+-- beyond it and ends LADDER_FOOT_DOWN in front of it.
+local LADDER_FOOT, LADDER_TOP, LADDER_TOP_DOWN, LADDER_FOOT_DOWN = 0.4, 0.74, 1.2, 0.45
+-- The animation's node sits this far under the ground for the way up and over it for the way down.
+local LADDER_NODE_UP, LADDER_NODE_DOWN = -0.7, 0.3
+local LADDER_AREA = 11
+local LADDER_TAGS = { "Ladder", "CrowdNotAllowed" }
+-- A ladder shorter than this (metres) is a step, not a ladder.
+local LADDER_MIN_HEIGHT = 1.5
+
+local function addLadder(bottom, top)
+    local dx, dy = top.x - bottom.x, top.y - bottom.y
+    local length = math.sqrt(dx * dx + dy * dy)
+    local height = top.z - bottom.z
+    if height < LADDER_MIN_HEIGHT then
+        navmeshEditor.toolStatus = string.format("The second click is only %.1f m above the first. Click the bottom first, then the floor at the top.", height)
+        return
+    end
+    if length < 0.2 then
+        navmeshEditor.toolStatus = "The two clicks are straight above each other, so the ladder has no direction. Click the top a step beyond the ladder."
+        return
+    end
+
+    local fx, fy = dx / length, dy / length
+    local yaw = math.deg(math.atan2(-fx, fy))
+    -- The ladder itself, on plan.
+    local lx, ly = bottom.x + fx * LADDER_FOOT, bottom.y + fy * LADDER_FOOT
+
+    local pair = 1
+    for _, link in ipairs(document.links) do pair = math.max(pair, (link.pair or 0) + 1) end
+
+    local function add(from, to, smartObject, nodeZ, trajectory)
+        local index = document.addLink(from, to, false, LADDER_AREA, true)
+        local link = document.links[index]
+        link.radius = 1
+        link.polyFlags = 0
+        link.tags = LADDER_TAGS
+        link.smartObject = smartObject
+        link.linkType = "Ladder"
+        link.node = { x = lx, y = ly, z = nodeZ, yaw = yaw }
+        link.trajectory = trajectory
+        link.pair = pair
+        return index
+    end
+
+    add(bottom, { x = lx + fx * LADDER_TOP, y = ly + fy * LADDER_TOP, z = top.z },
+        "ladder_up", bottom.z + LADDER_NODE_UP, { 0, 0, 1.1, 0, 0, math.max(1.15, height - 0.9) })
+    local last = add({ x = lx + fx * LADDER_TOP_DOWN, y = ly + fy * LADDER_TOP_DOWN, z = top.z + 0.05 },
+        { x = lx - fx * LADDER_FOOT_DOWN, y = ly - fy * LADDER_FOOT_DOWN, z = bottom.z },
+        "ladder_down", bottom.z + LADDER_NODE_DOWN, { 0, 0, math.max(0.1, height - 1.85), 0, 0, 0.1 })
+
+    document.touch()
+    navmeshEditor.selected = { link = last }
+    navmeshEditor.toolStatus = string.format("Ladder added: %.1f m high, a link up and a link down.%s", height,
+        math.abs(length - (LADDER_FOOT + LADDER_TOP)) > 0.7
+            and string.format(" The game's ladders have their two ends about %.1f m apart on plan; these clicks were %.1f m apart, so the top end was put where the game would put it.", LADDER_FOOT + LADDER_TOP, length)
+            or "")
+end
+
+---Places a ladder between a bottom and a top point, as the Ladder tool's two clicks do.
+navmeshEditor.addLadder = addLadder
+
+local function updateLadderTool(clicked, undo)
+    if undo then
+        if navmeshEditor.ladderStart then
+            navmeshEditor.ladderStart = nil
+            return
+        end
+        -- The last ladder: every link of the highest pair.
+        local pair = 0
+        for _, link in ipairs(document.links) do
+            if link.linkType == "Ladder" then pair = math.max(pair, link.pair or 0) end
+        end
+        if pair > 0 then
+            for index = #document.links, 1, -1 do
+                if document.links[index].pair == pair then table.remove(document.links, index) end
+            end
+            document.touch()
+            navmeshEditor.selected = nil
+            navmeshEditor.toolStatus = "Removed the last ladder."
+        end
+        return
+    end
+    if not clicked or not navmeshEditor.cursor then return end
+
+    if not navmeshEditor.ladderStart then
+        navmeshEditor.ladderStart = navmeshEditor.cursor
+        navmeshEditor.toolStatus = "Now click the floor at the top, where the NPC steps off."
+    else
+        addLadder(navmeshEditor.ladderStart, navmeshEditor.cursor)
+        navmeshEditor.ladderStart = nil
+    end
+end
+
 ---The first click of a walk test.
 ---@type table?
 navmeshEditor.walkStart = nil
@@ -536,6 +638,8 @@ local function update()
         updateWalkTool(clicked, undo)
     elseif navmeshEditor.tool == navmeshEditor.tools.door then
         updateDoorTool(clicked, undo)
+    elseif navmeshEditor.tool == navmeshEditor.tools.ladder then
+        updateLadderTool(clicked, undo)
     else
         updateOutlineTool(ctx, clicked, undo, mouseX, mouseY)
     end
@@ -592,7 +696,7 @@ local function drawToolbar()
         style.tooltip("Leave the navmesh editor. What you drew stays, saved and built.")
 
         style.styledTextWrapped(hint, style.mutedColor)
-        if navmeshEditor.tool == navmeshEditor.tools.door and navmeshEditor.toolStatus ~= "" then
+        if (navmeshEditor.tool == navmeshEditor.tools.door or navmeshEditor.tool == navmeshEditor.tools.ladder) and navmeshEditor.toolStatus ~= "" then
             style.styledTextWrapped(navmeshEditor.toolStatus, style.regularColor)
         end
         if navmeshEditor.tool == navmeshEditor.tools.walk and walkTest.last then
@@ -656,6 +760,14 @@ local WALKED_COLOR = { 90, 220, 255 }
 
 ---The walk test's marks: the first click, and the way the NPC went on the last test.
 local function drawWalk(ctx)
+    local foot = navmeshEditor.ladderStart
+    if foot then
+        overlay.dot(ctx, foot.x, foot.y, foot.z + LIFT, PENDING_COLOR, 6, SELECTED_COLOR)
+        if navmeshEditor.cursor then
+            overlay.lines(ctx, outline({ foot, navmeshEditor.cursor }, false), PENDING_COLOR, 255, 2)
+        end
+    end
+
     local start = navmeshEditor.walkStart
     if start then
         overlay.dot(ctx, start.x, start.y, start.z + LIFT, WALKED_COLOR, 6, SELECTED_COLOR)

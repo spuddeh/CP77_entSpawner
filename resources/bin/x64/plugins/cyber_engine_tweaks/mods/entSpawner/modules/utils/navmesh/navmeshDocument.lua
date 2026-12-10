@@ -23,6 +23,13 @@ local FOLDER = "data/navmesh/"
 ---@field area integer Navmesh area id of the link: 3 join, 10 door, 11 ladder, 12 jump, 14 elevator.
 ---@field id string? The link's 64-bit id in decimal. A door switches its link on and off by this number; without one the link gets an id from where it is and is always on.
 ---@field door boolean? Placed by the Door tool.
+---@field tags string[]? The link's tags, as the game writes them beside the tile: who may not take it and what it is.
+---@field smartObject string? The animation an NPC plays on the link: a file name under base\gameplay\smart_objects, without its extension.
+---@field linkType string? The game's name for the kind of link, such as "Ladder".
+---@field trajectory table? Where the animation starts and ends in the node's own space: { sx, sy, sz, ex, ey, ez }.
+---@field node table? The place and facing the animation is played from: { x, y, z, yaw }.
+---@field polyFlags integer? Flags of the link's stand-in polygon when they differ from its area's usual ones.
+---@field pair integer? Links placed together, such as a ladder's way up and way down, share this number.
 ---@field gameTile boolean? The link goes into the game's own navmesh tile, as the game's links do, not into a tile built from drawn floor.
 
 ---The open document.
