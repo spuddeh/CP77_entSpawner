@@ -183,10 +183,17 @@ local function settingsKey()
     }, "|")
 end
 
+---Set by the navmesh editor to show the mesh while it is on, whatever the setting says.
+navmeshViewer.forceShown = false
+
 ---Makes the next frame read the mesh again.
 function navmeshViewer.refresh()
     lastBuild = -1e9
 end
+
+-- Shapes of each kind one frame draws. Each kind has its own share: with one shared limit, a
+-- view full of fill used it up and the outline, drawn last, went missing.
+local FILL_BUDGET, INNER_BUDGET, OUTLINE_BUDGET, LINK_BUDGET = 3000, 2500, 5000, 1000
 
 local function draw()
     local ctx = overlay.begin(settings.navmeshRadius * 0.5, settings.navmeshRadius)
@@ -194,15 +201,19 @@ local function draw()
 
     local labelText = colors.get("labelText")
 
+    overlay.budget(ctx, FILL_BUDGET)
     for _, group in ipairs(scene.groups) do
         if group.fill then overlay.triangles(ctx, group.fill, group.rgb, settings.navmeshFillOpacity * 255) end
     end
+    overlay.budget(ctx, INNER_BUDGET)
     for _, group in ipairs(scene.groups) do
         if group.inner then overlay.lines(ctx, group.inner, group.rgb, settings.navmeshInnerOpacity * 255, 1) end
     end
+    overlay.budget(ctx, OUTLINE_BUDGET)
     for _, group in ipairs(scene.groups) do
         overlay.lines(ctx, group.outer, group.rgb, 255, settings.navmeshLineWidth)
     end
+    overlay.budget(ctx, LINK_BUDGET)
     for _, link in ipairs(scene.links) do
         overlay.lines(ctx, link.flat, link.rgb, 255, settings.navmeshLineWidth + 1)
         if settings.navmeshLabels then overlay.badge(ctx, link.x, link.y, link.z, link.text, link.rgb, labelText, settings.navmeshLabelScale) end
@@ -217,7 +228,7 @@ end
 ---Reads the mesh again when a setting changed, the player moved or the refresh time passed, then
 ---draws.
 local function update()
-    if not settings.navmeshShow then
+    if not (settings.navmeshShow or navmeshViewer.forceShown) then
         if shown then
             clear()
             navmeshViewer.status = ""

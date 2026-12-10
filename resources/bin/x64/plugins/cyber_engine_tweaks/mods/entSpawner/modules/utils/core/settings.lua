@@ -130,6 +130,15 @@ local config = require("modules/utils/core/config")
 ---@field public navmeshFillOpacity number Navmesh tab: fill opacity, 0 to 1.
 ---@field public navmeshInnerOpacity number Navmesh tab: opacity of the edges between polygons, 0 to 1.
 ---@field public navmeshLabelScale number Navmesh tab: size of the labels.
+---@field public navmeshNewSurface integer Navmesh editor: navmesh area id drawn floors get.
+---@field public navmeshNewShrink boolean Navmesh editor: drawn floors keep a person's width from their outline.
+---@field public navmeshNewLinkArea integer Navmesh editor: navmesh area id drawn links get.
+---@field public navmeshNewTwoWay boolean Navmesh editor: drawn links run both ways.
+---@field public navmeshFillReach number Navmesh auto fill: metres from the click that are measured.
+---@field public navmeshFillLinks boolean Navmesh auto fill: add links at ledges and to the navmesh already there.
+---@field public navmeshFillMaxDrop number Navmesh auto fill: the highest ledge that gets a link, metres.
+---@field public navmeshFillMinArea number Navmesh auto fill: patches smaller than this are left out, square metres.
+---@field public navmeshFillSkipExisting boolean Navmesh auto fill: leave out ground that already has navmesh.
 ---@field public savedLoadCounter integer Rank handed to the next loaded entry, so every load orders after all earlier ones.
 local settingsData = {
     spawnPos = 1,
@@ -274,6 +283,15 @@ local settingsData = {
     navmeshFillOpacity = 0.09,
     navmeshInnerOpacity = 0.2,
     navmeshLabelScale = 1,
+    navmeshNewSurface = 3, -- Regular
+    navmeshNewShrink = true,
+    navmeshNewLinkArea = 3, -- Join
+    navmeshNewTwoWay = true,
+    navmeshFillReach = 10,
+    navmeshFillLinks = true,
+    navmeshFillMaxDrop = 3,
+    navmeshFillMinArea = 2,
+    navmeshFillSkipExisting = true,
 }
 
 local settingsFNs = {}
