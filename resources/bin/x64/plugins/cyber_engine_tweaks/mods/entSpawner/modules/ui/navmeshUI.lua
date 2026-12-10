@@ -83,7 +83,7 @@ end
 ---@return string
 local function shapeLabel(index, shape)
     if shape.kind == "cut" then
-        return string.format("%s Cut-out %d", IconGlyphs.ContentCut, index)
+        return string.format("%s Cut-out %d%s", IconGlyphs.ContentCut, index, shape.gameTile and "  (cuts the game's navmesh)" or "")
     end
 
     return string.format("%s Floor %d  (%s)", IconGlyphs.VectorPolygon, index, surfaceLabels[indexOf(surfaceAreaIds, shape.surface) + 1])
@@ -112,6 +112,15 @@ local function drawSelected()
             navmeshDocument.touch()
         end
         style.tooltip("On: a floor is pulled in, and a cut-out pushed out, by the width of a person.\nOff: NPCs can walk right up to the outline. Auto fill measures that width itself, so its shapes come with this off.")
+        if shape.kind == "cut" then
+            local gameTile
+            gameTile, toggled = ImGui.Checkbox("Cut the game's navmesh too##navmeshSelected", shape.gameTile == true)
+            if toggled then
+                shape.gameTile = gameTile
+                navmeshDocument.touch()
+            end
+            style.tooltip("On: the cut-out takes away the game's own navmesh where it overlaps it, as well as floor you drew.\nOff: it only cuts floor you drew.")
+        end
     elseif link then
         local issue = navmeshEditor.linkIssues[selected.link]
         if issue then

@@ -45,6 +45,11 @@ struct Result {
 // kSameFloorHeight of its own height, so one storey does not cut the storey above it.
 Result Build(const std::vector<Area> &aAreas, const std::vector<Link> &aLinks, const Settings &aSettings);
 
+// Cuts cut-outs out of an existing tile's floor: every polygon is kept less the parts inside a
+// cut-out near its own height, and the tile's links stay. Returns "" and the square metres
+// removed, or why nothing was done; the tile is then untouched.
+std::string CutTile(navtile::Tile &aTile, const std::vector<Area> &aCuts, const Settings &aSettings, double &aRemoved);
+
 // Floors closer in height than this are one floor where they overlap.
 inline constexpr double kSameFloorHeight = 1.0;
 

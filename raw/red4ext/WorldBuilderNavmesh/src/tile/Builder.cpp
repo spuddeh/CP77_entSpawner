@@ -42,6 +42,8 @@ constexpr double kWeld = 1e-3;
 constexpr double kWeldHeight = 0.45;
 // A floor is one plane. A corner further than this (metres) from it gets the user told.
 constexpr double kMaxOffPlane = 0.15;
+// Seams joined in one cell before giving up: each pass joins one.
+constexpr int kSeamPasses = 1024;
 // A vertex this close to an edge (metres) lies on it.
 constexpr double kOnEdge = 1.5e-3;
 
@@ -277,7 +279,7 @@ EdgeMap Edges(const Cell &aCell) {
 // mesh has a seam NPCs cannot cross. This splits the longer edge's triangle at that corner until
 // every shared stretch is a shared edge.
 void JoinSeams(Cell &aCell) {
-  for (int pass = 0; pass < 64; ++pass) {
+  for (int pass = 0; pass < kSeamPasses; ++pass) {
     const EdgeMap edges = Edges(aCell);
     bool changed = false;
     for (size_t t = 0; t < aCell.tris.size() && !changed; ++t) {
@@ -354,6 +356,114 @@ bool OnFloor(const Cell &aCell, const GamePoint &aPoint, double aRadius, double 
 }
 
 } // namespace
+
+// The flags the game gives a ground polygon, by its area: 4 on the drones area, 2 on area 2, 3 on
+// every other.
+uint16_t FlagsFor(uint8_t aAreaId) {
+  return aAreaId == 16 ? 4 : aAreaId == 2 ? 2 : 3;
+}
+
+// Turns one cell's triangles into a tile: seams joined, neighbours and border portals found, the
+// cell's links added, the derived blocks built. Appends the tile to the result, or an issue.
+void EmitCell(const std::pair<int, int> &key, Cell &cell, const std::vector<Link> &aLinks, const Settings &aSettings, Result &result) {
+  JoinSeams(cell);
+  if (cell.tris.empty()) {
+    return;
+  }
+  const double x0 = key.first * static_cast<double>(kCellSize), y0 = key.second * static_cast<double>(kCellSize);
+  const double x1 = x0 + kCellSize, y1 = y0 + kCellSize;
+  const std::vector<Link> &links = aLinks;
+  if (cell.verts.size() + links.size() * 2 > 0xFFFF || cell.tris.size() + links.size() > 0x7FFF) {
+    result.issues.push_back("The navmesh in cell " + std::to_string(key.first) + ", " + std::to_string(key.second) +
+                            " has too many polygons for one tile and was left out.");
+    return;
+  }
+
+  navtile::Tile tile;
+  navtile::Header &h = tile.header;
+  h.magic = navtile::kMagic;
+  h.version = navtile::kVersion;
+  h.x = key.first;
+  h.y = key.second;
+  h.walkableHeight = aSettings.agentHeight;
+  h.walkableRadius = aSettings.agentRadius;
+  h.walkableClimb = aSettings.agentClimb;
+  h.bvQuantFactor = 10.0F;
+
+  double low = cell.verts[0].z, high = low;
+  for (const Cell::V &v : cell.verts) {
+    tile.verts.push_back({static_cast<float>(v.x), static_cast<float>(v.z), static_cast<float>(v.y)});
+    low = std::min(low, v.z), high = std::max(high, v.z);
+  }
+
+  const EdgeMap edges = Edges(cell);
+  constexpr uint16_t kWalkable = 3;
+  for (const Cell::T &t : cell.tris) {
+    // What lies across the edge from aA to aB: a polygon (index + 1), a neighbouring cell, or nothing.
+    const auto across = [&](int aA, int aB) -> uint16_t {
+      const auto twin = edges.find({aB, aA});
+      if (twin != edges.end()) {
+        return static_cast<uint16_t>(twin->second + 1);
+      }
+      const Cell::V &a = cell.verts[static_cast<size_t>(aA)], &b = cell.verts[static_cast<size_t>(aB)];
+      if (a.x == x1 && b.x == x1) return navtile::kExtLink | 0;
+      if (a.y == y1 && b.y == y1) return navtile::kExtLink | 2;
+      if (a.x == x0 && b.x == x0) return navtile::kExtLink | 4;
+      if (a.y == y0 && b.y == y0) return navtile::kExtLink | 6;
+      return 0;
+    };
+    // Stored clockwise: corners 0, 2, 1 of the counter-clockwise triangle.
+    navtile::Poly p{};
+    p.verts[0] = static_cast<uint16_t>(t.v[0]), p.verts[1] = static_cast<uint16_t>(t.v[2]), p.verts[2] = static_cast<uint16_t>(t.v[1]);
+    p.neis[0] = across(t.v[2], t.v[0]);
+    p.neis[1] = across(t.v[1], t.v[2]);
+    p.neis[2] = across(t.v[0], t.v[1]);
+    p.flags = FlagsFor(t.areaId);
+    p.vertCount = 3;
+    p.areaAndType = t.areaId;
+    tile.polys.push_back(p);
+  }
+
+  const uint16_t ground = static_cast<uint16_t>(tile.polys.size());
+  for (size_t i = 0; i < links.size(); ++i) {
+    const Link &link = links[i];
+    const uint16_t at = static_cast<uint16_t>(tile.verts.size());
+    tile.verts.push_back({link.from.x, link.from.z, link.from.y});
+    tile.verts.push_back({link.to.x, link.to.z, link.to.y});
+    navtile::Poly p{};
+    p.verts[0] = at, p.verts[1] = static_cast<uint16_t>(at + 1);
+    p.flags = kWalkable;
+    p.vertCount = 2;
+    p.areaAndType = static_cast<uint8_t>((link.areaId & 0x3F) | (1 << 6));
+    tile.polys.push_back(p);
+
+    navtile::OffMeshCon con{};
+    con.pos[0] = link.from.x, con.pos[1] = link.from.z, con.pos[2] = link.from.y;
+    con.pos[3] = link.to.x, con.pos[4] = link.to.z, con.pos[5] = link.to.y;
+    con.radius = link.radius;
+    con.poly = static_cast<uint16_t>(ground + i);
+    con.flags = link.twoWay ? 1 : 0;
+    con.side = SideOf(link.to.x, link.to.y, x0, y0);
+    con.id = link.id;
+    tile.offMeshCons.push_back(con);
+    low = std::min({low, static_cast<double>(link.from.z), static_cast<double>(link.to.z)});
+    high = std::max({high, static_cast<double>(link.from.z), static_cast<double>(link.to.z)});
+  }
+
+  h.bmin[0] = static_cast<float>(x0), h.bmin[1] = static_cast<float>(low - 2), h.bmin[2] = static_cast<float>(y0);
+  h.bmax[0] = static_cast<float>(x1), h.bmax[1] = static_cast<float>(high + 2), h.bmax[2] = static_cast<float>(y1);
+
+  navtile::BuildDerived(tile);
+  const std::string fault = navtile::Validate(tile);
+  if (!fault.empty()) {
+    result.issues.push_back("The tile for cell " + std::to_string(key.first) + ", " + std::to_string(key.second) +
+                            " is not sound (" + fault + ") and was left out.");
+    return;
+  }
+  result.polygons += ground;
+  result.links += static_cast<int>(links.size());
+  result.tiles.push_back(std::move(tile));
+}
 
 Result Build(const std::vector<Area> &aAreas, const std::vector<Link> &aLinks, const Settings &aSettings) {
   Result result;
@@ -513,105 +623,165 @@ Result Build(const std::vector<Area> &aAreas, const std::vector<Link> &aLinks, c
   }
 
   for (auto &[key, cell] : cells) {
-    JoinSeams(cell);
-    if (cell.tris.empty()) {
-      continue;
-    }
-    const double x0 = key.first * static_cast<double>(kCellSize), y0 = key.second * static_cast<double>(kCellSize);
-    const double x1 = x0 + kCellSize, y1 = y0 + kCellSize;
-    const std::vector<Link> &links = cellLinks[key];
-    if (cell.verts.size() + links.size() * 2 > 0xFFFF || cell.tris.size() + links.size() > 0x7FFF) {
-      result.issues.push_back("The navmesh in cell " + std::to_string(key.first) + ", " + std::to_string(key.second) +
-                              " has too many polygons for one tile and was left out.");
-      continue;
-    }
-
-    navtile::Tile tile;
-    navtile::Header &h = tile.header;
-    h.magic = navtile::kMagic;
-    h.version = navtile::kVersion;
-    h.x = key.first;
-    h.y = key.second;
-    h.walkableHeight = aSettings.agentHeight;
-    h.walkableRadius = aSettings.agentRadius;
-    h.walkableClimb = aSettings.agentClimb;
-    h.bvQuantFactor = 10.0F;
-
-    double low = cell.verts[0].z, high = low;
-    for (const Cell::V &v : cell.verts) {
-      tile.verts.push_back({static_cast<float>(v.x), static_cast<float>(v.z), static_cast<float>(v.y)});
-      low = std::min(low, v.z), high = std::max(high, v.z);
-    }
-
-    const EdgeMap edges = Edges(cell);
-    constexpr uint16_t kWalkable = 3;
-    for (const Cell::T &t : cell.tris) {
-      // What lies across the edge from aA to aB: a polygon (index + 1), a neighbouring cell, or nothing.
-      const auto across = [&](int aA, int aB) -> uint16_t {
-        const auto twin = edges.find({aB, aA});
-        if (twin != edges.end()) {
-          return static_cast<uint16_t>(twin->second + 1);
-        }
-        const Cell::V &a = cell.verts[static_cast<size_t>(aA)], &b = cell.verts[static_cast<size_t>(aB)];
-        if (a.x == x1 && b.x == x1) return navtile::kExtLink | 0;
-        if (a.y == y1 && b.y == y1) return navtile::kExtLink | 2;
-        if (a.x == x0 && b.x == x0) return navtile::kExtLink | 4;
-        if (a.y == y0 && b.y == y0) return navtile::kExtLink | 6;
-        return 0;
-      };
-      // Stored clockwise: corners 0, 2, 1 of the counter-clockwise triangle.
-      navtile::Poly p{};
-      p.verts[0] = static_cast<uint16_t>(t.v[0]), p.verts[1] = static_cast<uint16_t>(t.v[2]), p.verts[2] = static_cast<uint16_t>(t.v[1]);
-      p.neis[0] = across(t.v[2], t.v[0]);
-      p.neis[1] = across(t.v[1], t.v[2]);
-      p.neis[2] = across(t.v[0], t.v[1]);
-      p.flags = kWalkable;
-      p.vertCount = 3;
-      p.areaAndType = t.areaId;
-      tile.polys.push_back(p);
-    }
-
-    const uint16_t ground = static_cast<uint16_t>(tile.polys.size());
-    for (size_t i = 0; i < links.size(); ++i) {
-      const Link &link = links[i];
-      const uint16_t at = static_cast<uint16_t>(tile.verts.size());
-      tile.verts.push_back({link.from.x, link.from.z, link.from.y});
-      tile.verts.push_back({link.to.x, link.to.z, link.to.y});
-      navtile::Poly p{};
-      p.verts[0] = at, p.verts[1] = static_cast<uint16_t>(at + 1);
-      p.flags = kWalkable;
-      p.vertCount = 2;
-      p.areaAndType = static_cast<uint8_t>((link.areaId & 0x3F) | (1 << 6));
-      tile.polys.push_back(p);
-
-      navtile::OffMeshCon con{};
-      con.pos[0] = link.from.x, con.pos[1] = link.from.z, con.pos[2] = link.from.y;
-      con.pos[3] = link.to.x, con.pos[4] = link.to.z, con.pos[5] = link.to.y;
-      con.radius = link.radius;
-      con.poly = static_cast<uint16_t>(ground + i);
-      con.flags = link.twoWay ? 1 : 0;
-      con.side = SideOf(link.to.x, link.to.y, x0, y0);
-      con.id = link.id;
-      tile.offMeshCons.push_back(con);
-      low = std::min({low, static_cast<double>(link.from.z), static_cast<double>(link.to.z)});
-      high = std::max({high, static_cast<double>(link.from.z), static_cast<double>(link.to.z)});
-    }
-
-    h.bmin[0] = static_cast<float>(x0), h.bmin[1] = static_cast<float>(low - 2), h.bmin[2] = static_cast<float>(y0);
-    h.bmax[0] = static_cast<float>(x1), h.bmax[1] = static_cast<float>(high + 2), h.bmax[2] = static_cast<float>(y1);
-
-    navtile::BuildDerived(tile);
-    const std::string fault = navtile::Validate(tile);
-    if (!fault.empty()) {
-      result.issues.push_back("The tile for cell " + std::to_string(key.first) + ", " + std::to_string(key.second) +
-                              " is not sound (" + fault + ") and was left out.");
-      continue;
-    }
-    result.polygons += ground;
-    result.links += static_cast<int>(links.size());
-    result.tiles.push_back(std::move(tile));
+    EmitCell(key, cell, cellLinks[key], aSettings, result);
   }
   return result;
+}
+
+std::string CutTile(navtile::Tile &aTile, const std::vector<Area> &aCuts, const Settings &aSettings, double &aRemoved) {
+  struct Cut {
+    std::array<P2, 3> tri;
+    Plane plane;
+  };
+  std::vector<Cut> cuts;
+  for (const Area &area : aCuts) {
+    if (area.corners.size() < 3) {
+      continue;
+    }
+    Poly poly;
+    for (const GamePoint &p : area.corners) {
+      poly.push_back({p.x, p.y});
+    }
+    if (SignedArea(poly) < 0) {
+      std::reverse(poly.begin(), poly.end());
+    }
+    if (SignedArea(poly) < kMinArea || !IsSimple(poly)) {
+      continue;
+    }
+    if (area.shrinkEdges) {
+      Poly moved;
+      if (Offset(poly, -aSettings.agentRadius, moved)) {
+        poly = moved;
+      }
+    }
+    std::vector<std::array<P2, 3>> tris;
+    if (!EarClip(poly, tris)) {
+      continue;
+    }
+    const Plane plane = FitPlane(area.corners);
+    for (const auto &t : tris) {
+      cuts.push_back({t, plane});
+    }
+  }
+  if (cuts.empty()) {
+    return "no cut-out with a usable outline";
+  }
+
+  const std::pair<int, int> key = {aTile.header.x, aTile.header.y};
+  const double x0 = key.first * static_cast<double>(kCellSize), y0 = key.second * static_cast<double>(kCellSize);
+  const double x1 = x0 + kCellSize, y1 = y0 + kCellSize;
+  const auto areaOf = [](const P2 &a, const P2 &b, const P2 &c) { return std::fabs(Cross(a, b, c)) / 2; };
+
+  Cell cell;
+  double before = 0, after = 0;
+  bool changed = false;
+  for (const navtile::Poly &p : aTile.polys) {
+    if (p.Type() != 0 || p.vertCount != 3) {
+      continue;
+    }
+    // Stored clockwise; the builder works counter-clockwise.
+    const navtile::Vert *v[3] = {&aTile.verts[p.verts[0]], &aTile.verts[p.verts[2]], &aTile.verts[p.verts[1]]};
+    Tri tri{{{v[0]->x, v[0]->y}, {v[1]->x, v[1]->y}, {v[2]->x, v[2]->y}}, 0};
+    if (Cross(tri.p[0], tri.p[1], tri.p[2]) < 0) {
+      std::swap(tri.p[1], tri.p[2]);
+      std::swap(v[1], v[2]);
+    }
+    before += areaOf(tri.p[0], tri.p[1], tri.p[2]);
+
+    // The triangle's own plane, for the height of the corners a cut adds.
+    Plane plane;
+    const double ux = tri.p[1].x - tri.p[0].x, uy = tri.p[1].y - tri.p[0].y, uz = static_cast<double>(v[1]->up) - v[0]->up;
+    const double wx = tri.p[2].x - tri.p[0].x, wy = tri.p[2].y - tri.p[0].y, wz = static_cast<double>(v[2]->up) - v[0]->up;
+    const double det = ux * wy - uy * wx;
+    if (std::fabs(det) > 1e-9) {
+      plane.a = (uz * wy - uy * wz) / det;
+      plane.b = (ux * wz - uz * wx) / det;
+    }
+    plane.c = v[0]->up - plane.a * tri.p[0].x - plane.b * tri.p[0].y;
+
+    std::vector<Tri> current{tri};
+    for (const Cut &cut : cuts) {
+      std::vector<Tri> next;
+      for (const Tri &t : current) {
+        Subtract(t, cut.tri.data(), plane, cut.plane, next);
+      }
+      current = std::move(next);
+    }
+    const bool whole = current.size() == 1 && current[0].p[0].x == tri.p[0].x && current[0].p[0].y == tri.p[0].y &&
+                       current[0].p[1].x == tri.p[1].x && current[0].p[1].y == tri.p[1].y && current[0].p[2].x == tri.p[2].x &&
+                       current[0].p[2].y == tri.p[2].y;
+    changed = changed || !whole;
+
+    for (const Tri &piece : current) {
+      if (areaOf(piece.p[0], piece.p[1], piece.p[2]) < kMinArea) {
+        continue;
+      }
+      Cell::T t{};
+      for (int j = 0; j < 3; ++j) {
+        double x = piece.p[j].x, y = piece.p[j].y, z = plane.Z(piece.p[j]);
+        // A corner the tile already had keeps its own height.
+        for (int k = 0; k < 3; ++k) {
+          if (std::fabs(x - tri.p[k].x) < 1e-9 && std::fabs(y - tri.p[k].y) < 1e-9) {
+            z = v[k]->up;
+          }
+        }
+        if (std::fabs(x - x0) < kOnEdge) x = x0;
+        if (std::fabs(x - x1) < kOnEdge) x = x1;
+        if (std::fabs(y - y0) < kOnEdge) y = y0;
+        if (std::fabs(y - y1) < kOnEdge) y = y1;
+        t.v[j] = cell.Vertex(x, y, z);
+      }
+      t.areaId = p.Area();
+      if (t.v[0] != t.v[1] && t.v[1] != t.v[2] && t.v[2] != t.v[0]) {
+        cell.tris.push_back(t);
+        after += areaOf(piece.p[0], piece.p[1], piece.p[2]);
+      }
+    }
+  }
+  if (!changed) {
+    return "nothing to cut there";
+  }
+  if (cell.tris.empty()) {
+    return "the cut would take all of this tile's floor, which is not supported";
+  }
+
+  Result result;
+  EmitCell(key, cell, {}, aSettings, result);
+  if (result.tiles.empty()) {
+    return result.issues.empty() ? "the cut tile could not be built" : result.issues[0];
+  }
+  navtile::Tile out = std::move(result.tiles[0]);
+  out.header.layer = aTile.header.layer;
+  out.header.userId = aTile.header.userId;
+  out.header.walkableHeight = aTile.header.walkableHeight;
+  out.header.walkableRadius = aTile.header.walkableRadius;
+  out.header.walkableClimb = aTile.header.walkableClimb;
+  out.header.bvQuantFactor = aTile.header.bvQuantFactor;
+  for (int k = 0; k < 3; ++k) {
+    out.header.bmin[k] = aTile.header.bmin[k];
+    out.header.bmax[k] = aTile.header.bmax[k];
+  }
+  // The tile's links stay as they were.
+  for (const navtile::OffMeshCon &con : aTile.offMeshCons) {
+    const navtile::Poly &standIn = aTile.polys[con.poly];
+    navtile::Connection link;
+    link.from = {con.pos[0], con.pos[2], con.pos[1]};
+    link.to = {con.pos[3], con.pos[5], con.pos[4]};
+    link.radius = con.radius;
+    link.twoWay = (con.flags & 1) != 0;
+    link.areaId = standIn.Area();
+    link.polyFlags = standIn.flags;
+    link.id = con.id;
+    navtile::AddConnection(out, link);
+  }
+  navtile::BuildDerived(out);
+  const std::string fault = navtile::Validate(out);
+  if (!fault.empty()) {
+    return "the cut tile is not sound: " + fault;
+  }
+  aTile = std::move(out);
+  aRemoved = before - after;
+  return "";
 }
 
 } // namespace navbuild

@@ -91,7 +91,7 @@ navmeshEditor.toolList = {
     { id = "floor", icon = "VectorPolygon", label = "Floor",
       hint = "Click the corners of a floor. Right click undoes the last corner. Enter, or a click on the first corner, finishes." },
     { id = "cut", icon = "ContentCut", label = "Cut-out",
-      hint = "Click the corners of a hole in a floor you drew. Right click undoes the last corner. Enter, or a click on the first corner, finishes." },
+      hint = "Click the corners of an area NPCs should not walk: it is cut out of the game's navmesh and out of floor you drew. Right click undoes the last corner. Enter, or a click on the first corner, finishes." },
     { id = "link", icon = "TransitConnectionVariant", label = "Link",
       hint = "Click where the link starts, then where it ends: either side of a doorway, the top and bottom of a ladder or a drop. Right click undoes the first click." },
     { id = "walk", icon = "Walk", label = "Test walk",
@@ -147,6 +147,10 @@ function navmeshEditor.commitPending()
 
     local kind = navmeshEditor.tool == navmeshEditor.tools.cut and "cut" or "floor"
     local index = document.addShape(kind, navmeshEditor.pending, settings.navmeshNewSurface, settings.navmeshNewShrink)
+    -- A cut-out takes away whatever navmesh is there, the game's own included.
+    if kind == "cut" then
+        document.shapes[index].gameTile = true
+    end
     navmeshEditor.pending = {}
     navmeshEditor.selected = { shape = index }
 end

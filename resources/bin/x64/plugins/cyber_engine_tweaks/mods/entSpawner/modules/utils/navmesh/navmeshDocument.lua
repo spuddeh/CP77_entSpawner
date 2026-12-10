@@ -12,6 +12,7 @@ local FOLDER = "data/navmesh/"
 ---@field surface integer Navmesh area id of a floor: 3 regular, 4 road, 5 pavement, 15 stairs, 1 terrain.
 ---@field shrink boolean Pull a floor's outline in by the width of a person.
 ---@field points table[] Corners in order, each { x, y, z } where it was clicked.
+---@field gameTile boolean? A cut-out that also cuts the game's own navmesh where it overlaps it.
 ---@field batch integer? Set on shapes a suggestion added, the same number for all of one suggestion.
 
 ---@class navmeshLinkData

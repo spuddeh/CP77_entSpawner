@@ -1,6 +1,7 @@
 // The tiles this tool has put into the running game's navmesh, and their buffers.
 #pragma once
 
+#include "tile/Builder.hpp"
 #include "tile/Tile.hpp"
 
 #include <set>
@@ -28,6 +29,10 @@ struct GameTile {
   int32_t x, y;
   std::vector<uint8_t> bytes;
 };
+
+// Cuts cut-outs out of the game's own navmesh, in every loaded cell they reach, and swaps the
+// edited tiles in. Edits to one tile add up; RestoreGame puts the game's tiles back.
+std::string CutGame(const std::vector<navbuild::Area> &aCuts, int aAgent);
 
 // Puts the game's own tile back wherever this tool has an edited copy of it in the mesh.
 std::string RestoreGame();

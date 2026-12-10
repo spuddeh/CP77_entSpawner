@@ -1,6 +1,9 @@
 // The tiles this tool has put into the running game's navmesh, and their buffers.
 #include "LiveTiles.hpp"
 
+#include "tile/Builder.hpp"
+#include <functional>
+
 #include "Engine.hpp"
 
 #include <cmath>
@@ -124,27 +127,28 @@ std::string CutVanilla(float aX, float aY, float aZ, float aRadius, int aAgent) 
   return text;
 }
 
-std::string LinkVanilla(const navtile::Connection &aConnection, int aAgent) {
-  std::lock_guard guard(s_mutex);
+namespace {
+
+// Applies an edit to the game's own tile in a cell, as that tile is now, and swaps the result in.
+// Edits add up; the game's first bytes are kept to put back. aEdit returns "" when it changed
+// the tile, else why not, and then nothing is swapped. Call with s_mutex held.
+std::string EditGame(int32_t aX, int32_t aY, int aAgent, const std::function<std::string(navtile::Tile &)> &aEdit,
+                     navtile::Tile *aResult = nullptr) {
   Engine::ExclusiveLock lock;
   void *navmesh = lock.Held() ? Engine::Navmesh(aAgent) : nullptr;
   if (!navmesh) {
     return "no navmesh: no world is loaded";
   }
-  const int32_t tx = static_cast<int32_t>(std::floor(aConnection.from.x / kTileSize));
-  const int32_t ty = static_cast<int32_t>(std::floor(aConnection.from.y / kTileSize));
-  const void *live = Engine::TileAt(navmesh, tx, ty, 0);
+  const void *live = Engine::TileAt(navmesh, aX, aY, 0);
   if (!live || !Engine::TileData(live) || Engine::TileDataSize(live) <= 0) {
     return "no layer-0 tile in this cell";
   }
   auto mine = s_held.end();
   for (auto it = s_held.begin(); it != s_held.end(); ++it) {
-    if (it->agent == aAgent && it->x == tx && it->y == ty && it->layer == 0 && Find(navmesh, *it) == live) {
+    if (it->agent == aAgent && it->x == aX && it->y == aY && it->layer == 0 && Find(navmesh, *it) == live) {
       mine = it;
     }
   }
-  // The tile as it is now, so this edit adds to the ones before it; the game's first bytes are kept
-  // to put back.
   const std::vector<uint8_t> current(Engine::TileData(live), Engine::TileData(live) + Engine::TileDataSize(live));
   const std::vector<uint8_t> original = mine != s_held.end() ? mine->original : current;
   navtile::Tile tile;
@@ -152,29 +156,91 @@ std::string LinkVanilla(const navtile::Connection &aConnection, int aAgent) {
   if (!navtile::Parse(current, tile, error)) {
     return "the tile does not parse: " + error;
   }
-  navtile::AddConnection(tile, aConnection);
+  const std::string why = aEdit(tile);
+  if (!why.empty()) {
+    return why;
+  }
   navtile::BuildDerived(tile);
   const std::string fault = navtile::Validate(tile);
   if (!fault.empty()) {
-    return "the tile with the link is not sound: " + fault;
+    return "the edited tile is not sound: " + fault;
   }
 
-  const uint32_t removed = Engine::RemoveTile(navmesh, Engine::TileRef(navmesh, live));
-  if (removed & 0x80000000U) {
+  if (Engine::RemoveTile(navmesh, Engine::TileRef(navmesh, live)) & 0x80000000U) {
     return "removeTile of the game's tile failed";
   }
   if (mine != s_held.end()) {
     s_held.erase(mine);
   }
   uint64_t ref = 0;
-  uint32_t status = AddBytes(navmesh, navtile::Serialize(tile), Held{nullptr, aAgent, tx, ty, 0, original, false}, ref);
+  uint32_t status = AddBytes(navmesh, navtile::Serialize(tile), Held{nullptr, aAgent, aX, aY, 0, original, false}, ref);
   if (status & 0x80000000U) {
-    status = AddBytes(navmesh, original, Held{nullptr, aAgent, tx, ty, 0, original, true}, ref);
+    status = AddBytes(navmesh, original, Held{nullptr, aAgent, aX, aY, 0, original, true}, ref);
     return status & 0x80000000U ? "addTile failed and the game's tile could not be put back" : "addTile of the edited tile failed; the game's tile is back";
   }
-  char text[160];
-  snprintf(text, sizeof(text), "ok tile (%d, %d) layer 0: %zu connections, ref 0x%llX", tx, ty, tile.offMeshCons.size(),
-           static_cast<unsigned long long>(ref));
+  if (aResult) {
+    *aResult = std::move(tile);
+  }
+  return "";
+}
+
+} // namespace
+
+std::string LinkVanilla(const navtile::Connection &aConnection, int aAgent) {
+  std::lock_guard guard(s_mutex);
+  const int32_t tx = static_cast<int32_t>(std::floor(aConnection.from.x / kTileSize));
+  const int32_t ty = static_cast<int32_t>(std::floor(aConnection.from.y / kTileSize));
+  navtile::Tile tile;
+  const std::string why = EditGame(tx, ty, aAgent, [&](navtile::Tile &aTile) {
+    navtile::AddConnection(aTile, aConnection);
+    return std::string();
+  }, &tile);
+  if (!why.empty()) {
+    return why;
+  }
+  char text[120];
+  snprintf(text, sizeof(text), "ok tile (%d, %d) layer 0: %zu connections", tx, ty, tile.offMeshCons.size());
+  return text;
+}
+
+std::string CutGame(const std::vector<navbuild::Area> &aCuts, int aAgent) {
+  std::lock_guard guard(s_mutex);
+  // Every cell a cut-out reaches, with a person's width to spare for cut-outs that grow by it.
+  std::set<std::pair<int32_t, int32_t>> cells;
+  for (const navbuild::Area &cut : aCuts) {
+    if (cut.corners.size() < 3) {
+      continue;
+    }
+    float minX = cut.corners[0].x, maxX = minX, minY = cut.corners[0].y, maxY = minY;
+    for (const navtile::GamePoint &p : cut.corners) {
+      minX = std::min(minX, p.x), maxX = std::max(maxX, p.x), minY = std::min(minY, p.y), maxY = std::max(maxY, p.y);
+    }
+    for (int32_t y = static_cast<int32_t>(std::floor((minY - 1) / kTileSize)); y <= static_cast<int32_t>(std::floor((maxY + 1) / kTileSize)); ++y) {
+      for (int32_t x = static_cast<int32_t>(std::floor((minX - 1) / kTileSize)); x <= static_cast<int32_t>(std::floor((maxX + 1) / kTileSize)); ++x) {
+        cells.insert({x, y});
+      }
+    }
+  }
+  navbuild::Settings settings;
+  double total = 0;
+  int tiles = 0;
+  std::string problem;
+  for (const auto &[x, y] : cells) {
+    double removed = 0;
+    const std::string why = EditGame(x, y, aAgent, [&](navtile::Tile &aTile) { return navbuild::CutTile(aTile, aCuts, settings, removed); });
+    if (why.empty()) {
+      total += removed;
+      ++tiles;
+    } else if (why != "nothing to cut there" && why != "no layer-0 tile in this cell") {
+      problem = why;
+    }
+  }
+  char text[200];
+  if (!problem.empty() && tiles == 0) {
+    snprintf(text, sizeof(text), "fail %s", problem.c_str());
+  } else {
+    snprintf(text, sizeof(text), "ok cut %.2f m2 from %d game tile(s)%s%s", total, tiles, problem.empty() ? "" : "; ", problem.c_str());
+  }
   return text;
 }
 
