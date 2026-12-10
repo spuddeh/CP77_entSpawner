@@ -29,6 +29,9 @@ struct GameTile {
   std::vector<uint8_t> bytes;
 };
 
+// Puts the game's own tile back wherever this tool has an edited copy of it in the mesh.
+std::string RestoreGame();
+
 // Every game tile that stands edited, for the export.
 std::vector<GameTile> EditedGameTiles();
 

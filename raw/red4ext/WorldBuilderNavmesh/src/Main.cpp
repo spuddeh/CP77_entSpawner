@@ -348,6 +348,12 @@ void Native_EditedGameTiles(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame
   ReturnTexts(aOut, tiles);
 }
 
+// native func WBNavRestoreGame() -> String
+void Native_RestoreGame(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::CString *aOut, int64_t) {
+  aFrame->code++;
+  Return(aOut, LiveTiles::RestoreGame());
+}
+
 // native func WBNavRemoveBuilt() -> String
 void Native_RemoveBuilt(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::CString *aOut, int64_t) {
   aFrame->code++;
@@ -387,6 +393,7 @@ void RegisterNatives() {
                  "array:String");
   RegisterNative("WBNavBuiltTiles", &Native_BuiltTiles, {}, "array:String");
   RegisterNative("WBNavEditedGameTiles", &Native_EditedGameTiles, {}, "array:String");
+  RegisterNative("WBNavRestoreGame", &Native_RestoreGame, {});
   RegisterNative("WBNavRemoveBuilt", &Native_RemoveBuilt, {});
 }
 
