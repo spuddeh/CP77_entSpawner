@@ -18,7 +18,7 @@ local style = require("modules/ui/style")
 local navmeshEditor = {}
 
 ---Tools of the editor.
-navmeshEditor.tools = { select = "select", floor = "floor", cut = "cut", link = "link", suggest = "suggest" }
+navmeshEditor.tools = { select = "select", floor = "floor", cut = "cut", link = "link", suggest = "suggest", walk = "walk" }
 
 ---Whether the viewport belongs to the navmesh editor.
 navmeshEditor.enabled = false
@@ -93,6 +93,8 @@ navmeshEditor.toolList = {
       hint = "Click the corners of a hole in a floor you drew. Right click undoes the last corner. Enter, or a click on the first corner, finishes." },
     { id = "link", icon = "TransitConnectionVariant", label = "Link",
       hint = "Click where the link starts, then where it ends: either side of a doorway, the top and bottom of a ladder or a drop. Right click undoes the first click." },
+    { id = "walk", icon = "Walk", label = "Test walk",
+      hint = "Click where an NPC should start, then where it should go. It is spawned, sent, watched and removed, and you are told whether it got there. Right click stops the test or clears the first click." },
     { id = "select", icon = "CursorDefault", label = "Edit",
       hint = "Click a shape, a corner or a link end. Drag a corner to move it. Delete removes it. Right click clears the selection." }
 }
@@ -129,6 +131,7 @@ function navmeshEditor.setTool(tool)
     navmeshEditor.tool = tool
     navmeshEditor.pending = {}
     navmeshEditor.linkStart = nil
+    navmeshEditor.walkStart = nil
     dragging = false
     suggest.cancel()
 end
@@ -287,6 +290,36 @@ local function updateLinkTool(clicked, undo)
     end
 end
 
+---The first click of a walk test.
+---@type table?
+navmeshEditor.walkStart = nil
+
+-- How far (metres) a clicked point may be from navmesh and still start or end a walk test.
+local WALK_SNAP = 1
+
+local function updateWalkTool(clicked, undo)
+    if undo then
+        if walkTest.running then walkTest.cancel() end
+        navmeshEditor.walkStart = nil
+        return
+    end
+    if not clicked or not navmeshEditor.cursor or walkTest.running then return end
+
+    local point = navmeshEditor.cursor
+    if not endLands(point, WALK_SNAP) then
+        walkTest.status = string.format("That spot has no navmesh within %d m, so an NPC cannot stand there. Click on or beside navmesh.", WALK_SNAP)
+        return
+    end
+
+    if not navmeshEditor.walkStart then
+        navmeshEditor.walkStart = point
+        walkTest.status = "Now click where the NPC should go."
+    else
+        walkTest.start(navmeshEditor.walkStart, point, false)
+        navmeshEditor.walkStart = nil
+    end
+end
+
 local function updateSuggestTool(clicked, undo)
     if clicked and navmeshEditor.cursor and not suggest.running then
         suggest.start(navmeshEditor.cursor)
@@ -360,6 +393,8 @@ local function update()
         updateSelectTool(ctx, clicked, undo, mouseX, mouseY)
     elseif navmeshEditor.tool == navmeshEditor.tools.suggest then
         updateSuggestTool(clicked, undo)
+    elseif navmeshEditor.tool == navmeshEditor.tools.walk then
+        updateWalkTool(clicked, undo)
     else
         updateOutlineTool(ctx, clicked, undo, mouseX, mouseY)
     end
@@ -405,6 +440,10 @@ local function drawToolbar()
         style.tooltip("Leave the navmesh editor. What you drew stays, saved and built.")
 
         style.styledTextWrapped(hint, style.mutedColor)
+        if navmeshEditor.tool == navmeshEditor.tools.walk and walkTest.status ~= "" then
+            local failed = walkTest.last and not walkTest.running and walkTest.last.outcome ~= "arrived"
+            style.styledTextWrapped(walkTest.status, failed and style.warnColor or style.regularColor)
+        end
         if navmeshEditor.tool == navmeshEditor.tools.suggest and suggest.status ~= "" then
             style.styledTextWrapped(suggest.status, style.regularColor)
         end
@@ -447,6 +486,28 @@ local function drawDocument(ctx)
         overlay.lines(ctx, outline({ link.from, link.to }, false), rgb, 255, isSelected and 3 or 2)
         overlay.dot(ctx, link.from.x, link.from.y, link.from.z + LIFT, rgb, 4, isSelected and SELECTED_COLOR or nil)
         overlay.dot(ctx, link.to.x, link.to.y, link.to.z + LIFT, rgb, 4, isSelected and SELECTED_COLOR or nil)
+    end
+end
+
+local WALKED_COLOR = { 90, 220, 255 }
+
+---The walk test's marks: the first click, and the way the NPC went on the last test.
+local function drawWalk(ctx)
+    local start = navmeshEditor.walkStart
+    if start then
+        overlay.dot(ctx, start.x, start.y, start.z + LIFT, WALKED_COLOR, 6, SELECTED_COLOR)
+        if navmeshEditor.cursor then
+            overlay.lines(ctx, outline({ start, navmeshEditor.cursor }, false), WALKED_COLOR, 255, 2)
+        end
+    end
+
+    local last = walkTest.last
+    if last and navmeshEditor.tool == navmeshEditor.tools.walk then
+        if #last.samples >= 2 then
+            overlay.lines(ctx, outline(last.samples, false), WALKED_COLOR, 255, 3)
+        end
+        overlay.dot(ctx, last.from.x, last.from.y, last.from.z + LIFT, WALKED_COLOR, 5, SELECTED_COLOR)
+        overlay.dot(ctx, last.to.x, last.to.y, last.to.z + LIFT, last.outcome == "arrived" and PENDING_COLOR or DEAD_LINK_COLOR, 6, SELECTED_COLOR)
     end
 end
 
@@ -531,6 +592,7 @@ local function frame(overlayOpen)
 
     drawDocument(ctx)
     drawPending(ctx)
+    drawWalk(ctx)
     overlay.finish(ctx)
 end
 

@@ -88,7 +88,7 @@ local function finish(outcome, text)
     navmeshWalkTest.last.doors, navmeshWalkTest.last.doorsOpened = doors, opened
     navmeshWalkTest.last.text = string.format("%s In %.1f s the NPC walked %.1f m (the pathfinder's route is %.1f m) and ended %.1f m from the target.%s",
         text, navmeshWalkTest.last.seconds, walked, s.predicted, navmeshWalkTest.last.left,
-        doors > 0 and string.format(" It passed %d door(s), %d seen open.", doors, opened) or "")
+        doors > 0 and string.format(" It came within %.1f m of %d door(s); %d opened.", DOOR_REACH, doors, opened) or "")
     navmeshWalkTest.status = navmeshWalkTest.last.text
 
     if s.id and not s.keep then
