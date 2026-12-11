@@ -1,13 +1,13 @@
 ---Draws the loaded navmesh through the game's own debug renderer, in the world: walls hide it unless it
 ---is set to show through them, and it stays in place as the camera turns, which nothing drawn with ImGui
----does. The renderer is only reachable through another mod's hooks, so this
----uses whichever mod has them: another mod's natives. With neither, the viewer draws flat on the screen with ImGui.
+---does. The WorldBuilderNavmesh plugin reaches the renderer. Where it cannot, another mod's natives are used,
+---and with none of them the viewer draws flat on the screen with ImGui.
 
 local settings = require("modules/utils/core/settings")
 
 local navmeshWorldDraw = {}
 
--- Natives are named <prefix>_Lines, <prefix>_Triangles, <prefix>_Text and <prefix>_Clear.
+-- Natives are named <prefix>_Lines, <prefix>_Triangles, <prefix>_Text and <prefix>_Clear: the plugin's.
 local PREFIXES = { "WBNavDraw" }
 -- Shapes are tagged with this, so clearing them leaves every other mod's alone.
 local CHANNEL = "wb_navmesh"
@@ -27,7 +27,7 @@ local XRAY = 0.35
 local prefix = nil
 local looked = false
 
----The native prefix of the mod that can draw in the world, nil when none can.
+---The native prefix of what can draw in the world, nil when none can.
 ---@return string?
 function navmeshWorldDraw.backend()
     if not looked then
