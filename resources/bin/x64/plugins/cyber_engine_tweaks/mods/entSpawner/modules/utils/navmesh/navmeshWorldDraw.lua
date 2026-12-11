@@ -1,15 +1,13 @@
----Draws the loaded navmesh through the game's own debug renderer, in the world: walls hide it unless it
+---Draws the loaded navmesh with the game's own renderer, in the world: walls hide it unless it
 ---is set to show through them, and it stays in place as the camera turns, which nothing drawn with ImGui
----does. The WorldBuilderNavmesh plugin reaches the renderer. Where it cannot, another mod's natives are used,
----and with none of them the viewer draws flat on the screen with ImGui.
+---does. The WorldBuilderNavmesh plugin reaches the renderer. Where it cannot, the viewer draws flat on the
+---screen with ImGui.
 
 local settings = require("modules/utils/core/settings")
 
 local navmeshWorldDraw = {}
 
--- Natives are named <prefix>_Lines, <prefix>_Triangles, <prefix>_Text and <prefix>_Clear: the plugin's.
-local PREFIXES = { "WBNavDraw" }
--- Shapes are tagged with this, so clearing them leaves every other mod's alone.
+-- Shapes are tagged with this, so they are cleared apart from the editor's marks.
 local CHANNEL = "wb_navmesh"
 -- Shapes stay until cleared; the viewer clears and sends them again on every read of the mesh.
 local SECONDS = 3600
@@ -24,22 +22,15 @@ local LIFT = 0.05
 -- game's own hides the navmesh under it; this keeps it readable.
 local XRAY = 0.35
 
-local prefix = nil
-local looked = false
+local ready = nil
 
----The native prefix of what can draw in the world, nil when none can.
----@return string?
-function navmeshWorldDraw.backend()
-    if not looked then
-        looked = true
-        for _, name in ipairs(PREFIXES) do
-            if pcall(function() Game[name .. "_Clear"](CHANNEL) end) then
-                prefix = name
-                break
-            end
-        end
+---Whether the game's renderer can be drawn with.
+---@return boolean
+function navmeshWorldDraw.available()
+    if ready == nil then
+        ready = pcall(function() Game.WBNavDraw_Clear(CHANNEL) end)
     end
-    return prefix
+    return ready
 end
 
 local function color(rgb, alpha)
@@ -51,8 +42,8 @@ end
 
 ---Removes everything this module drew.
 function navmeshWorldDraw.clear()
-    if prefix then
-        pcall(function() Game[prefix .. "_Clear"](CHANNEL) end)
+    if ready then
+        pcall(function() Game.WBNavDraw_Clear(CHANNEL) end)
     end
 end
 
@@ -65,7 +56,7 @@ end
 
 ---Call before sending shapes: sets how the hidden parts of this module's shapes show.
 function navmeshWorldDraw.begin()
-    pcall(function() Game[prefix .. "_SetXRay"](CHANNEL, XRAY) end)
+    pcall(function() Game.WBNavDraw_SetXRay(CHANNEL, XRAY) end)
 end
 
 ---@param points Vector4[] Corner triples.
@@ -73,7 +64,7 @@ end
 ---@param alpha number 0 to 255.
 function navmeshWorldDraw.triangles(points, rgb, alpha)
     if #points >= 3 then
-        Game[prefix .. "_Triangles"](lifted(points), color(rgb, alpha), SECONDS, settings.navmeshDrawFlat == true, CHANNEL, 0)
+        Game.WBNavDraw_Triangles(lifted(points), color(rgb, alpha), SECONDS, settings.navmeshDrawFlat == true, CHANNEL, 0)
     end
 end
 
@@ -86,7 +77,7 @@ function navmeshWorldDraw.lines(points, rgb, alpha, kind)
         -- Widths are metres in the world; 0 is the renderer's thinnest line, one pixel at any distance.
         local outline = settings.navmeshWorldLineWidth
         local width = kind == "inner" and 0 or kind == "link" and outline * LINK_WIDTH_RATIO or outline
-        Game[prefix .. "_Lines"](lifted(points), color(rgb, alpha), SECONDS, settings.navmeshDrawFlat == true, CHANNEL, width)
+        Game.WBNavDraw_Lines(lifted(points), color(rgb, alpha), SECONDS, settings.navmeshDrawFlat == true, CHANNEL, width)
     end
 end
 
@@ -95,7 +86,7 @@ end
 ---@param rgb integer[]
 ---@param scale number
 function navmeshWorldDraw.text(position, text, rgb, scale)
-    Game[prefix .. "_Text"](position, text, color(rgb, 255), SECONDS, CHANNEL, scale * TEXT_SCALE)
+    Game.WBNavDraw_Text(position, text, color(rgb, 255), SECONDS, CHANNEL, scale * TEXT_SCALE)
 end
 
 -- The editor's own marks: what is drawn, selected and suggested. They show through everything.
@@ -116,14 +107,14 @@ local sentMarks, sentAt = nil, 0
 function navmeshWorldDraw.clearMarks()
     if not sentMarks then return end
     sentMarks = nil
-    pcall(function() Game[prefix .. "_Clear"](MARKS) end)
+    pcall(function() Game.WBNavDraw_Clear(MARKS) end)
 end
 
 ---Something to draw one frame's marks with, the same calls as the flat ones. Nil when nothing
 ---can draw in the world. A mark in the world does not shake as the camera turns.
 ---@return table?
 function navmeshWorldDraw.marks()
-    if not navmeshWorldDraw.backend() then return nil end
+    if not navmeshWorldDraw.available() then return nil end
 
     local pen, hash = {}, 0
     local strokes, dots, labels = {}, {}, {}
@@ -173,13 +164,13 @@ function navmeshWorldDraw.marks()
     function pen.finish()
         local now = os.clock()
         if sentMarks == hash and now - sentAt < MARKS_SECONDS then return end
-        Game[prefix .. "_Clear"](MARKS)
+        Game.WBNavDraw_Clear(MARKS)
         sentMarks, sentAt = hash, now
 
         for _, stroke in pairs(strokes) do
             local points, p = {}, stroke.points
             for n = 1, #p - 2, 3 do points[#points + 1] = Vector4.new(p[n], p[n + 1], p[n + 2], 1) end
-            if #points >= 2 then Game[prefix .. "_Lines"](points, color(stroke.rgb, stroke.alpha), SECONDS, true, MARKS, settings.navmeshWorldLineWidth * stroke.size / OUTLINE_PIXELS) end
+            if #points >= 2 then Game.WBNavDraw_Lines(points, color(stroke.rgb, stroke.alpha), SECONDS, true, MARKS, settings.navmeshWorldLineWidth * stroke.size / OUTLINE_PIXELS) end
         end
         for _, dot in pairs(dots) do
             local points, p, size = {}, dot.points, dot.size * DOT_PIXEL
@@ -191,10 +182,10 @@ function navmeshWorldDraw.marks()
                     for _, offset in ipairs({ a, b, { 0, 0, 1 }, b, a, { 0, 0, -1 } }) do points[#points + 1] = corner(offset) end
                 end
             end
-            if #points >= 3 then Game[prefix .. "_Triangles"](points, color(dot.rgb, dot.alpha), SECONDS, true, MARKS, 0) end
+            if #points >= 3 then Game.WBNavDraw_Triangles(points, color(dot.rgb, dot.alpha), SECONDS, true, MARKS, 0) end
         end
         for _, label in ipairs(labels) do
-            Game[prefix .. "_Text"](Vector4.new(label.x, label.y, label.z, 1), label.text, color(label.rgb, 255), SECONDS, MARKS,
+            Game.WBNavDraw_Text(Vector4.new(label.x, label.y, label.z, 1), label.text, color(label.rgb, 255), SECONDS, MARKS,
                 settings.navmeshLabelScale * TEXT_SCALE * label.scale)
         end
     end

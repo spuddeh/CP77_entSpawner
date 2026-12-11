@@ -9,8 +9,8 @@
 // second run's requests with the first run's, in order, so a frame has to do the same in both: one
 // request more or fewer crashes the game.
 //
-// Another mod may run that step itself. Then only the shapes are handed over, and that mod's step draws
-// them with its own, so nothing is drawn twice.
+// The shapes other mods want drawn are set aside while ours are, and put back, so it makes no
+// difference which of them are installed.
 #include "Draw.hpp"
 
 #include <RED4ext/Scripting/Natives/Generated/Color.hpp>
@@ -39,12 +39,15 @@ constexpr uint32_t kFragmentsExecute = 2431525523; // CRenderNode_RenderDebugFra
 constexpr uint32_t kCollectExecute = 1862147922;   // CRenderNode_CollectDebug::Execute
 constexpr uint32_t kFxaaExecute = 4154727883;      // CRenderNode_ApplyFXAA::Execute
 constexpr uint32_t kGlyphExecute = 110896081;      // CRenderNode_UpdateGlyphCacheTexture::Execute
-constexpr uint32_t kCreateDrawer = 3379896304;     // CRenderInterface::CreateDebugDrawer
-constexpr uint32_t kSettingsCtor = 1721503656;     // rend::IDebugDrawer::RenderSettings
+constexpr uint32_t kCreateDrawer = 3379896304;     // makes a drawer, which holds shapes to draw
+constexpr uint32_t kSettingsCtor = 1721503656;     // how a drawer's shape looks
 constexpr uint32_t kSettingsDtor = 1724256169;
 constexpr uint32_t kBuilderCtor = 4016837104; // rend::FragmentBuilder
 constexpr uint32_t kBuilderDtor = 3134196510;
 constexpr uint32_t kAddWorldText = 705305384;
+constexpr uint32_t kRegisterStage = 3460832650; // CRenderStageRegistry::RegisterStageId
+constexpr uint32_t kClearStage = 4193065760;    // RenderStageCollector::Clear(RenderStageId, SRenderStageCluster)
+constexpr uint32_t kRenderer = 1931610229;      // GRender
 
 using Execute_t = void (*)(void *aNode, void *aContext, void *aJobs);
 using CreateDrawer_t = void *(*)(void *aInterface, const void *aMask, uint32_t aWidth, uint32_t aHeight);
@@ -58,8 +61,15 @@ struct TextView {
 using AddWorldText_t = void (*)(void *aBuilder, const float *aPosition, int32_t aX, int32_t aY, const TextView *aText,
                                 float aScale);
 
-Execute_t s_fxaa = nullptr, s_glyph = nullptr, s_fragments = nullptr;
-Execute_t s_collect = nullptr;
+using RegisterStage_t = uint32_t *(*)(void *aRegistry, uint32_t *aOut, const TextView *aName, uint32_t aUnused);
+using ClearStage_t = void (*)(void *aCollector, uint32_t aStage, uint8_t aBucket);
+
+// Hooked: each calls the engine's own.
+Execute_t s_fxaa = nullptr, s_glyph = nullptr, s_collect = nullptr;
+Execute_t s_fragments = nullptr;
+RegisterStage_t s_registerStage = nullptr;
+ClearStage_t s_clearStage = nullptr;
+void **s_renderer = nullptr;
 CreateDrawer_t s_createDrawer = nullptr;
 Settings_t s_settingsCtor = nullptr, s_settingsDtor = nullptr;
 BuilderCtor_t s_builderCtor = nullptr;
@@ -69,12 +79,14 @@ AddWorldText_t s_addWorldText = nullptr;
 // SRenderNodeImplContext: the camera's data, and whether this run draws (bit 1) or claims buffers.
 constexpr size_t kContextCamera = 0x18, kContextFlags = 0x30, kContextFlow = 0x08, kContextView = 0x34, kContextGroup = 0x38;
 constexpr uint8_t kDraws = 2;
-// Camera data: the drawer CollectDebug reads.
-constexpr size_t kCameraDrawer = 0x24D0;
+// Camera data: the drawer CollectDebug reads, and what collects shapes for the frame.
+constexpr size_t kCameraDrawer = 0x24D0, kCameraCollector = 0x2C40, kCollector = 0x40;
+// RenderStageCollector: a stage's buckets, and the size of one. GRender: its register of stages.
+constexpr size_t kBuckets = 10, kBucketSize = 0x1C0, kStageRegistry = 0x120;
 // rend::FragmentBuilder: its size and its color.
 constexpr size_t kBuilderSize = 0x40550, kBuilderColor = 0x4E4;
 constexpr size_t kSettingsSize = 0x80, kSettingsFlags = 0x11;
-// IDebugDrawer's virtual functions.
+// A drawer's virtual functions.
 constexpr size_t kDrawerDelete = 0, kDrawerSubmit = 2;
 
 // A step of the render graph as RenderDebugFragments and CollectDebug read it.
@@ -91,7 +103,7 @@ struct Vertex {
 };
 static_assert(sizeof(Vertex) == 24);
 
-// rend::IDebugDrawer::RenderGeometry
+// A drawer's shape, as the engine reads it.
 struct Geometry {
   uint8_t mode = 0; // 0 lines, 2 triangles
   uint8_t flags = 0;
@@ -146,11 +158,7 @@ std::deque<Retired> s_retired;
 uint64_t s_frame = 0;
 alignas(16) uint8_t s_builder[kBuilderSize];
 
-// Whether another mod, or the engine, runs the debug step.
-std::atomic<bool> s_othersDraw{false};
 thread_local bool t_ours = false;
-// Frames watched before deciding that nobody else does.
-constexpr uint64_t kWatched = 120;
 // A drawer is kept this many frames after its last, for the graphics card to finish with it.
 constexpr uint64_t kKeepFrames = 8;
 
@@ -323,10 +331,11 @@ void *Build(const std::vector<Item> &aItems, const std::unordered_map<uint64_t, 
   return drawer;
 }
 
+uint8_t *CameraOf(void *aContext) { return *reinterpret_cast<uint8_t **>(static_cast<uint8_t *>(aContext) + kContextCamera); }
+
 // Hands a drawer's shapes to the frame. The camera's own drawer is put straight back.
 void Collect(void *aDrawer, void *aContext, void *aJobs) {
-  auto *camera = *reinterpret_cast<uint8_t **>(static_cast<uint8_t *>(aContext) + kContextCamera);
-  auto *slot = reinterpret_cast<void **>(camera + kCameraDrawer);
+  auto *slot = reinterpret_cast<void **>(CameraOf(aContext) + kCameraDrawer);
   void *was = *slot;
   *slot = aDrawer;
   Node node;
@@ -334,54 +343,88 @@ void Collect(void *aDrawer, void *aContext, void *aJobs) {
   *slot = was;
 }
 
-// Takes in what scripts changed, and hands the frame everything there is to draw.
-void CollectAll(void *aContext, void *aJobs) {
-  std::lock_guard frame(s_frameLock);
+uint32_t Stage() {
+  static const uint32_t stage = [] {
+    uint32_t found = 0;
+    // The engine's own name for the stage.
+    const TextView name{"renderstage_debugdraw", 21};
+    s_registerStage(static_cast<uint8_t *>(*s_renderer) + kStageRegistry, &found, &name, 0);
+    return found;
+  }();
+  return stage;
+}
+
+// While this lives, only what is collected is in the debug stage. What was there is put back after.
+class Alone {
+public:
+  explicit Alone(void *aContext)
+      : m_collector(*reinterpret_cast<uint8_t **>(CameraOf(aContext) + kCameraCollector) + kCollector), m_stage(Stage()),
+        m_buckets(m_collector + kBucketSize * kBuckets * m_stage) {
+    std::memcpy(m_was, m_buckets, sizeof(m_was));
+    std::memset(m_buckets, 0, sizeof(m_was));
+  }
+  ~Alone() {
+    for (size_t bucket = 0; bucket < kBuckets; ++bucket) {
+      s_clearStage(m_collector, m_stage, static_cast<uint8_t>(bucket));
+    }
+    std::memcpy(m_buckets, m_was, sizeof(m_was));
+  }
+  Alone(const Alone &) = delete;
+  Alone &operator=(const Alone &) = delete;
+
+private:
+  uint8_t *m_collector;
+  uint32_t m_stage;
+  uint8_t *m_buckets;
+  uint8_t m_was[kBucketSize * kBuckets];
+};
+
+// Takes in what scripts changed, and lets go of what the graphics card is done with.
+void Update() {
   ++s_frame;
   while (!s_retired.empty() && s_retired.front().frame + kKeepFrames < s_frame) {
     Release(s_retired.front().drawer);
     s_retired.pop_front();
   }
 
-  {
-    std::lock_guard lock(s_lock);
-    if (s_changed) {
-      s_changed = false;
-      if (s_drawer) {
-        s_retired.push_back({s_drawer, s_frame});
-      }
-      s_drawer = Build(s_items, s_xray);
-      s_texts.clear();
-      for (const Item &item : s_items) {
-        if (item.shape == Shape::Text) {
-          s_texts.push_back(item);
-        }
-      }
-    }
+  std::lock_guard lock(s_lock);
+  if (!s_changed) {
+    return;
   }
+  s_changed = false;
   if (s_drawer) {
-    Collect(s_drawer, aContext, aJobs);
+    s_retired.push_back({s_drawer, s_frame});
   }
-
-  // Collecting text moves its letters to where they are on the screen, so it is made again every frame.
-  if (!s_texts.empty()) {
-    void *drawer = NewDrawer();
-    s_builderCtor(s_builder, drawer, 0xFF, 0);
-    for (const Item &item : s_texts) {
-      const TextView view{item.text.c_str(), static_cast<uint32_t>(item.text.size())};
-      // With a black edge, so it reads on any background.
-      const uint32_t black = static_cast<uint32_t>(item.color.Alpha) << 24;
-      std::memcpy(s_builder + kBuilderColor, &black, sizeof(black));
-      for (const auto &[x, y] : {std::pair{1, 0}, std::pair{-1, 0}, std::pair{0, 1}, std::pair{0, -1}}) {
-        s_addWorldText(s_builder, &item.points[0].X, x, y, &view, item.size);
-      }
-      std::memcpy(s_builder + kBuilderColor, &item.color, sizeof(uint32_t));
-      s_addWorldText(s_builder, &item.points[0].X, 0, 0, &view, item.size);
+  s_drawer = Build(s_items, s_xray);
+  s_texts.clear();
+  for (const Item &item : s_items) {
+    if (item.shape == Shape::Text) {
+      s_texts.push_back(item);
     }
-    s_builderDtor(s_builder);
-    Collect(drawer, aContext, aJobs);
-    s_retired.push_back({drawer, s_frame});
   }
+}
+
+// Collecting text moves its letters to where they are on the screen, so it is made again every frame.
+void CollectText(void *aContext, void *aJobs) {
+  if (s_texts.empty()) {
+    return;
+  }
+  void *drawer = NewDrawer();
+  s_builderCtor(s_builder, drawer, 0xFF, 0);
+  for (const Item &item : s_texts) {
+    const TextView view{item.text.c_str(), static_cast<uint32_t>(item.text.size())};
+    // With a black edge, so it reads on any background.
+    const uint32_t black = static_cast<uint32_t>(item.color.Alpha) << 24;
+    std::memcpy(s_builder + kBuilderColor, &black, sizeof(black));
+    for (const auto &[x, y] : {std::pair{1, 0}, std::pair{-1, 0}, std::pair{0, 1}, std::pair{0, -1}}) {
+      s_addWorldText(s_builder, &item.points[0].X, x, y, &view, item.size);
+    }
+    std::memcpy(s_builder + kBuilderColor, &item.color, sizeof(uint32_t));
+    s_addWorldText(s_builder, &item.points[0].X, 0, 0, &view, item.size);
+  }
+  s_builderDtor(s_builder);
+  Collect(drawer, aContext, aJobs);
+  s_retired.push_back({drawer, s_frame});
 }
 
 bool Draws(const void *aContext) { return (static_cast<const uint8_t *>(aContext)[kContextFlags] & kDraws) != 0; }
@@ -395,16 +438,11 @@ void RunStep(int32_t aKind, void *aContext, void *aJobs) {
   t_ours = false;
 }
 
-std::atomic<uint64_t> s_seen{0};
-
-// Whether the debug step is run from here.
-bool IsOurs() { return !s_othersDraw.load() && s_seen.load() >= kWatched; }
-
-void OnFragments(void *aNode, void *aContext, void *aJobs) {
-  if (!t_ours && !s_othersDraw.exchange(true)) {
-    s_sdk->logger->Info(s_handle, "Another mod draws in the world already, so it draws World Builder's shapes too");
+// Other mods that draw collect their shapes in the debug step. In a run of ours they wait for their own.
+void OnCollect(void *aNode, void *aContext, void *aJobs) {
+  if (!t_ours) {
+    s_collect(aNode, aContext, aJobs);
   }
-  s_fragments(aNode, aContext, aJobs);
 }
 
 // Whether a frame's first run ran the debug step, so that its second does too.
@@ -436,34 +474,37 @@ private:
 Plan s_plan;
 
 // Runs the debug step where both runs of the frame do. aWanted is asked in the first.
-bool RunPlanned(int32_t aKind, void *aContext, void *aJobs, bool aWanted) {
+void RunPlanned(int32_t aKind, void *aContext, void *aJobs, bool aWanted) {
   if (!Draws(aContext)) {
     s_plan.Set(aContext, aKind, aWanted);
-  } else {
-    aWanted = s_plan.Get(aContext, aKind);
-    if (aWanted && aKind == 0) {
-      CollectAll(aContext, aJobs);
+    if (aWanted) {
+      RunStep(aKind, aContext, aJobs);
     }
+    return;
   }
-  if (aWanted) {
-    RunStep(aKind, aContext, aJobs);
+  if (!s_plan.Get(aContext, aKind)) {
+    return;
   }
-  return aWanted;
+  std::lock_guard frame(s_frameLock);
+  Alone alone(aContext);
+  if (aKind == 0) {
+    Update();
+    if (s_drawer) {
+      Collect(s_drawer, aContext, aJobs);
+    }
+  } else {
+    CollectText(aContext, aJobs);
+  }
+  RunStep(aKind, aContext, aJobs);
 }
 
 void OnFxaa(void *aNode, void *aContext, void *aJobs) {
   s_fxaa(aNode, aContext, aJobs);
-  const bool draws = Draws(aContext);
-  if (draws) {
-    ++s_seen;
-  }
-  if (!RunPlanned(0, aContext, aJobs, s_wanted && IsOurs()) && draws && s_othersDraw) {
-    CollectAll(aContext, aJobs);
-  }
+  RunPlanned(0, aContext, aJobs, s_wanted);
 }
 
 void OnGlyph(void *aNode, void *aContext, void *aJobs) {
-  RunPlanned(1, aContext, aJobs, s_wanted && s_hasText && IsOurs());
+  RunPlanned(1, aContext, aJobs, s_wanted && s_hasText);
   s_glyph(aNode, aContext, aJobs);
 }
 
@@ -574,10 +615,7 @@ void Native_Status(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext
     std::lock_guard frame(s_frameLock);
     drawers = s_retired.size() + (s_drawer ? 1 : 0);
   }
-  *aOut = RED4ext::CString(((s_othersDraw ? std::string("another mod draws") : std::string(IsOurs() ? "draws itself" : "watching")) +
-                            ", items " + std::to_string(items) + ", frames " + std::to_string(s_frame) + ", seen " +
-                            std::to_string(s_seen.load()) + ", drawers " + std::to_string(drawers))
-                               .c_str());
+  *aOut = RED4ext::CString(("items " + std::to_string(items) + ", frames " + std::to_string(s_frame) + ", drawers " + std::to_string(drawers)).c_str());
 }
 
 } // namespace
@@ -586,14 +624,17 @@ bool Load(const RED4ext::v1::Sdk *aSdk, RED4ext::v1::PluginHandle aHandle) {
   s_sdk = aSdk;
   s_handle = aHandle;
   const auto find = [](uint32_t aHash) { return RED4ext::UniversalRelocBase::Resolve(aHash); };
-  s_collect = reinterpret_cast<Execute_t>(find(kCollectExecute));
+  s_fragments = reinterpret_cast<Execute_t>(find(kFragmentsExecute));
+  s_registerStage = reinterpret_cast<RegisterStage_t>(find(kRegisterStage));
+  s_clearStage = reinterpret_cast<ClearStage_t>(find(kClearStage));
+  s_renderer = reinterpret_cast<void **>(find(kRenderer));
   s_createDrawer = reinterpret_cast<CreateDrawer_t>(find(kCreateDrawer));
   s_settingsCtor = reinterpret_cast<Settings_t>(find(kSettingsCtor));
   s_settingsDtor = reinterpret_cast<Settings_t>(find(kSettingsDtor));
   s_builderCtor = reinterpret_cast<BuilderCtor_t>(find(kBuilderCtor));
   s_builderDtor = reinterpret_cast<BuilderDtor_t>(find(kBuilderDtor));
   s_addWorldText = reinterpret_cast<AddWorldText_t>(find(kAddWorldText));
-  if (!s_collect || !s_createDrawer || !s_settingsCtor || !s_settingsDtor || !s_builderCtor || !s_builderDtor || !s_addWorldText) {
+  if (!s_fragments || !s_registerStage || !s_clearStage || !s_renderer || !s_createDrawer || !s_settingsCtor || !s_settingsDtor || !s_builderCtor || !s_builderDtor || !s_addWorldText) {
     aSdk->logger->Warn(aHandle, "a drawing address is missing, so shapes are drawn flat on the screen");
     return false;
   }
@@ -603,7 +644,7 @@ bool Load(const RED4ext::v1::Sdk *aSdk, RED4ext::v1::PluginHandle aHandle) {
     void *detour;
     void **original;
   };
-  const Hook hooks[] = {{kFragmentsExecute, reinterpret_cast<void *>(&OnFragments), reinterpret_cast<void **>(&s_fragments)},
+  const Hook hooks[] = {{kCollectExecute, reinterpret_cast<void *>(&OnCollect), reinterpret_cast<void **>(&s_collect)},
                         {kFxaaExecute, reinterpret_cast<void *>(&OnFxaa), reinterpret_cast<void **>(&s_fxaa)},
                         {kGlyphExecute, reinterpret_cast<void *>(&OnGlyph), reinterpret_cast<void **>(&s_glyph)}};
   uintptr_t done[3]{};
