@@ -242,11 +242,15 @@ struct Floor {
   std::vector<std::array<P2, 3>> tris;
 };
 
+// Whether a polygon's areaAndType byte, or an area id, is of the layer drones fly along.
+bool InAir(uint8_t aArea) { return (aArea & 0x3F) == 16; }
+
 // One cell's triangles while they are being joined up. A triangle's areaId is a polygon's areaAndType
 // byte: one that came out of a game tile keeps its type, and new floor is type 0.
 struct Cell {
   struct V {
     double x, y, z;
+    bool air; // of a drone floor, which is never joined to one people walk on
   };
   struct T {
     int v[3]; // counter-clockwise
@@ -272,7 +276,7 @@ struct Cell {
 
   // Two floors that meet along an edge each give its corners their own plane's height. Within
   // kWeldHeight they are one vertex, and the floors are joined.
-  int Vertex(double aX, double aY, double aZ) {
+  int Vertex(double aX, double aY, double aZ, bool aAir = false) {
     const Spot spot = SpotOf(aX, aY);
     int best = -1;
     double bestOff = kWeldReach;
@@ -284,7 +288,7 @@ struct Cell {
         }
         for (const int v : stack->second) {
           const double off = std::hypot(verts[static_cast<size_t>(v)].x - aX, verts[static_cast<size_t>(v)].y - aY);
-          if (off <= bestOff && std::fabs(verts[static_cast<size_t>(v)].z - aZ) <= kWeldHeight) {
+          if (off <= bestOff && verts[static_cast<size_t>(v)].air == aAir && std::fabs(verts[static_cast<size_t>(v)].z - aZ) <= kWeldHeight) {
             best = v, bestOff = off;
           }
         }
@@ -293,7 +297,7 @@ struct Cell {
     if (best >= 0) {
       return best;
     }
-    verts.push_back({aX, aY, aZ});
+    verts.push_back({aX, aY, aZ, aAir});
     index[spot].push_back(static_cast<int>(verts.size()) - 1);
     return static_cast<int>(verts.size()) - 1;
   }
@@ -356,7 +360,7 @@ void JoinSeams(Cell &aCell) {
             continue;
           }
           const double off = std::fabs((v.x - va.x) * ey - (v.y - va.y) * ex) / std::sqrt(len2);
-          if (off <= kOnEdge && std::fabs(va.z + (vb.z - va.z) * along - v.z) <= kWeldHeight) {
+          if (off <= kOnEdge && v.air == va.air && std::fabs(va.z + (vb.z - va.z) * along - v.z) <= kWeldHeight) {
             best = i, bestAlong = along;
           }
         }
@@ -1091,7 +1095,7 @@ std::map<std::pair<int, int>, Cell> MakeCells(const std::vector<Area> &aAreas, c
             if (std::fabs(x - x1) < kOnEdge) x = x1;
             if (std::fabs(y - y0) < kOnEdge) y = y0;
             if (std::fabs(y - y1) < kOnEdge) y = y1;
-            t.v[j] = cell.Vertex(x, y, floor.plane.Z({x, y}));
+            t.v[j] = cell.Vertex(x, y, floor.plane.Z({x, y}), InAir(floor.areaId));
           }
           t.areaId = floor.areaId;
           if (t.v[0] != t.v[1] && t.v[1] != t.v[2] && t.v[2] != t.v[0]) {
@@ -1337,7 +1341,7 @@ std::string CutTile(navtile::Tile &aTile, const std::vector<Area> &aCuts, const 
         if (std::fabs(x - x1) < kOnEdge) x = x1;
         if (std::fabs(y - y0) < kOnEdge) y = y0;
         if (std::fabs(y - y1) < kOnEdge) y = y1;
-        t.v[j] = cell.Vertex(x, y, z);
+        t.v[j] = cell.Vertex(x, y, z, InAir(p.areaAndType));
       }
       t.areaId = p.areaAndType;
       if (t.v[0] != t.v[1] && t.v[1] != t.v[2] && t.v[2] != t.v[0]) {
@@ -1401,7 +1405,7 @@ std::string MergeFloor(navtile::Tile &aTile, const std::vector<FloorTri> &aFloor
     for (int j = 0; j < 3; ++j) {
       double x = g.tri.p[j].x, y = g.tri.p[j].y;
       snap(x, y);
-      t.v[j] = cell.Vertex(x, y, g.z[j]);
+      t.v[j] = cell.Vertex(x, y, g.z[j], InAir(g.areaId));
     }
     t.areaId = g.areaId;
     if (t.v[0] != t.v[1] && t.v[1] != t.v[2] && t.v[2] != t.v[0]) {
@@ -1439,7 +1443,7 @@ std::string MergeFloor(navtile::Tile &aTile, const std::vector<FloorTri> &aFloor
     for (const TileTri &g : ground) {
       const double gMinX = std::min({g.tri.p[0].x, g.tri.p[1].x, g.tri.p[2].x}), gMaxX = std::max({g.tri.p[0].x, g.tri.p[1].x, g.tri.p[2].x});
       const double gMinY = std::min({g.tri.p[0].y, g.tri.p[1].y, g.tri.p[2].y}), gMaxY = std::max({g.tri.p[0].y, g.tri.p[1].y, g.tri.p[2].y});
-      if (gMaxX < minX || gMinX > maxX || gMaxY < minY || gMinY > maxY) {
+      if (gMaxX < minX || gMinX > maxX || gMaxY < minY || gMinY > maxY || InAir(g.areaId) != InAir(f.areaId)) {
         continue;
       }
       std::vector<Tri> next;
@@ -1461,7 +1465,7 @@ std::string MergeFloor(navtile::Tile &aTile, const std::vector<FloorTri> &aFloor
         // Where it meets the tile's floor it takes that floor's height: the two are drawn and baked
         // a little apart, and the join is level.
         for (const TileTri &g : ground) {
-          for (int k = 0; k < 3 && !meets; ++k) {
+          for (int k = 0; k < 3 && !meets && InAir(g.areaId) == InAir(f.areaId); ++k) {
             const P2 &a = g.tri.p[k], &b = g.tri.p[(k + 1) % 3];
             const double ex = b.x - a.x, ey = b.y - a.y, along = ((x - a.x) * ex + (y - a.y) * ey) / (ex * ex + ey * ey);
             if (along < -1e-6 || along > 1 + 1e-6 || std::fabs((x - a.x) * ey - (y - a.y) * ex) / std::hypot(ex, ey) > 2 * kOnEdge) {
@@ -1476,7 +1480,7 @@ std::string MergeFloor(navtile::Tile &aTile, const std::vector<FloorTri> &aFloor
             break;
           }
         }
-        t.v[j] = cell.Vertex(x, y, at);
+        t.v[j] = cell.Vertex(x, y, at, InAir(f.areaId));
         if (meets) {
           met[t.v[j]] = at - drawn;
         } else if (t.v[j] >= grounds) {
@@ -1515,7 +1519,7 @@ std::string MergeFloor(navtile::Tile &aTile, const std::vector<FloorTri> &aFloor
     Cell joined;
     std::vector<int> now;
     for (const Cell::V &v : cell.verts) {
-      now.push_back(joined.Vertex(v.x, v.y, v.z));
+      now.push_back(joined.Vertex(v.x, v.y, v.z, v.air));
     }
     for (Cell::T t : cell.tris) {
       for (int &v : t.v) {
@@ -1602,7 +1606,7 @@ std::string PaintTile(navtile::Tile &aTile, const std::vector<FloorTri> &aPaint,
         if (std::fabs(x - x1) < kOnEdge) x = x1;
         if (std::fabs(y - y0) < kOnEdge) y = y0;
         if (std::fabs(y - y1) < kOnEdge) y = y1;
-        t.v[j] = cell.Vertex(x, y, z);
+        t.v[j] = cell.Vertex(x, y, z, InAir(aAreaAndType));
       }
       t.areaId = aAreaAndType;
       if (t.v[0] != t.v[1] && t.v[1] != t.v[2] && t.v[2] != t.v[0]) {

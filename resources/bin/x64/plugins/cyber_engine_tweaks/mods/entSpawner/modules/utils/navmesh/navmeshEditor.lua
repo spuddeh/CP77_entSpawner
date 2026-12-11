@@ -65,8 +65,6 @@ local DRAG_PIXELS = 4
 -- What is dragged follows the ground under the cursor while that is this near (metres) its height:
 -- over anything higher or lower, such as a table, it stays level. It goes no further than DRAG_FAR.
 local DRAG_STEP, DRAG_FAR = 0.35, 80
--- Shapes are drawn this far above their points, so they do not sink into the ground they follow.
-local LIFT = 0.05
 -- Seconds between rebuilds while a corner is being dragged.
 local DRAG_REBUILD_INTERVAL = 0.15
 -- A click this close in height (metres) to a shape's corners counts as being on it.
@@ -384,6 +382,16 @@ local function pixelDistance(ctx, point, mouseX, mouseY)
     return math.sqrt((sx - mouseX) ^ 2 + (sy - mouseY) ^ 2)
 end
 
+-- Where the points of finished outlines are drawn: at the height of the navmesh there, which lies a
+-- little over the ground: how far up each is. What is being edited is drawn where its points are,
+-- under the cursor.
+local shownHeights = setmetatable({}, { __mode = "k" })
+
+---Whether a shape is a floor in the air.
+local function isFlying(shape)
+    return shape.surface == navmeshEditor.DRONES and shape.kind == "floor"
+end
+
 ---Whether a point is inside a shape's outline seen from above, at about its height.
 local function insideShape(shape, point)
     local inside, height = false, 0
@@ -397,7 +405,8 @@ local function insideShape(shape, point)
         end
     end
 
-    return inside and math.abs(height - point.z) <= SHAPE_PICK_HEIGHT
+    -- A floor in the air is over the ground that is clicked.
+    return inside and (isFlying(shape) or math.abs(height - point.z) <= SHAPE_PICK_HEIGHT)
 end
 
 ---The item the cursor is on: the one with the nearest corner or link end within reach, else the
@@ -409,15 +418,19 @@ local function pick(ctx, mouseX, mouseY)
     for _, item in ipairs(document.items()) do
         for _, part in ipairs(item.object.off and {} or item.parts) do
             for _, point in ipairs(part.points or { part.from, part.to }) do
-                local distance = pixelDistance(ctx, point, mouseX, mouseY)
+                local shown = { x = point.x, y = point.y, z = point.z + (shownHeights[point] or 0) }
+                local distance = pixelDistance(ctx, shown, mouseX, mouseY)
                 if distance < bestDistance then best, bestDistance = item.object, distance end
             end
         end
     end
     if best or not navmeshEditor.cursor then return best end
 
-    for _, shape in ipairs(document.shapes) do
-        if not shape.off and insideShape(shape, navmeshEditor.cursor) then return shape end
+    -- What is on the ground comes before what flies over it.
+    for _, flying in ipairs({ false, true }) do
+        for _, shape in ipairs(document.shapes) do
+            if not shape.off and isFlying(shape) == flying and insideShape(shape, navmeshEditor.cursor) then return shape end
+        end
     end
     return nil
 end
@@ -431,7 +444,8 @@ local function updateOutlineTool(ctx, clicked, undo, mouseX, mouseY)
 
     if clicked and navmeshEditor.cursor then
         -- A click back on the first corner closes the outline.
-        if #pending >= 3 and pixelDistance(ctx, placed(pending[1]), mouseX, mouseY) <= HANDLE_PICK_PIXELS then
+        local first = pending[1]
+        if #pending >= 3 and math.min(pixelDistance(ctx, placed(first), mouseX, mouseY), pixelDistance(ctx, first, mouseX, mouseY)) <= HANDLE_PICK_PIXELS then
             navmeshEditor.commitPending()
         else
             table.insert(pending, navmeshEditor.cursor)
@@ -844,6 +858,50 @@ local function take(points)
     end
 end
 
+---The ground under a point, nil where there is none near.
+local function groundUnder(point)
+    local ok, hit = Game.GetSpatialQueriesSystem():SyncRaycastByCollisionGroup(Vector4.new(point.x, point.y, point.z + 0.1, 1),
+        Vector4.new(point.x, point.y, point.z - DRONE_SEARCH, 1), "PlayerBlocker", true, false)
+    return ok and hit.position.z or nil
+end
+
+---How high a floor in the air is over the ground.
+---@param object navmeshShape
+---@return number
+function navmeshEditor.heightOf(object)
+    local lowest = nil
+    for _, point in ipairs(object.points) do
+        local ground = groundUnder(point)
+        if ground and (not lowest or point.z - ground < lowest) then lowest = point.z - ground end
+    end
+    return lowest or 0
+end
+
+---Moves a floor in the air to another height.
+---@param object navmeshShape
+---@param z number
+local function raiseTo(object, z)
+    local off = z - object.points[1].z
+    if math.abs(off) < 0.001 then return end
+    for _, point in ipairs(object.points) do point.z = point.z + off end
+    grab.z = grab.z + off
+    if os.clock() >= dragRebuildAt then
+        document.touch()
+        dragRebuildAt = os.clock() + DRAG_REBUILD_INTERVAL
+    end
+end
+
+---The height of the spot straight over or under a point that the mouse is nearest to.
+local function heightAtMouse(point)
+    local origin = GetPlayer():GetFPPCameraComponent():GetLocalToWorld():GetTranslation()
+    local ray = editor.getScreenToWorldRay()
+    local flat = ray.x * ray.x + ray.y * ray.y
+    if flat < 0.001 then return point.z end
+    local far = ((point.x - origin.x) * ray.x + (point.y - origin.y) * ray.y) / flat
+    if far <= 0 then return point.z end
+    return math.max(point.z - 5, math.min(point.z + 5, origin.z + ray.z * far))
+end
+
 ---Editing one item: its corners, sides and middle are the only things the mouse reaches.
 local function updateEdit(ctx, clicked, undo, mouseX, mouseY)
     local object = navmeshEditor.editing.object
@@ -860,8 +918,12 @@ local function updateEdit(ctx, clicked, undo, mouseX, mouseY)
             document.touch()
         elseif grab.moving or ImGui.IsMouseDragging(ImGuiMouseButton.Left, DRAG_PIXELS) then
             grab.moving = true
+            if isFlying(object) and (ImGui.IsKeyDown(ImGuiKey.LeftShift) or ImGui.IsKeyDown(ImGuiKey.RightShift)) then
+                raiseTo(object, heightAtMouse(grab.points[1].point))
+                return
+            end
             -- What is under the cursor is the ground: a floor in the air keeps its height.
-            local to = dragTarget(grab.z, object.surface == navmeshEditor.DRONES and object.kind ~= "cut")
+            local to = dragTarget(grab.z, isFlying(object))
             if not to then return end
             grab.z = to.z
             for _, held in ipairs(grab.points) do
@@ -1019,7 +1081,7 @@ local function outline(points, closed)
     for i = 1, closed and count or count - 1 do
         local a, b = points[i], points[i % count + 1]
         local n = #flat
-        flat[n + 1], flat[n + 2], flat[n + 3], flat[n + 4], flat[n + 5], flat[n + 6] = a.x, a.y, a.z + LIFT, b.x, b.y, b.z + LIFT
+        flat[n + 1], flat[n + 2], flat[n + 3], flat[n + 4], flat[n + 5], flat[n + 6] = a.x, a.y, a.z, b.x, b.y, b.z
     end
 
     return flat
@@ -1042,12 +1104,80 @@ local function flatPen(ctx)
     return {
         lines = function(...) overlay.lines(ctx, ...) end,
         dot = function(...) overlay.dot(ctx, ...) end,
-        label = function(x, y, z, text, rgb) overlay.badge(ctx, x, y, z, text, rgb, BADGE_TEXT_COLOR, 1) end,
+        label = function(x, y, z, text, rgb, scale) overlay.badge(ctx, x, y, z, text, rgb, BADGE_TEXT_COLOR, scale or 1) end,
         finish = function() end
     }
 end
 
+local SHOWN_SECONDS, shownAt, shownRevision = 3, 0, -1
+-- Navmesh is looked for at a corner and this far (metres) round it, and is its own within these.
+local SHOWN_REACH, SHOWN_BELOW, SHOWN_ABOVE = 0.15, 0.3, 1.2
+-- The ground under the corners of floors in the air, by corner: where it was looked for, and its height.
+local postFeet = setmetatable({}, { __mode = "k" })
+
+---Reads the navmesh's height at the corners of everything that lies on the ground.
+local function readShownHeights()
+    local now = os.clock()
+    if shownRevision == document.revision and now - shownAt < SHOWN_SECONDS then return end
+    shownRevision, shownAt = document.revision, now
+
+    local corners, flat = {}, {}
+    for _, shape in ipairs(document.shapes) do
+        if not isFlying(shape) then
+            for _, point in ipairs(shape.points) do
+                corners[#corners + 1] = { point = point, shape = shape }
+                for _, offset in ipairs({ { 0, 0 }, { 1, 0 }, { 0, 1 }, { -1, 0 }, { 0, -1 } }) do
+                    local n = #flat
+                    flat[n + 1], flat[n + 2], flat[n + 3] = point.x + offset[1] * SHOWN_REACH, point.y + offset[2] * SHOWN_REACH, point.z
+                end
+            end
+        end
+    end
+    if #flat == 0 or not builder.available() then return end
+
+    local heights = Game.WBNavHeights(flat, 0)
+    local sums = {}
+    for index, corner in ipairs(corners) do
+        local best = nil
+        for side = 0, 4 do
+            local n = 2 * ((index - 1) * 5 + side)
+            local off = heights[n + 1] - corner.point.z
+            if heights[n + 2] ~= navmeshEditor.DRONES and off >= -SHOWN_BELOW and off <= SHOWN_ABOVE and not best then best = off end
+        end
+        corner.off = best
+        local sum = sums[corner.shape] or { 0, 0 }
+        if best then sum[1], sum[2] = sum[1] + best, sum[2] + 1 end
+        sums[corner.shape] = sum
+    end
+    -- A corner with no navmesh by it goes as far up as the others of its outline.
+    for _, corner in ipairs(corners) do
+        local sum = sums[corner.shape]
+        shownHeights[corner.point] = corner.off or (sum[2] > 0 and sum[1] / sum[2]) or 0
+    end
+end
+
+local function shownPoints(points)
+    local out = {}
+    for index, point in ipairs(points) do out[index] = { x = point.x, y = point.y, z = point.z + (shownHeights[point] or 0) } end
+    return out
+end
+
+---The spots on the ground under the corners of a floor in the air.
+local function feetOf(points)
+    local feet = {}
+    for index, point in ipairs(points) do
+        local known = postFeet[point]
+        if not known or math.abs(known.x - point.x) + math.abs(known.y - point.y) > 0.05 then
+            known = { x = point.x, y = point.y, z = groundUnder(point) or point.z }
+            postFeet[point] = known
+        end
+        feet[index] = known
+    end
+    return feet
+end
+
 local function drawDocument(pen)
+    readShownHeights()
     local here = GetPlayer():GetWorldPosition()
     local editing = navmeshEditor.editing
 
@@ -1064,18 +1194,25 @@ local function drawDocument(pen)
 
         -- What the mouse is on in the list is ringed, hidden or not.
         for _, part in ipairs(isHovered and item.parts or {}) do
-            pen.lines(outline(part.points or { part.from, part.to }, part.points ~= nil), SELECTED_COLOR, 255, 6)
+            pen.lines(outline(part.points and (isEditing and part.points or shownPoints(part.points)) or { part.from, part.to }, part.points ~= nil), SELECTED_COLOR, 255, 6)
         end
         for _, part in ipairs(object.off and {} or item.parts) do
             local points, rgb = part.points, nil
+            local own = points or { part.from, part.to }
             if points then
+                if isFlying(part) then
+                    local feet = feetOf(points)
+                    for index, foot in ipairs(feet) do pen.lines(outline({ foot, points[index] }, false), colors.get("added"), math.min(alpha, 110), 1) end
+                    pen.lines(outline(feet, true), colors.get("added"), math.min(alpha, 110), 1)
+                end
+                if not isEditing then points = shownPoints(points) end
                 -- New floor has the color of things added, whatever its surface: the dots carry that.
                 rgb = item.kind == "cut" and colors.get("cutOut") or colors.get("added")
                 pen.lines(outline(points, true), rgb, alpha, width)
                 if item.kind == "floor" then
                     local centre = middle(points)
                     if (centre.x - here.x) ^ 2 + (centre.y - here.y) ^ 2 <= LABEL_RANGE * LABEL_RANGE then
-                        pen.label(centre.x, centre.y, centre.z + LIFT, "New: " .. (navmeshEditor.surfaceName(part.surface)), isSelected and SELECTED_COLOR or rgb)
+                        pen.label(centre.x, centre.y, centre.z, "New: " .. (navmeshEditor.surfaceName(part.surface)), isSelected and SELECTED_COLOR or rgb)
                     end
                     rgb = colors.surface(part.surface)
                 end
@@ -1085,14 +1222,14 @@ local function drawDocument(pen)
                 rgb = navmeshEditor.linkIssues[index] and DEAD_LINK_COLOR or colors.get("link")
                 pen.lines(outline(points, false), rgb, alpha, width)
             end
-            for _, point in ipairs(points) do
-                local held = isEditing and hover and hover.point == point
-                pen.dot(point.x, point.y, point.z + LIFT, held and PENDING_COLOR or rgb, held and 11 or radius, not held and ring or nil)
+            for index, point in ipairs(points) do
+                local held = isEditing and hover and hover.point == own[index]
+                pen.dot(point.x, point.y, point.z, held and PENDING_COLOR or rgb, held and 11 or radius, not held and ring or nil)
             end
         end
 
         if isEditing and hover and hover.side then
-            pen.dot(hover.at.x, hover.at.y, hover.at.z + LIFT, PENDING_COLOR, 8, SELECTED_COLOR)
+            pen.dot(hover.at.x, hover.at.y, hover.at.z, PENDING_COLOR, 8, SELECTED_COLOR)
         end
     end
 end
@@ -1105,7 +1242,7 @@ function navmeshEditor.surfaceName(area)
 end
 
 ---What the scan suggests, numbered as the Navmesh tab lists it.
-local function drawScan(ctx, pen)
+local function drawScan(pen)
     -- How far the scan looks. While it does, a ring sweeps out to there with its trail fading behind.
     if navmeshEditor.tool ~= navmeshEditor.tools.scan then return end
 
@@ -1115,7 +1252,7 @@ local function drawScan(ctx, pen)
         for n = 0, SWEEP_TRAIL do
             local share = head - n * SWEEP_GAP
             if share > 0 then
-                overlay.lines(ctx, outline(scan.ring(share), true), PENDING_COLOR, 220 * (1 - n / (SWEEP_TRAIL + 1)) ^ 2, n == 0 and 4 or 2)
+                pen.lines(outline(scan.ring(share), true), PENDING_COLOR, 220 * (1 - n / (SWEEP_TRAIL + 1)) ^ 2, n == 0 and 4 or 2)
             end
         end
     end
@@ -1132,17 +1269,17 @@ local function drawScan(ctx, pen)
         if item.door then
             pen.lines(outline({ item.door.front, item.door.back }, false), rgb, 255, picked and 5 or 3)
         end
-        overlay.badge(ctx, item.x, item.y, item.z + 0.3, " " .. index .. " ", picked and SELECTED_COLOR or rgb, BADGE_TEXT_COLOR, picked and 2.2 or 1.6)
+        pen.label(item.x, item.y, item.z + 0.3, " " .. index .. " ", picked and SELECTED_COLOR or rgb, picked and 2.2 or 1.6)
     end
 end
 
 local WALKED_COLOR = { 90, 220, 255 }
 
 ---The walk test's marks: the first click, and the way the NPC went on the last test.
-local function drawWalk(ctx)
+local function drawWalk(ctx, pen)
     local foot = navmeshEditor.firstClick
     if foot then
-        overlay.dot(ctx, foot.x, foot.y, foot.z + LIFT, PENDING_COLOR, 6, SELECTED_COLOR)
+        pen.dot(foot.x, foot.y, foot.z, PENDING_COLOR, 6, SELECTED_COLOR)
         if navmeshEditor.cursor then
             overlay.lines(ctx, outline({ foot, navmeshEditor.cursor }, false), PENDING_COLOR, 255, 2)
         end
@@ -1150,7 +1287,7 @@ local function drawWalk(ctx)
 
     local start = navmeshEditor.walkStart
     if start then
-        overlay.dot(ctx, start.x, start.y, start.z + LIFT, WALKED_COLOR, 6, SELECTED_COLOR)
+        pen.dot(start.x, start.y, start.z, WALKED_COLOR, 6, SELECTED_COLOR)
         if navmeshEditor.cursor then
             overlay.lines(ctx, outline({ start, navmeshEditor.cursor }, false), WALKED_COLOR, 255, 2)
         end
@@ -1159,27 +1296,49 @@ local function drawWalk(ctx)
     local last = walkTest.last
     if last and navmeshEditor.tool == navmeshEditor.tools.walk then
         if #last.samples >= 2 then
-            overlay.lines(ctx, outline(last.samples, false), WALKED_COLOR, 255, 3)
+            pen.lines(outline(last.samples, false), WALKED_COLOR, 255, 3)
         end
-        overlay.dot(ctx, last.from.x, last.from.y, last.from.z + LIFT, WALKED_COLOR, 5, SELECTED_COLOR)
-        overlay.dot(ctx, last.to.x, last.to.y, last.to.z + LIFT, last.outcome == "arrived" and PENDING_COLOR or DEAD_LINK_COLOR, 6, SELECTED_COLOR)
+        pen.dot(last.from.x, last.from.y, last.from.z, WALKED_COLOR, 5, SELECTED_COLOR)
+        pen.dot(last.to.x, last.to.y, last.to.z, last.outcome == "arrived" and PENDING_COLOR or DEAD_LINK_COLOR, 6, SELECTED_COLOR)
     end
 end
 
-local function drawPending(ctx)
+---Posts between the ground and the corners of something in the air, so it can be told where that is.
+local function drawPosts(pen, ground, corners)
+    for index, below in ipairs(ground) do
+        pen.lines(outline({ below, corners[index] }, false), PENDING_COLOR, 110, 1)
+    end
+end
+
+-- What follows the cursor is drawn flat, so that it is exactly on it.
+local function drawPending(ctx, pen)
     local cursor = navmeshEditor.cursor
     local pending = navmeshEditor.pending
 
     if #pending > 0 then
         local points = {}
         for _, point in ipairs(pending) do table.insert(points, placed(point)) end
-        -- The edge to the cursor, and back to the first corner once the outline could close.
-        if cursor then table.insert(points, placed(cursor)) end
 
-        overlay.lines(ctx, outline(points, #points >= 3), PENDING_COLOR, 255, 2)
-        for index, corner in ipairs(pending) do
-            local point = placed(corner)
-            overlay.dot(ctx, point.x, point.y, point.z + LIFT, PENDING_COLOR, index == 1 and 6 or 4, index == 1 and SELECTED_COLOR or nil)
+        pen.lines(outline(points, false), PENDING_COLOR, 255, 2)
+        for index, point in ipairs(points) do
+            pen.dot(point.x, point.y, point.z, PENDING_COLOR, index == 1 and 6 or 4, index == 1 and SELECTED_COLOR or nil)
+        end
+        if points[1].z ~= pending[1].z then
+            pen.lines(outline(pending, #pending >= 3), PENDING_COLOR, 110, 1)
+            drawPosts(pen, pending, points)
+        end
+        -- The edge to the cursor, and back to the first corner once the outline could close.
+        if cursor then
+            local at = placed(cursor)
+            overlay.lines(ctx, outline({ points[#points], at }, false), PENDING_COLOR, 255, 2)
+            if #points >= 2 then overlay.lines(ctx, outline({ at, points[1] }, false), PENDING_COLOR, 255, 2) end
+        end
+    end
+    if cursor and navmeshEditor.tool == navmeshEditor.tools.floor then
+        local at = placed(cursor)
+        if settings.navmeshFloorSurface == navmeshEditor.DRONES then
+            overlay.lines(ctx, outline({ cursor, at }, false), PENDING_COLOR, 160, 2)
+            overlay.dot(ctx, at.x, at.y, at.z, PENDING_COLOR, 5, SELECTED_COLOR)
         end
     end
 
@@ -1188,11 +1347,11 @@ local function drawPending(ctx)
         if cursor then
             overlay.lines(ctx, outline({ start, cursor }, false), PENDING_COLOR, 255, 2)
         end
-        overlay.dot(ctx, start.x, start.y, start.z + LIFT, PENDING_COLOR, 5, SELECTED_COLOR)
+        pen.dot(start.x, start.y, start.z, PENDING_COLOR, 5, SELECTED_COLOR)
     end
 
     if cursor and navmeshEditor.tool ~= navmeshEditor.tools.select and navmeshEditor.tool ~= navmeshEditor.tools.scan then
-        overlay.dot(ctx, cursor.x, cursor.y, cursor.z + LIFT, PENDING_COLOR, 3, nil)
+        overlay.dot(ctx, cursor.x, cursor.y, cursor.z, PENDING_COLOR, 3, nil)
     end
 end
 
@@ -1319,9 +1478,9 @@ local function frame(overlayOpen)
 
     local pen = worldDraw.marks() or flatPen(ctx)
     drawDocument(pen)
-    drawPending(ctx)
-    drawWalk(ctx)
-    drawScan(ctx, pen)
+    drawPending(ctx, pen)
+    drawWalk(ctx, pen)
+    drawScan(pen)
     pen.finish()
     overlay.finish(ctx)
 end

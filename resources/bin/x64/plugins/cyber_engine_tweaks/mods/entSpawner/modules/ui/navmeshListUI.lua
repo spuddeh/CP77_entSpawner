@@ -583,6 +583,14 @@ function navmeshListUI.draw()
 
     if navmeshEditor.editing then
         style.styledTextWrapped("Drag a corner to move it, a side to pull a new corner out of it, or the middle to move it all. Right click a corner to remove it. CTRL-Z takes back the last change. The tick or ENTER keeps them all, the cross or ESC undoes them.", style.regularColor)
+        local object = navmeshEditor.editing.object
+        if object.points and object.kind == "floor" and object.surface == navmeshEditor.DRONES then
+            ImGui.SetNextItemWidth(150 * style.viewSize)
+            local before = navmeshEditor.heightOf(object)
+            local height, changed = ImGui.SliderFloat("Height above the ground##navmeshHeight", before, 0, 30, "%.1f m")
+            if changed then raise(object, math.max(0, math.min(height, 30)) - before) end
+            style.tooltip("How high the floor is, or hold SHIFT and drag it up and down in the world.")
+        end
     elseif #all == 0 then
         style.mutedText("Nothing here yet. Pick a tool above.")
     end

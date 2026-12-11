@@ -99,8 +99,10 @@ end
 
 -- The editor's own marks: what is drawn, selected and suggested. They show through everything.
 local MARKS = "wb_navmesh_marks"
--- How wide a pixel of a flat line or dot is in the world, metres.
-local PIXEL = 0.006
+-- A line this many flat pixels wide is as wide as the loaded navmesh's outline.
+local OUTLINE_PIXELS = 2
+-- How big a pixel of a flat dot is in the world, metres.
+local DOT_PIXEL = 0.003
 local LABEL_COLOR = { 255, 255, 255 }
 -- Marks are sent again after this many seconds, in case the renderer dropped them.
 local MARKS_SECONDS = 10
@@ -132,6 +134,8 @@ function navmeshWorldDraw.marks()
     local function note(value)
         hash = (hash * 1000003 + math.floor(value * 1000 + 0.5)) % 2147483647
     end
+    note(settings.navmeshWorldLineWidth)
+    note(settings.navmeshLabelScale)
     local function style(rgb, alpha, size)
         for _, value in ipairs({ rgb[1], rgb[2], rgb[3], alpha, size }) do note(value) end
     end
@@ -161,11 +165,11 @@ function navmeshWorldDraw.marks()
         end
     end
 
-    function pen.label(x, y, z, text)
+    function pen.label(x, y, z, text, _, scale)
         -- With nothing behind it, a label in a mark's own color cannot be read.
         local rgb = LABEL_COLOR
-        for _, value in ipairs({ x, y, z, #text, text:byte(-1), rgb[1], rgb[2], rgb[3] }) do note(value) end
-        labels[#labels + 1] = { x = x, y = y, z = z, text = text, rgb = rgb }
+        for _, value in ipairs({ x, y, z, #text, text:byte(-1), scale or 1 }) do note(value) end
+        labels[#labels + 1] = { x = x, y = y, z = z, text = text, rgb = rgb, scale = scale or 1 }
     end
 
     function pen.finish()
@@ -177,10 +181,10 @@ function navmeshWorldDraw.marks()
         for _, stroke in pairs(strokes) do
             local points, p = {}, stroke.points
             for n = 1, #p - 2, 3 do points[#points + 1] = Vector4.new(p[n], p[n + 1], p[n + 2], 1) end
-            if #points >= 2 then Game[prefix .. "_Lines"](points, color(stroke.rgb, stroke.alpha), SECONDS, true, MARKS, stroke.size * PIXEL) end
+            if #points >= 2 then Game[prefix .. "_Lines"](points, color(stroke.rgb, stroke.alpha), SECONDS, true, MARKS, settings.navmeshWorldLineWidth * stroke.size / OUTLINE_PIXELS) end
         end
         for _, dot in pairs(dots) do
-            local points, p, size = {}, dot.points, dot.size * PIXEL
+            local points, p, size = {}, dot.points, dot.size * DOT_PIXEL
             for n = 1, #p - 2, 3 do
                 local x, y, z = p[n], p[n + 1], p[n + 2]
                 local function corner(offset) return Vector4.new(x + offset[1] * size, y + offset[2] * size, z + offset[3] * size, 1) end
@@ -193,7 +197,7 @@ function navmeshWorldDraw.marks()
         end
         for _, label in ipairs(labels) do
             Game[prefix .. "_Text"](Vector4.new(label.x, label.y, label.z, 1), label.text, color(label.rgb, 255), SECONDS, MARKS,
-                settings.navmeshLabelScale * TEXT_SCALE)
+                settings.navmeshLabelScale * TEXT_SCALE * label.scale)
         end
     end
 
