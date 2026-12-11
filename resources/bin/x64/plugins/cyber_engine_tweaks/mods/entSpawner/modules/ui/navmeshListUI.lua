@@ -27,10 +27,19 @@ local LEAST_ROWS = 6
 local SLOTS = 6
 
 local filter = ""
--- The object whose name is being typed, the text, and whether its field still has to take the keys.
+-- What a row is indented for each group it is in, before scaling.
+local INDENT = 17
+
+-- The object or group whose name is being typed, the text, and whether its field still has to take the keys.
 local renaming, newName, takeFocus = nil, "", false
 -- The last row clicked: where a range starts.
 local anchor = nil
+-- What is dragged: a group, or everything selected. Where it would land: a group's id, 0 for the top.
+local dragged, landing = nil, nil
+-- The same on the last frame, for a row to know before it is drawn.
+local landed = nil
+-- A selected row that was pressed: it alone is selected once the mouse is let go without dragging.
+local pressed = nil
 
 ---@param area integer
 ---@return string
@@ -42,7 +51,7 @@ navmeshEditor.surfaceName = surfaceName
 ---@param item navmeshItem
 ---@return string
 local function nameOf(item)
-    return item.object.name or string.format("%s %d", KINDS[item.kind].name, item.index)
+    return item.object.name or string.format("%s %d", KINDS[item.kind].name, item.number)
 end
 
 ---What a row says after its name.
@@ -62,9 +71,11 @@ local function issueOf(item)
     return nil
 end
 
-local function beginRename(item)
+---@param thing table An item's object, or a group.
+---@param name string
+local function beginRename(thing, name)
     if navmeshEditor.editing then return end
-    renaming, newName, takeFocus = item.object, nameOf(item), true
+    renaming, newName, takeFocus = thing, name, true
 end
 
 ---@return number
@@ -175,20 +186,74 @@ local function drawButtons(item)
     return run
 end
 
----A click on a row: alone it selects, with CTRL it adds, with SHIFT it goes up to there.
-local function clickRow(items, row)
-    local object = items[row].object
+---A press on a row: alone it selects, with CTRL it adds, with SHIFT it goes up to there.
+local function clickRow(rows, row)
+    local object = rows[row].item.object
     if ImGui.IsKeyDown(ImGuiKey.LeftShift) or ImGui.IsKeyDown(ImGuiKey.RightShift) then
         local from = row
-        for index, item in ipairs(items) do
-            if item.object == anchor then from = index end
+        for index, other in ipairs(rows) do
+            if other.item and other.item.object == anchor then from = index end
         end
         navmeshEditor.selection = {}
-        for index = math.min(from, row), math.max(from, row) do table.insert(navmeshEditor.selection, items[index].object) end
+        for index = math.min(from, row), math.max(from, row) do
+            if rows[index].item then table.insert(navmeshEditor.selection, rows[index].item.object) end
+        end
         return
     end
-    navmeshEditor.select(object, ImGui.IsKeyDown(ImGuiKey.LeftCtrl) or ImGui.IsKeyDown(ImGuiKey.RightCtrl))
+
+    local ctrl = ImGui.IsKeyDown(ImGuiKey.LeftCtrl) or ImGui.IsKeyDown(ImGuiKey.RightCtrl)
     anchor = object
+    if not ctrl and navmeshEditor.isSelected(object) and #navmeshEditor.selection > 1 then
+        -- It may be the start of dragging all of them.
+        pressed = object
+    else
+        navmeshEditor.select(object, ctrl)
+    end
+end
+
+---Selects everything in a group, or adds it to what is selected.
+local function clickGroup(group)
+    if not (ImGui.IsKeyDown(ImGuiKey.LeftCtrl) or ImGui.IsKeyDown(ImGuiKey.RightCtrl)) then navmeshEditor.selection = {} end
+    for _, item in ipairs(document.itemsIn(group.id)) do
+        if not navmeshEditor.isSelected(item.object) then table.insert(navmeshEditor.selection, item.object) end
+    end
+end
+
+---Moves what is dragged into a group, 0 for the top.
+local function drop(id)
+    local target = id ~= 0 and id or nil
+    if dragged.group then
+        local group = dragged.group
+        if target and document.isWithin(target, group.id) or group.parent == target then return end
+        group.parent = target
+    else
+        local items, differ = navmeshEditor.selectedItems(), false
+        for _, item in ipairs(items) do differ = differ or item.object.group ~= target end
+        if not differ then return end
+        document.setGroup(items, target)
+    end
+    local into = document.group(target)
+    if into then into.closed = nil end
+    document.note()
+end
+
+---Starts dragging the row last drawn, or makes it where what is dragged lands.
+---@param row table
+---@param hovered boolean
+local function dragRow(row, hovered)
+    if navmeshEditor.editing or filter ~= "" then return end
+    if dragged then
+        local x0, y0 = ImGui.GetItemRectMin()
+        local x1, y1 = ImGui.GetItemRectMax()
+        local x, y = ImGui.GetMousePos()
+        if x >= x0 and x < x1 and y >= y0 and y < y1 then
+            landing = row.group and row.group.id or row.item.object.group or 0
+        end
+    elseif hovered and ImGui.IsMouseDragging(ImGuiMouseButton.Left, style.draggingThreshold) then
+        pressed = nil
+        if row.item and not navmeshEditor.isSelected(row.item.object) then navmeshEditor.select(row.item.object) end
+        dragged = { group = row.group, text = row.group and row.group.name or #navmeshEditor.selection > 1 and #navmeshEditor.selection .. " items" or nameOf(row.item) }
+    end
 end
 
 local function drawContextMenu(item)
@@ -204,7 +269,15 @@ local function drawContextMenu(item)
         ImGui.BeginDisabled(navmeshEditor.editing ~= nil)
         if #items == 1 then
             if ImGui.MenuItem(style.resolveActionLabelNoIconOnly(IconGlyphs.Pencil, "Edit")) then run = function() navmeshEditor.beginEdit(item) end end
-            if ImGui.MenuItem(style.resolveActionLabelNoIconOnly(IconGlyphs.FormTextbox, "Rename"), "Double click") then run = function() beginRename(item) end end
+            if ImGui.MenuItem(style.resolveActionLabelNoIconOnly(IconGlyphs.FormTextbox, "Rename"), "Double click") then run = function() beginRename(item.object, nameOf(item)) end end
+        end
+        if ImGui.MenuItem(style.resolveActionLabelNoIconOnly(IconGlyphs.FolderMultiplePlusOutline, "Move to new group"), "CTRL-G") then run = function() navmeshEditor.moveToNewGroup(items) end end
+        if item.object.group and ImGui.MenuItem(style.resolveActionLabelNoIconOnly(IconGlyphs.FolderRemoveOutline, "Take out of group")) then
+            run = function()
+                local group = document.group(item.object.group)
+                document.setGroup(items, group and group.parent)
+                document.note()
+            end
         end
         if ImGui.MenuItem(style.resolveActionLabelNoIconOnly(IconGlyphs.ContentDuplicate, "Duplicate"), "CTRL-D") then run = function() navmeshEditor.duplicate(items) end end
         local off = items[1] and items[1].object.off
@@ -218,15 +291,85 @@ local function drawContextMenu(item)
     return run
 end
 
+local function drawGroupMenu(group, items)
+    local run = nil
+    local x, y = ImGui.GetMousePos()
+    ImGui.SetNextWindowPos(x + 10 * style.viewSize, y + 10 * style.viewSize, ImGuiCond.Appearing)
+    if ImGui.BeginPopupContextItem("##navmeshGroupMenu", ImGuiPopupFlags.MouseButtonRight) then
+        style.mutedText(group.name)
+        ImGui.Separator()
+
+        ImGui.BeginDisabled(navmeshEditor.editing ~= nil)
+        if ImGui.MenuItem(style.resolveActionLabelNoIconOnly(IconGlyphs.FormTextbox, "Rename"), "Double click") then run = function() navmeshEditor.renameGroup = group end end
+        if ImGui.MenuItem(style.resolveActionLabelNoIconOnly(IconGlyphs.FolderPlusOutline, "New group inside")) then
+            run = function()
+                group.closed = nil
+                navmeshEditor.renameGroup = document.addGroup("New Group", group.id)
+                document.note()
+            end
+        end
+        if group.parent and ImGui.MenuItem(style.resolveActionLabelNoIconOnly(IconGlyphs.FolderRemoveOutline, "Take out of group")) then
+            run = function()
+                local outer = document.group(group.parent)
+                group.parent = outer and outer.parent
+                document.note()
+            end
+        end
+        if ImGui.MenuItem(style.resolveActionLabelNoIconOnly(IconGlyphs.Ungroup, "Ungroup")) then
+            run = function()
+                document.removeGroup(group)
+                document.note()
+            end
+        end
+        local off = items[1] and items[1].object.off
+        if ImGui.MenuItem(style.resolveActionLabelNoIconOnly(off and IconGlyphs.EyeOutline or IconGlyphs.EyeOffOutline, off and "Show" or "Hide")) then
+            run = function() navmeshEditor.toggleHidden(items) end
+        end
+        if ImGui.MenuItem(style.resolveActionLabelNoIconOnly(IconGlyphs.DeleteOutline, "Delete")) then run = function() navmeshEditor.deleteGroup(group) end end
+        ImGui.EndDisabled()
+        ImGui.EndPopup()
+    end
+    return run
+end
+
+---The buttons of a group's row, in the columns of the same buttons of an item's.
+local function drawGroupButtons(group, items)
+    local run = nil
+    local off = items[1] ~= nil and items[1].object.off == true
+    ImGui.BeginDisabled(navmeshEditor.editing ~= nil)
+    for slot = 1, SLOTS do
+        if slot > 1 then ImGui.SameLine() end
+        if slot == 5 then
+            if rowButton({ icon = off and IconGlyphs.EyeOffOutline or IconGlyphs.EyeOutline, id = "eye", muted = off,
+                tooltip = off and "Show: build all of it again" or "Hide: leave all of it out of what is built and exported" }) then
+                run = function() navmeshEditor.toggleHidden(items) end
+            end
+        elseif slot == 6 then
+            if rowButton({ icon = IconGlyphs.DeleteOutline, id = "delete", tooltip = "Delete the group and everything in it" }) then
+                run = function() navmeshEditor.deleteGroup(group) end
+            end
+        else
+            ImGui.Dummy(buttonWidth(), 1)
+        end
+    end
+    ImGui.EndDisabled()
+    return run
+end
+
+---Draws one row: an item, or a group.
+---@param rows table[] Each { item } or { group }, and how many groups it is in as `depth`.
 ---@return function? run What a button asked for, to be done when no row is being drawn.
-local function drawRow(items, row, rowHeight, cellPadding)
-    local item = items[row]
-    local object = item.object
+local function drawRow(rows, row, rowHeight, cellPadding)
+    local entry = rows[row]
+    local item, group = entry.item, entry.group
+    local object = item and item.object or nil
+    local inside = group and document.itemsIn(group.id) or nil
     local run, done = nil, nil
 
     ImGui.TableNextRow(ImGuiTableRowFlags.None, rowHeight)
-    local isEditing = navmeshEditor.editing ~= nil and navmeshEditor.editing.object == object
-    if isEditing then
+    local isEditing = item ~= nil and navmeshEditor.editing ~= nil and navmeshEditor.editing.object == object
+    local isLanding = dragged ~= nil and group ~= nil and landed == group.id
+    if isEditing or isLanding then
         ImGui.TableSetBgColor(ImGuiTableBgTarget.RowBg0, 0.16, 0.45, 0.16, 0.6)
     elseif row % 2 == 0 then
         ImGui.TableSetBgColor(ImGuiTableBgTarget.RowBg0, 0.2, 0.2, 0.2, 0.3)
@@ -235,18 +378,22 @@ local function drawRow(items, row, rowHeight, cellPadding)
     end
     ImGui.TableNextColumn()
 
-    local left = ImGui.GetCursorPosX()
-    local selected = navmeshEditor.isSelected(object)
+    local left = ImGui.GetCursorPosX() + entry.depth * INDENT * style.viewSize
+    local selected = item ~= nil and navmeshEditor.isSelected(object)
     ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, 15, cellPadding * 2 + style.viewSize)
     ImGui.Selectable("##navmeshRow", selected, ImGuiSelectableFlags.SpanAllColumns + ImGuiSelectableFlags.AllowOverlap)
     local hovered = ImGui.IsItemHovered()
-    if hovered then navmeshEditor.hoveredRow = object end
-    if ImGui.IsItemClicked(ImGuiMouseButton.Left) and not navmeshEditor.editing then clickRow(items, row) end
+    if ImGui.IsItemClicked(ImGuiMouseButton.Left) and not navmeshEditor.editing then
+        if group then clickGroup(group) else clickRow(rows, row) end
+    end
+    dragRow(entry, hovered)
+    if hovered and item then navmeshEditor.hoveredRows[object] = true end
+    for _, other in ipairs(hovered and inside or {}) do navmeshEditor.hoveredRows[other.object] = true end
     if selected and navmeshEditor.scrollToSelected then
         ImGui.SetScrollHereY(0.5)
         navmeshEditor.scrollToSelected = false
     end
-    run = drawContextMenu(item)
+    if group then run = drawGroupMenu(group, inside) else run = drawContextMenu(item) end
     ImGui.PopStyleVar()
 
     ImGui.SameLine()
@@ -257,8 +404,9 @@ local function drawRow(items, row, rowHeight, cellPadding)
     ImGui.PushStyleVar(ImGuiStyleVar.ButtonTextAlign, 0.5, 0.5)
     ImGui.SetCursorPosY(ImGui.GetCursorPosY() + style.viewSize)
 
-    local issue = issueOf(item)
-    local muted = object.off == true
+    local issue = item and issueOf(item)
+    local muted
+    if group then muted = inside[1] ~= nil and inside[1].object.off == true else muted = object.off == true end
     if muted then
         ImGui.PushStyleColor(ImGuiCol.Text, style.mutedColor)
     elseif issue then
@@ -267,18 +415,34 @@ local function drawRow(items, row, rowHeight, cellPadding)
 
     ImGui.SetCursorPosX(left + 4 * style.viewSize)
     ImGui.AlignTextToFramePadding()
-    ImGui.Text(issue and IconGlyphs.AlertOutline or IconGlyphs[KINDS[item.kind].icon])
-    if issue then style.tooltip(issue) end
+    local nameX = left + 29 * style.viewSize
+    if group then
+        ImGui.SetNextItemAllowOverlap()
+        if ImGui.Button((group.closed and IconGlyphs.MenuRightOutline or IconGlyphs.MenuDownOutline) .. "##fold") then
+            run = function()
+                group.closed = not group.closed or nil
+                document.keep()
+            end
+        end
+        ImGui.SameLine()
+        ImGui.SetCursorPosX(nameX)
+        ImGui.Text(IconGlyphs.FolderOutline)
+        nameX = nameX + 24 * style.viewSize
+    else
+        ImGui.Text(issue and IconGlyphs.AlertOutline or IconGlyphs[KINDS[item.kind].icon])
+        if issue then style.tooltip(issue) end
+    end
     ImGui.SameLine()
 
     local spacing = ImGui.GetStyle().ItemSpacing.x
     local buttonsX = ImGui.GetWindowWidth() - SLOTS * buttonWidth() - (SLOTS - 1) * spacing - 8 * style.viewSize
         - (ImGui.GetScrollMaxY() > 0 and ImGui.GetStyle().ScrollbarSize or 0)
-    local nameX = left + 29 * style.viewSize
     ImGui.SetCursorPosX(nameX)
     local textY = ImGui.GetCursorPosY()
+    local name
+    if group then name = group.name else name = nameOf(item) end
 
-    if renaming == object then
+    if renaming == (object or group) then
         ImGui.SetCursorPosX(nameX - paddingX)
         ImGui.SetCursorPosY(textY - paddingY)
         ImGui.SetNextItemWidth(math.max(40, buttonsX - nameX))
@@ -293,12 +457,13 @@ local function drawRow(items, row, rowHeight, cellPadding)
         ImGui.PopStyleVar()
         ImGui.SetCursorPosY(textY)
     else
-        local fitted, clipped = editor.spawnedUI.fitTextWithEllipsis(nameOf(item), math.max(20, buttonsX - nameX - spacing))
+        local fitted, clipped = editor.spawnedUI.fitTextWithEllipsis(name, math.max(20, buttonsX - nameX - spacing))
         ImGui.SetNextItemAllowOverlap()
         ImGui.AlignTextToFramePadding()
         ImGui.Text(fitted)
-        if clipped then style.tooltip(nameOf(item)) end
-        local note = noteOf(item)
+        if clipped then style.tooltip(name) end
+        local note
+        if group then note = tostring(#inside) else note = noteOf(item) end
         local width = ImGui.CalcTextSize(fitted)
         if note and not clipped and nameX + width + spacing + ImGui.CalcTextSize(note) < buttonsX - spacing then
             ImGui.SameLine()
@@ -307,19 +472,19 @@ local function drawRow(items, row, rowHeight, cellPadding)
     end
     if muted or issue then ImGui.PopStyleColor() end
 
-    if hovered and not navmeshEditor.editing and ImGui.IsMouseDoubleClicked(ImGuiMouseButton.Left) then beginRename(item) end
+    if hovered and not navmeshEditor.editing and ImGui.IsMouseDoubleClicked(ImGuiMouseButton.Left) then beginRename(object or group, name) end
 
     ImGui.SameLine()
     ImGui.SetCursorPosX(buttonsX)
-    run = drawButtons(item) or run
+    if group then run = drawGroupButtons(group, inside) or run else run = drawButtons(item) or run end
 
     ImGui.PopStyleVar(2)
     ImGui.PopStyleColor(2)
 
     if done then
         local typed = newName:match("^%s*(.-)%s*$")
-        if typed ~= "" and typed ~= nameOf(item) then
-            object.name = typed
+        if typed ~= "" and typed ~= name then
+            (object or group).name = typed
             document.note()
         end
         renaming = nil
@@ -327,9 +492,81 @@ local function drawRow(items, row, rowHeight, cellPadding)
     return run
 end
 
+---The rows to show: the groups by name, each followed by what is in it, then the items.
+---@param items navmeshItem[]
+---@return table[] rows
+local function rowsOf(items)
+    local rows = {}
+    if filter ~= "" then
+        for _, item in ipairs(items) do rows[#rows + 1] = { item = item, depth = 0 } end
+        return rows
+    end
+
+    local groups = {}
+    for _, group in ipairs(document.groups) do groups[#groups + 1] = group end
+    table.sort(groups, function(a, b)
+        local nameA, nameB = a.name:lower(), b.name:lower()
+        if nameA ~= nameB then return nameA < nameB end
+        return a.id < b.id
+    end)
+
+    local function add(id, depth)
+        for _, group in ipairs(groups) do
+            if (document.group(group.parent) and group.parent) == id then
+                rows[#rows + 1] = { group = group, depth = depth }
+                if not group.closed then add(group.id, depth + 1) end
+            end
+        end
+        for _, item in ipairs(items) do
+            if (document.group(item.object.group) and item.object.group) == id then rows[#rows + 1] = { item = item, depth = depth } end
+        end
+    end
+    add(nil, 0)
+    return rows
+end
+
+---Ends a drag when the mouse is let go, and shows what is dragged until then.
+local function updateDrag()
+    if dragged then
+        if ImGui.IsMouseDown(ImGuiMouseButton.Left) then
+            local x, y = ImGui.GetMousePos()
+            ImGui.SetNextWindowPos(x + 10 * style.viewSize, y + 10 * style.viewSize, ImGuiCond.Always)
+            if ImGui.Begin("##navmeshDrag", ImGuiWindowFlags.NoResize + ImGuiWindowFlags.NoMove + ImGuiWindowFlags.NoTitleBar + ImGuiWindowFlags.NoBackground
+                + ImGuiWindowFlags.AlwaysAutoResize + ImGuiWindowFlags.NoInputs) then
+                ImGui.Text(dragged.text)
+            end
+            ImGui.End()
+        else
+            if landing then drop(landing) end
+            dragged = nil
+        end
+    end
+    if not ImGui.IsMouseDown(ImGuiMouseButton.Left) then
+        if pressed and not navmeshEditor.editing then navmeshEditor.select(pressed) end
+        pressed = nil
+    end
+end
+
 ---Draws the list, down to the bottom of the window.
 function navmeshListUI.draw()
-    navmeshEditor.hoveredRow = nil
+    navmeshEditor.hoveredRows = {}
+    landed, landing = landing, nil
+    local naming = navmeshEditor.renameGroup
+    if naming then
+        navmeshEditor.renameGroup, filter = nil, ""
+        beginRename(naming, naming.name)
+    end
+    if navmeshEditor.scrollToSelected then
+        -- What was picked in the world may be in a folded group.
+        for _, item in ipairs(navmeshEditor.selectedItems()) do
+            local group = document.group(item.object.group)
+            for _ = 1, #document.groups do
+                if not group then break end
+                group.closed = nil
+                group = document.group(group.parent)
+            end
+        end
+    end
     if style.drawSearchClearButton("##navmeshFilterClear", filter ~= "", "Search for element") then
         filter = ""
         style.clearSearchInput("##navmeshFilter", true)
@@ -360,12 +597,19 @@ function navmeshListUI.draw()
     ImGui.PushStyleVar(ImGuiStyleVar.ScrollbarSize, 12 * style.viewSize)
     if ImGui.BeginChild("##navmeshHierarchy", 0, height, false, ImGuiWindowFlags.NoMove) then
         if ImGui.BeginTable("##navmeshHierarchyTable", 1) then
-            for row = 1, #items do
+            local rows = rowsOf(items)
+            for row = 1, #rows do
                 ImGui.PushID(row)
-                run = drawRow(items, row, rowHeight, cellPadding) or run
+                run = drawRow(rows, row, rowHeight, cellPadding) or run
                 ImGui.PopID()
             end
-            for row = #items + 1, math.floor(height / rowHeight) do
+            -- Below the last row is the top of the list too.
+            local _, endY = ImGui.GetCursorScreenPos()
+            local x, y = ImGui.GetMousePos()
+            local x0, y0 = ImGui.GetWindowPos()
+            local width, tall = ImGui.GetWindowSize()
+            if dragged and y >= endY and y < y0 + tall and x >= x0 and x < x0 + width then landing = 0 end
+            for row = #rows + 1, math.floor(height / rowHeight) do
                 ImGui.TableNextRow(ImGuiTableRowFlags.None, rowHeight)
                 local shade = row % 2 == 0 and 0.2 or 0.3
                 ImGui.TableSetBgColor(ImGuiTableBgTarget.RowBg0, shade, shade, shade, 0.3)
@@ -378,6 +622,7 @@ function navmeshListUI.draw()
     ImGui.PopStyleVar(2)
     navmeshEditor.scrollToSelected = false
 
+    updateDrag()
     if run then run() end
 end
 

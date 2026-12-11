@@ -12,6 +12,7 @@ local builder = require("modules/utils/navmesh/navmeshBuilder")
 local scan = require("modules/utils/navmesh/navmeshScan")
 local doors = require("modules/utils/navmesh/navmeshDoors")
 local viewer = require("modules/utils/navmesh/navmeshViewer")
+local worldDraw = require("modules/utils/navmesh/navmeshWorldDraw")
 local walkTest = require("modules/utils/navmesh/navmeshWalkTest")
 local jumps = require("modules/utils/navmesh/navmeshJumps")
 local settings = require("modules/utils/core/settings")
@@ -44,9 +45,13 @@ navmeshEditor.scrollToSelected = false
 ---What is being edited: its `object`, and what it was before. Nil when nothing is.
 ---@type { object: table, kept: table[] }?
 navmeshEditor.editing = nil
----The object of the item whose row the mouse is on, nil for none. Set by the list on each frame.
----@type table?
-navmeshEditor.hoveredRow = nil
+---The objects of the items whose row, or whose group's row, the mouse is on. Set by the list on each
+---frame.
+---@type table<table, boolean>
+navmeshEditor.hoveredRows = {}
+---Set when the list should start naming a group.
+---@type navmeshGroup?
+navmeshEditor.renameGroup = nil
 ---The world point under the cursor, nil off the viewport or over nothing.
 ---@type table?
 navmeshEditor.cursor = nil
@@ -268,6 +273,30 @@ function navmeshEditor.duplicate(items)
     end
     navmeshEditor.selection = copies
     document.touch()
+end
+
+---Puts items in a new group, inside the group they are all in, and starts naming it.
+---@param items navmeshItem[]
+function navmeshEditor.moveToNewGroup(items)
+    if #items == 0 or navmeshEditor.editing then return end
+    local parent = items[1].object.group
+    for _, item in ipairs(items) do
+        if item.object.group ~= parent then parent = nil end
+    end
+    local group = document.addGroup("New Group", document.group(parent) and parent)
+    document.setGroup(items, group.id)
+    document.note()
+    navmeshEditor.renameGroup = group
+end
+
+---Deletes a group and everything in it.
+---@param group navmeshGroup
+function navmeshEditor.deleteGroup(group)
+    if navmeshEditor.editing then return end
+    local items = document.itemsIn(group.id)
+    document.removeGroup(group)
+    document.note()
+    navmeshEditor.delete(items)
 end
 
 ---Starts editing one item. Until it is accepted or given up, nothing else can be touched.
@@ -718,7 +747,7 @@ local function relayPrefab(link)
     while #document.links > count do table.insert(made, 1, table.remove(document.links)) end
     if #made == 0 then made = kept end
     for index, part in ipairs(made) do
-        part.pair, part.name = link.pair, kept[index] and kept[index].name
+        part.pair, part.name, part.group = link.pair, kept[index] and kept[index].name, link.group
         table.insert(document.links, at + index - 1, part)
     end
     document.touch()
@@ -911,6 +940,7 @@ local function registerHotkeys()
     end, ready)
     ctrl(ImGuiKey.Y, function() history.requestRedo() end, idle)
     ctrl(ImGuiKey.D, function() navmeshEditor.duplicate(navmeshEditor.selectedItems()) end, idle)
+    ctrl(ImGuiKey.G, function() navmeshEditor.moveToNewGroup(navmeshEditor.selectedItems()) end, idle)
     ctrl(ImGuiKey.A, function()
         navmeshEditor.selection = {}
         for _, item in ipairs(document.items()) do table.insert(navmeshEditor.selection, item.object) end
@@ -1007,7 +1037,17 @@ local function middle(points)
     return { x = x, y = y, z = z }
 end
 
-local function drawDocument(ctx)
+---Draws marks flat on the screen, with the calls of the ones in the world.
+local function flatPen(ctx)
+    return {
+        lines = function(...) overlay.lines(ctx, ...) end,
+        dot = function(...) overlay.dot(ctx, ...) end,
+        label = function(x, y, z, text, rgb) overlay.badge(ctx, x, y, z, text, rgb, BADGE_TEXT_COLOR, 1) end,
+        finish = function() end
+    }
+end
+
+local function drawDocument(pen)
     local here = GetPlayer():GetWorldPosition()
     local editing = navmeshEditor.editing
 
@@ -1020,23 +1060,22 @@ local function drawDocument(ctx)
         local width, radius = isSelected and 4 or 2, isEditing and 8 or isSelected and 5 or 4
         local ring = isSelected and SELECTED_COLOR or nil
 
-        local isHovered = navmeshEditor.hoveredRow == object
+        local isHovered = navmeshEditor.hoveredRows[object]
 
         -- What the mouse is on in the list is ringed, hidden or not.
         for _, part in ipairs(isHovered and item.parts or {}) do
-            overlay.lines(ctx, outline(part.points or { part.from, part.to }, part.points ~= nil), SELECTED_COLOR, 255, 9)
+            pen.lines(outline(part.points or { part.from, part.to }, part.points ~= nil), SELECTED_COLOR, 255, 6)
         end
         for _, part in ipairs(object.off and {} or item.parts) do
             local points, rgb = part.points, nil
             if points then
                 -- New floor has the color of things added, whatever its surface: the dots carry that.
                 rgb = item.kind == "cut" and colors.get("cutOut") or colors.get("added")
-                overlay.lines(ctx, outline(points, true), rgb, alpha, width)
+                pen.lines(outline(points, true), rgb, alpha, width)
                 if item.kind == "floor" then
                     local centre = middle(points)
                     if (centre.x - here.x) ^ 2 + (centre.y - here.y) ^ 2 <= LABEL_RANGE * LABEL_RANGE then
-                        overlay.badge(ctx, centre.x, centre.y, centre.z + LIFT, "New: " .. (navmeshEditor.surfaceName(part.surface)),
-                            isSelected and SELECTED_COLOR or rgb, BADGE_TEXT_COLOR, 1)
+                        pen.label(centre.x, centre.y, centre.z + LIFT, "New: " .. (navmeshEditor.surfaceName(part.surface)), isSelected and SELECTED_COLOR or rgb)
                     end
                     rgb = colors.surface(part.surface)
                 end
@@ -1044,16 +1083,16 @@ local function drawDocument(ctx)
                 points = { part.from, part.to }
                 local _, index = document.find(part)
                 rgb = navmeshEditor.linkIssues[index] and DEAD_LINK_COLOR or colors.get("link")
-                overlay.lines(ctx, outline(points, false), rgb, alpha, width)
+                pen.lines(outline(points, false), rgb, alpha, width)
             end
             for _, point in ipairs(points) do
                 local held = isEditing and hover and hover.point == point
-                overlay.dot(ctx, point.x, point.y, point.z + LIFT, held and PENDING_COLOR or rgb, held and 11 or radius, ring)
+                pen.dot(point.x, point.y, point.z + LIFT, held and PENDING_COLOR or rgb, held and 11 or radius, not held and ring or nil)
             end
         end
 
         if isEditing and hover and hover.side then
-            overlay.dot(ctx, hover.at.x, hover.at.y, hover.at.z + LIFT, PENDING_COLOR, 8, SELECTED_COLOR)
+            pen.dot(hover.at.x, hover.at.y, hover.at.z + LIFT, PENDING_COLOR, 8, SELECTED_COLOR)
         end
     end
 end
@@ -1066,11 +1105,11 @@ function navmeshEditor.surfaceName(area)
 end
 
 ---What the scan suggests, numbered as the Navmesh tab lists it.
-local function drawScan(ctx)
+local function drawScan(ctx, pen)
     -- How far the scan looks. While it does, a ring sweeps out to there with its trail fading behind.
     if navmeshEditor.tool ~= navmeshEditor.tools.scan then return end
 
-    overlay.lines(ctx, outline(scan.ring(1), true), PENDING_COLOR, 200, 2)
+    pen.lines(outline(scan.ring(1), true), PENDING_COLOR, 200, 2)
     if scan.running then
         local head = os.clock() / SWEEP_SECONDS % 1
         for n = 0, SWEEP_TRAIL do
@@ -1085,13 +1124,13 @@ local function drawScan(ctx)
         local picked = index == scan.selected or index == scan.hovered
         local rgb = item.kind == "cut" and colors.get("cutOut") or item.kind == "door" and colors.surface(10) or PENDING_COLOR
         for _, floor in ipairs(item.floors or {}) do
-            overlay.lines(ctx, outline(floor.points, true), rgb, 255, picked and 4 or 2)
+            pen.lines(outline(floor.points, true), rgb, 255, picked and 4 or 2)
         end
         for _, cut in ipairs(item.cuts or {}) do
-            overlay.lines(ctx, outline(cut.points, true), colors.get("cutOut"), 255, picked and 4 or 2)
+            pen.lines(outline(cut.points, true), colors.get("cutOut"), 255, picked and 4 or 2)
         end
         if item.door then
-            overlay.lines(ctx, outline({ item.door.front, item.door.back }, false), rgb, 255, picked and 5 or 3)
+            pen.lines(outline({ item.door.front, item.door.back }, false), rgb, 255, picked and 5 or 3)
         end
         overlay.badge(ctx, item.x, item.y, item.z + 0.3, " " .. index .. " ", picked and SELECTED_COLOR or rgb, BADGE_TEXT_COLOR, picked and 2.2 or 1.6)
     end
@@ -1177,7 +1216,7 @@ local function recordChanges()
     if navmeshEditor.editing or grab then return end
 
     local function capture()
-        return { shapes = utils.deepcopy(document.shapes), links = utils.deepcopy(document.links), rejected = utils.deepcopy(document.rejected),
+        return { shapes = utils.deepcopy(document.shapes), links = utils.deepcopy(document.links), groups = utils.deepcopy(document.groups), rejected = utils.deepcopy(document.rejected),
             scan = scan.capture() }
     end
 
@@ -1188,13 +1227,13 @@ local function recordChanges()
     if seen.changes == document.changes then
         -- The suggestions come and go without the file changing.
         local state = seen.state
-        seen.state = { shapes = state.shapes, links = state.links, rejected = state.rejected, scan = scan.capture() }
+        seen.state = { shapes = state.shapes, links = state.links, groups = state.groups, rejected = state.rejected, scan = scan.capture() }
         return
     end
 
     local before, after, file = seen.state, capture(), document.opened
     seen = { opened = file, changes = document.changes, state = after }
-    if same(before.shapes, after.shapes) and same(before.links, after.links) and same(before.rejected, after.rejected) then return end
+    if same(before.shapes, after.shapes) and same(before.links, after.links) and same(before.groups, after.groups) and same(before.rejected, after.rejected) then return end
 
     local function goTo(state)
         return function()
@@ -1202,7 +1241,7 @@ local function recordChanges()
             if document.opened ~= file then return end
             if navmeshEditor.editing then navmeshEditor.acceptEdit() end
             document.shapes, document.links = utils.deepcopy(state.shapes), utils.deepcopy(state.links)
-            document.rejected = utils.deepcopy(state.rejected)
+            document.groups, document.rejected = utils.deepcopy(state.groups), utils.deepcopy(state.rejected)
             scan.restore(state.scan)
             navmeshEditor.selection = {}
             document.touch()
@@ -1263,7 +1302,10 @@ local function frame(overlayOpen)
 
     scan.tick()
     viewer.forceShown = navmeshEditor.enabled and navmeshEditor.showLoaded
-    if not navmeshEditor.enabled then return end
+    if not navmeshEditor.enabled then
+        worldDraw.clearMarks()
+        return
+    end
 
     if overlayOpen and navmeshEditor.isActive() then
         update()
@@ -1275,10 +1317,12 @@ local function frame(overlayOpen)
     local ctx = overlay.begin(1e6, 2e6)
     if not ctx then return end
 
-    drawDocument(ctx)
+    local pen = worldDraw.marks() or flatPen(ctx)
+    drawDocument(pen)
     drawPending(ctx)
     drawWalk(ctx)
-    drawScan(ctx)
+    drawScan(ctx, pen)
+    pen.finish()
     overlay.finish(ctx)
 end
 

@@ -585,6 +585,7 @@ end
 ---@field planeTolerance number A cell this far (metres) off a region's plane is not part of it.
 ---@field minArea number Regions smaller than this (square metres) are left out.
 ---@field simplify number How far (in cells) an outline may move to lose its stair steps.
+---@field fit boolean? Lay straight sides along the outlines of floors with no other floor beside them.
 ---@field linkSpacing number One link per this many metres of ledge.
 ---@field twoWayHeight number A ledge up to this high (metres) gets a link both ways.
 
@@ -647,7 +648,10 @@ function navmeshOutline.build(cells, ledges, opts)
             if area > bestArea then best, bestArea = loop, area end
         end
 
-        local points = best and simplifyLoop(best, opts.simplify) or {}
+        -- An outline with no other floor beside it can have its sides laid straight.
+        local alone = opts.fit == true and best ~= nil
+        for _, other in ipairs(alone and best.other or {}) do alone = alone and not (other > 0) end
+        local points = alone and navmeshOutline.fit(best.points, opts.simplify) or best and simplifyLoop(best, opts.simplify) or {}
         if #points >= 3 and loopArea(points) * step * step >= opts.minArea / 2 then
             local floor = { points = {} }
             for _, point in ipairs(points) do floor.points[#floor.points + 1] = world(point, regions[id]) end
