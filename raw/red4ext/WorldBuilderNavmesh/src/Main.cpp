@@ -321,6 +321,33 @@ void Native_Heights(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ex
   }
 }
 
+// native func WBNavIslands(points: array<Float>, center: Vector4, radius: Float, reach: Float, agent: Int32) -> array<Float>
+// points: x, y, z each. See View::Islands.
+void Native_Islands(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::DynArray<float> *aOut, int64_t) {
+  RED4ext::DynArray<float> points;
+  RED4ext::Vector4 center{};
+  float radius = 0, reach = 0;
+  int32_t agent = 0;
+  RED4ext::GetParameter(aFrame, &points);
+  RED4ext::GetParameter(aFrame, &center);
+  RED4ext::GetParameter(aFrame, &radius);
+  RED4ext::GetParameter(aFrame, &reach);
+  RED4ext::GetParameter(aFrame, &agent);
+  aFrame->code++;
+  if (!aOut) {
+    return;
+  }
+  std::vector<View::P3> list;
+  list.reserve(points.Size() / 3);
+  for (uint32_t i = 0; i + 2 < points.Size(); i += 3) {
+    list.push_back({points[i], points[i + 1], points[i + 2]});
+  }
+  aOut->Clear();
+  for (const float value : View::Islands(list, {center.X, center.Y, center.Z}, radius, reach, agent)) {
+    aOut->PushBack(value);
+  }
+}
+
 // native func WBNavBorder(center: Vector4, radius: Float, height: Float, agent: Int32) -> array<Float>
 // The edges of the navmesh near a point that nothing is across: x, y, z of both ends of each.
 void Native_Border(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::DynArray<float> *aOut, int64_t) {
@@ -622,6 +649,7 @@ void RegisterNatives() {
   RegisterNative("WBNavViewTexts", &Native_ViewTexts, {{"Int32", "kind"}}, "array:String");
   RegisterNative("WBNavProbe", &Native_Probe, {{"Vector4", "point"}, {"Int32", "agent"}});
   RegisterNative("WBNavHeights", &Native_Heights, {{"array:Float", "points"}, {"Int32", "agent"}}, "array:Float");
+  RegisterNative("WBNavIslands", &Native_Islands, {{"array:Float", "points"}, {"Vector4", "center"}, {"Float", "radius"}, {"Float", "reach"}, {"Int32", "agent"}}, "array:Float");
   RegisterNative("WBNavBorder", &Native_Border, {{"Vector4", "center"}, {"Float", "radius"}, {"Float", "height"}, {"Int32", "agent"}}, "array:Float");
   RegisterNative("WBNavLinkNear", &Native_LinkNear, {{"Vector4", "point"}, {"Float", "radius"}, {"Int32", "area"}, {"Int32", "agent"}});
   RegisterNative("WBNavBuild", &Native_Build,

@@ -64,6 +64,95 @@ bool Inside(const navtile::Vert &aA, const navtile::Vert &aB, const navtile::Ver
   return !((d0 < 0 || d1 < 0 || d2 < 0) && (d0 > 0 || d1 > 0 || d2 > 0));
 }
 
+constexpr int kCrouchable = 2, kDrones = 16;
+
+// Whether only the player's GPS goes over a polygon.
+bool Crawl(const Engine::LiveTile &aTile, uint32_t aPoly) { return aTile.Polys()[aPoly].Area() == kCrouchable; }
+
+// Every ground polygon in range, where each sits in the list, and the tiles they are in. With
+// aPeople the layers drones fly along are left out.
+void Gather(const void *aNavmesh, const P3 &aCenter, float aRadius, float aHeight, bool aPeople, std::vector<Seen> &aSeen,
+            std::unordered_map<uint64_t, int> &aIndex, std::vector<Engine::LiveTile> &aTiles) {
+  const int tx0 = static_cast<int>(std::floor((aCenter.x - aRadius) / kTileSize));
+  const int tx1 = static_cast<int>(std::floor((aCenter.x + aRadius) / kTileSize));
+  const int ty0 = static_cast<int>(std::floor((aCenter.y - aRadius) / kTileSize));
+  const int ty1 = static_cast<int>(std::floor((aCenter.y + aRadius) / kTileSize));
+  const float r2 = aRadius * aRadius;
+
+  for (int ty = ty0; ty <= ty1; ++ty) {
+    for (int tx = tx0; tx <= tx1; ++tx) {
+      Engine::LiveTile found[kMaxLayers];
+      const int n = Engine::TilesAt(aNavmesh, tx, ty, found, kMaxLayers);
+      for (int t = 0; t < n; ++t) {
+        const Engine::LiveTile &tile = found[t];
+        if (!tile || !tile.Polys() || !tile.Verts()) {
+          continue;
+        }
+        const navtile::Header &h = *tile.Header();
+        bool any = false;
+        for (int32_t i = 0; i < h.polyCount; ++i) {
+          const navtile::Poly &p = tile.Polys()[i];
+          if (p.Type() == 1 || (aPeople && p.Area() == kDrones) || p.vertCount != 3) {
+            continue;
+          }
+          bool isNear = false;
+          for (int j = 0; j < 3 && !isNear; ++j) {
+            if (p.verts[j] >= h.vertCount) {
+              break;
+            }
+            const navtile::Vert &v = tile.Verts()[p.verts[j]];
+            const float dx = v.x - aCenter.x, dy = v.y - aCenter.y;
+            isNear = dx * dx + dy * dy <= r2 && std::fabs(v.up - aCenter.z) <= aHeight;
+          }
+          if (isNear) {
+            aIndex[Key(tile, static_cast<uint32_t>(i))] = static_cast<int>(aSeen.size());
+            aSeen.push_back({tile, static_cast<uint32_t>(i)});
+            any = true;
+          }
+        }
+        if (any) {
+          aTiles.push_back(tile);
+        }
+      }
+    }
+  }
+}
+
+// Joins polygons with any link between them, off-mesh connections included. With aPeople, not over
+// ground only the player's GPS takes.
+void JoinIslands(const void *aNavmesh, const std::vector<Seen> &aSeen, const std::unordered_map<uint64_t, int> &aIndex, bool aPeople,
+                 UnionFind &aIslands) {
+  for (size_t s = 0; s < aSeen.size(); ++s) {
+    const Engine::LiveTile &tile = aSeen[s].tile;
+    // A walk over this polygon's links, and over the far side of any off-mesh connection it meets.
+    std::vector<std::pair<Engine::LiveTile, uint32_t>> from = {{tile, aSeen[s].poly}};
+    for (size_t f = 0; f < from.size() && f < 8; ++f) {
+      const Engine::LiveTile ft = from[f].first; // a copy: the list grows below
+      const navtile::Header &fh = *ft.Header();
+      uint32_t link = ft.Polys()[from[f].second].firstLink;
+      for (int guard = 0; link != kNullLink && link < static_cast<uint32_t>(fh.maxLinkCount) && guard < 64; ++guard) {
+        const navtile::Link &l = ft.Links()[link];
+        link = l.next;
+        uint32_t poly = 0;
+        const Engine::LiveTile to = Engine::TileByRef(aNavmesh, l.ref, poly);
+        if (!to || poly >= static_cast<uint32_t>(to.Header()->polyCount)) {
+          continue;
+        }
+        if (to.Polys()[poly].Type() == 1) {
+          if (f == 0) {
+            from.push_back({to, poly}); // cross the connection: its other links are where it lands
+          }
+          continue;
+        }
+        const auto it = aIndex.find(Key(to, poly));
+        if (it != aIndex.end() && !(aPeople && (Crawl(tile, aSeen[s].poly) || Crawl(to, poly)))) {
+          aIslands.Join(static_cast<int>(s), it->second);
+        }
+      }
+    }
+  }
+}
+
 } // namespace
 
 Build Make(const P3 &aCenter, float aRadius, float aHeight, int aAgent, Mode aMode, const P3 &aEye, float aBias) {
@@ -77,86 +166,16 @@ Build Make(const P3 &aCenter, float aRadius, float aHeight, int aAgent, Mode aMo
     return out;
   }
   aRadius = std::clamp(aRadius, 1.0F, 150.0F);
-  const int tx0 = static_cast<int>(std::floor((aCenter.x - aRadius) / kTileSize));
-  const int tx1 = static_cast<int>(std::floor((aCenter.x + aRadius) / kTileSize));
-  const int ty0 = static_cast<int>(std::floor((aCenter.y - aRadius) / kTileSize));
-  const int ty1 = static_cast<int>(std::floor((aCenter.y + aRadius) / kTileSize));
   const float r2 = aRadius * aRadius;
 
-  // Every ground polygon in range, and where each sits in the list.
   std::vector<Seen> seen;
   std::unordered_map<uint64_t, int> index;
   std::vector<Engine::LiveTile> tiles;
-  for (int ty = ty0; ty <= ty1; ++ty) {
-    for (int tx = tx0; tx <= tx1; ++tx) {
-      Engine::LiveTile found[kMaxLayers];
-      const int n = Engine::TilesAt(navmesh, tx, ty, found, kMaxLayers);
-      for (int t = 0; t < n; ++t) {
-        const Engine::LiveTile &tile = found[t];
-        if (!tile || !tile.Polys() || !tile.Verts()) {
-          continue;
-        }
-        const navtile::Header &h = *tile.Header();
-        bool any = false;
-        for (int32_t i = 0; i < h.polyCount; ++i) {
-          const navtile::Poly &p = tile.Polys()[i];
-          if (p.Type() == 1 || p.vertCount != 3) {
-            continue;
-          }
-          bool isNear = false;
-          for (int j = 0; j < 3 && !isNear; ++j) {
-            if (p.verts[j] >= h.vertCount) {
-              break;
-            }
-            const navtile::Vert &v = tile.Verts()[p.verts[j]];
-            const float dx = v.x - aCenter.x, dy = v.y - aCenter.y;
-            isNear = dx * dx + dy * dy <= r2 && std::fabs(v.up - aCenter.z) <= aHeight;
-          }
-          if (isNear) {
-            index[Key(tile, static_cast<uint32_t>(i))] = static_cast<int>(seen.size());
-            seen.push_back({tile, static_cast<uint32_t>(i)});
-            any = true;
-          }
-        }
-        if (any) {
-          tiles.push_back(tile);
-        }
-      }
-    }
-  }
+  Gather(navmesh, aCenter, aRadius, aHeight, false, seen, index, tiles);
 
-  // Islands: polygons joined by any link, off-mesh connections included, among those in range.
   UnionFind islands(seen.size());
   if (aMode == Mode::Island) {
-    for (size_t s = 0; s < seen.size(); ++s) {
-      const Engine::LiveTile &tile = seen[s].tile;
-      // A walk over this polygon's links, and over the far side of any off-mesh connection it meets.
-      std::vector<std::pair<Engine::LiveTile, uint32_t>> from = {{tile, seen[s].poly}};
-      for (size_t f = 0; f < from.size() && f < 8; ++f) {
-        const Engine::LiveTile &ft = from[f].first;
-        const navtile::Header &fh = *ft.Header();
-        uint32_t link = ft.Polys()[from[f].second].firstLink;
-        for (int guard = 0; link != kNullLink && link < static_cast<uint32_t>(fh.maxLinkCount) && guard < 64; ++guard) {
-          const navtile::Link &l = ft.Links()[link];
-          link = l.next;
-          uint32_t poly = 0;
-          const Engine::LiveTile to = Engine::TileByRef(navmesh, l.ref, poly);
-          if (!to || poly >= static_cast<uint32_t>(to.Header()->polyCount)) {
-            continue;
-          }
-          if (to.Polys()[poly].Type() == 1) {
-            if (f == 0) {
-              from.push_back({to, poly}); // cross the connection: its other links are where it lands
-            }
-            continue;
-          }
-          const auto it = index.find(Key(to, poly));
-          if (it != index.end()) {
-            islands.Join(static_cast<int>(s), it->second);
-          }
-        }
-      }
-    }
+    JoinIslands(navmesh, seen, index, false, islands);
   }
 
   // Sort into groups.
@@ -291,6 +310,79 @@ Build Make(const P3 &aCenter, float aRadius, float aHeight, int aAgent, Mode aMo
   snprintf(text, sizeof(text), "ok %zu tiles, %zu polygons, %zu groups, %zu links", tiles.size(), seen.size(),
            out.groups.size(), out.links.size() / 2);
   out.summary = text;
+  return out;
+}
+
+std::vector<float> Islands(const std::vector<P3> &aPoints, const P3 &aCenter, float aRadius, float aReach, int aAgent) {
+  std::vector<float> out(aPoints.size() * 2 + 1, 0.0F);
+  for (size_t n = 0; n < aPoints.size(); ++n) {
+    out[n * 2 + 1] = -1.0F;
+  }
+  Engine::SharedLock lock;
+  const void *navmesh = lock.Held() ? Engine::Navmesh(aAgent) : nullptr;
+  if (!navmesh) {
+    return out;
+  }
+  std::vector<Seen> seen;
+  std::unordered_map<uint64_t, int> index;
+  std::vector<Engine::LiveTile> tiles;
+  Gather(navmesh, aCenter, std::clamp(aRadius, 1.0F, 300.0F), 1000.0F, true, seen, index, tiles);
+  UnionFind islands(seen.size());
+  JoinIslands(navmesh, seen, index, true, islands);
+
+  // How big each island is, and which polygons each square of the plan holds.
+  constexpr float kSquare = 4.0F;
+  const auto square = [](float aX) { return static_cast<int>(std::floor(aX / kSquare)); };
+  std::vector<float> size(seen.size(), 0.0F);
+  std::map<std::pair<int, int>, std::vector<int>> at;
+  for (size_t s = 0; s < seen.size(); ++s) {
+    const navtile::Header &h = *seen[s].tile.Header();
+    const navtile::Poly &p = seen[s].tile.Polys()[seen[s].poly];
+    if (p.verts[0] >= h.vertCount || p.verts[1] >= h.vertCount || p.verts[2] >= h.vertCount) {
+      continue;
+    }
+    const navtile::Vert *verts = seen[s].tile.Verts();
+    const navtile::Vert &a = verts[p.verts[0]], &b = verts[p.verts[1]], &c = verts[p.verts[2]];
+    float &total = size[static_cast<size_t>(islands.Find(static_cast<int>(s)))];
+    total += std::fabs((b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y)) / 2;
+    out.back() = std::max(out.back(), total);
+    for (int x = square(std::min({a.x, b.x, c.x})); x <= square(std::max({a.x, b.x, c.x})); ++x) {
+      for (int y = square(std::min({a.y, b.y, c.y})); y <= square(std::max({a.y, b.y, c.y})); ++y) {
+        at[{x, y}].push_back(static_cast<int>(s));
+      }
+    }
+  }
+
+  for (size_t n = 0; n < aPoints.size(); ++n) {
+    const P3 &p = aPoints[n];
+    const auto here = at.find({square(p.x), square(p.y)});
+    if (here == at.end()) {
+      continue;
+    }
+    float best = aReach;
+    for (const int s : here->second) {
+      const Seen &polygon = seen[static_cast<size_t>(s)];
+      const navtile::Poly &poly = polygon.tile.Polys()[polygon.poly];
+      const navtile::Vert *verts = polygon.tile.Verts();
+      const navtile::Vert &a = verts[poly.verts[0]], &b = verts[poly.verts[1]], &c = verts[poly.verts[2]];
+      if (!Inside(a, b, c, p.x, p.y)) {
+        continue;
+      }
+      const float area = (b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y);
+      if (std::fabs(area) < 1e-6F) {
+        continue;
+      }
+      const float u = ((p.x - a.x) * (c.y - a.y) - (c.x - a.x) * (p.y - a.y)) / area;
+      const float v = ((b.x - a.x) * (p.y - a.y) - (p.x - a.x) * (b.y - a.y)) / area;
+      const float off = std::fabs(a.up + u * (b.up - a.up) + v * (c.up - a.up) - p.z);
+      if (off <= best) {
+        best = off;
+        const int island = islands.Find(s);
+        out[n * 2] = size[static_cast<size_t>(island)];
+        out[n * 2 + 1] = static_cast<float>(island);
+      }
+    }
+  }
   return out;
 }
 
