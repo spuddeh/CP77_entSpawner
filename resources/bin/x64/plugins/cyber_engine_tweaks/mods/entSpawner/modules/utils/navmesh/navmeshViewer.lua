@@ -66,7 +66,7 @@ local function describe(entry, index)
 
     if kind == "area" then
         local id = tonumber(rest) or 3
-        name = (AREA_NAMES[id] or "Area") .. " (" .. rest .. ")"
+        name = AREA_NAMES[id] or "Area " .. rest
         rgb = colors.surface(id)
     elseif kind == "layer" then
         name = "Game, layer " .. rest
@@ -129,10 +129,6 @@ local function inWorld()
     return worldDraw.available()
 end
 
--- How far each point is moved toward the camera when drawn in the world, as a share of its
--- distance. A line lying exactly on a surface wins and loses the depth test on alternate frames.
-local WORLD_BIAS = 0.01
-
 local function toPoints(flat)
     local points = {}
     for i = 1, #flat - 2, 3 do
@@ -172,12 +168,8 @@ end
 ---@param pos Vector4
 local function build(pos)
     local world = inWorld()
-    local eye = pos
-    if world then
-        eye = GetPlayer():GetFPPCameraComponent():GetLocalToWorld():GetTranslation()
-    end
     local keys = Game.WBNavViewBuild(pos, settings.navmeshRadius, settings.navmeshHeight, settings.navmeshAgent,
-        settings.navmeshColorBy, eye, world and WORLD_BIAS or 0)
+        settings.navmeshColorBy, pos, 0)
     clear()
     navmeshViewer.summary = keys[1] or ""
 
