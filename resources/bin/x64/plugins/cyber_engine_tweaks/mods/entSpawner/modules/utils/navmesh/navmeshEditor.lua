@@ -177,7 +177,12 @@ local retryAt = 0
 -- Seconds between checks of whether the file needs building again, and how far (metres) the
 -- player moves before it is.
 local RETRY_SECONDS, REBUILD_DISTANCE = 3, 25
-local opened = false
+-- Which opening of which project the editor is in, how many links were last built, and when the tiles
+-- of the last build are kept for exports: once it has been left alone this long (seconds).
+local opened, builtLinks, keepAt = -1, 0, nil
+local KEEP_DELAY = 2
+-- Seconds between builds while something changes on every frame.
+local BUILD_INTERVAL, builtTime = 0.15, 0
 
 ---Called by the Navmesh tab on each frame it is drawn.
 function navmeshEditor.tabShown()
@@ -1244,6 +1249,7 @@ local function registerHotkeys()
     ctrl(ImGuiKey.Z, function()
         if navmeshEditor.editing then navmeshEditor.undoStep() else history.requestUndo() end
     end, ready)
+    ctrl(ImGuiKey.S, function() editor.spawnedUI.saveAllRootGroups() end, ready)
     ctrl(ImGuiKey.Y, function() history.requestRedo() end, idle)
     ctrl(ImGuiKey.D, function() navmeshEditor.duplicate(navmeshEditor.selectedItems()) end, idle)
     ctrl(ImGuiKey.G, function() navmeshEditor.moveToNewGroup(navmeshEditor.selectedItems()) end, idle)
@@ -1254,7 +1260,9 @@ local function registerHotkeys()
     ctrl(ImGuiKey.M, function() navmeshEditor.merge(navmeshEditor.selectedItems()) end, idle)
     local function editing() return ready() and navmeshEditor.editing ~= nil end
     input.registerImGuiHotkey({ ImGuiKey.R }, function() navmeshEditor.beginTurn("rotate") end, editing)
-    input.registerImGuiHotkey({ ImGuiKey.S }, function() navmeshEditor.beginTurn("scale") end, editing)
+    input.registerImGuiHotkey({ ImGuiKey.S }, function()
+        if not (ImGui.IsKeyDown(ImGuiKey.LeftCtrl) or ImGui.IsKeyDown(ImGuiKey.RightCtrl)) then navmeshEditor.beginTurn("scale") end
+    end, editing)
     input.registerImGuiHotkey({ ImGuiKey.Delete }, function()
         if scanning() then scan.reject(scan.selected) else navmeshEditor.delete(navmeshEditor.selectedItems()) end
     end, idle)
@@ -1709,10 +1717,10 @@ local function same(a, b)
     return true
 end
 
----Puts every change of the file on World Builder's own undo list. Something being dragged or edited
+---Puts every change of the navmesh on World Builder's own undo list. Something being dragged or edited
 ---is one change, when it is done.
 local function recordChanges()
-    if navmeshEditor.editing or grab then return end
+    if navmeshEditor.editing or grab or not document.root then return end
 
     local function capture()
         return { shapes = utils.deepcopy(document.shapes), links = utils.deepcopy(document.links), groups = utils.deepcopy(document.groups), rejected = utils.deepcopy(document.rejected),
@@ -1730,21 +1738,27 @@ local function recordChanges()
         return
     end
 
-    local before, after, file = seen.state, capture(), document.opened
-    seen = { opened = file, changes = document.changes, state = after }
+    local before, after = seen.state, capture()
+    seen = { opened = document.opened, changes = document.changes, state = after }
     if same(before.shapes, after.shapes) and same(before.links, after.links) and same(before.groups, after.groups) and same(before.rejected, after.rejected) then return end
 
+    local project = document.root and document.root.id
     local function goTo(state)
         return function()
-            -- The undo list outlives the file it was made in.
-            if document.opened ~= file then return end
+            -- The undo list outlives the project it was made in.
+            local root = nil
+            for _, other in ipairs(document.projects()) do
+                if other.id == project then root = other end
+            end
+            if not root then return end
+            document.select(root)
             if navmeshEditor.editing then navmeshEditor.acceptEdit() end
             document.shapes, document.links = utils.deepcopy(state.shapes), utils.deepcopy(state.links)
             document.groups, document.rejected = utils.deepcopy(state.groups), utils.deepcopy(state.rejected)
             scan.restore(state.scan)
             navmeshEditor.selection = {}
             document.touch()
-            seen = { opened = file, changes = document.changes, state = state }
+            seen = { opened = document.opened, changes = document.changes, state = state }
         end
     end
 
@@ -1758,15 +1772,15 @@ end
 ---editor is on draws the file and, with the CET overlay open, takes the mouse.
 ---@param overlayOpen boolean Whether the CET overlay is open.
 local function frame(overlayOpen)
-    if not opened then
-        -- The file is read on the first frame in the world, so what was drawn last session is built again.
-        opened = true
-        document.open(document.name)
+    document.sync()
+    if opened ~= document.opened then
+        opened = document.opened
+        navmeshEditor.editing, navmeshEditor.turning, navmeshEditor.pending, navmeshEditor.selection = nil, nil, {}, {}
+        grab, hover, rectangle = nil, nil, nil
     end
 
     if not hotkeysReady then registerHotkeys() end
 
-    document.tick()
     walkTest.tick()
     objects.tick()
     recordChanges()
@@ -1774,7 +1788,7 @@ local function frame(overlayOpen)
     -- The game's tiles come and go as the player moves, and a link can only be put in one that is
     -- loaded: a build that could not place everything is tried again, and so is one made far from here.
     local now = os.clock()
-    if builtRevision == document.revision and now >= retryAt and #document.links > 0 then
+    if builtRevision == document.revision and now >= retryAt and builtLinks > 0 then
         retryAt = now + RETRY_SECONDS
         local position = GetPlayer():GetWorldPosition()
         local moved = builtAt and math.sqrt((position.x - builtAt.x) ^ 2 + (position.y - builtAt.y) ^ 2) or 0
@@ -1783,15 +1797,24 @@ local function frame(overlayOpen)
         end
     end
 
-    if document.revision ~= builtRevision and builder.available() then
+    if document.revision ~= builtRevision and now - builtTime >= BUILD_INTERVAL and builder.available() then
+        builtTime = now
         builtRevision = document.revision
         local position = GetPlayer():GetWorldPosition()
         builtAt = { x = position.x, y = position.y }
-        if #document.shapes > 0 or #document.links > 0 or builder.last then
-            builder.build(document)
+        local live = document.live()
+        builtLinks = #live.links
+        if #live.shapes > 0 or #live.links > 0 or builder.last then
+            builder.build(live)
+            keepAt = now + KEEP_DELAY
             if navmeshEditor.onBuilt then navmeshEditor.onBuilt() end
         end
         navmeshEditor.checkLinks()
+    end
+
+    if keepAt and now >= keepAt then
+        keepAt = nil
+        builder.keepTiles()
     end
 
     -- Going to another tab turns it off.

@@ -40,7 +40,7 @@ local FRAME_BUDGET = 0.01
 -- A suggestion this close (metres) to a rejected one of its kind is the same one.
 local SAME_SPOT = { floor = 3, cut = 1.5, door = 1 }
 
--- Where the last scan was made, and for which file.
+-- Where the last scan was made, and for which opening of which project.
 local centre, fileName = nil, nil
 -- Which scan this is, so that an undo does not bring back another's suggestions.
 local scanId = 0
@@ -83,7 +83,7 @@ end
 
 ---Starts a scan round the player, in place of the last one's suggestions.
 function navmeshScan.start()
-    fileName = document.name
+    fileName = document.opened
 
     local position = GetPlayer():GetWorldPosition()
     centre = { x = position.x, y = position.y, z = position.z }
@@ -129,9 +129,9 @@ end
 
 ---Called every frame in the world.
 function navmeshScan.tick()
-    if fileName ~= document.name then
+    if fileName ~= document.opened then
         navmeshScan.cancel()
-        fileName = document.name
+        fileName = document.opened
     end
     if not navmeshScan.running then return end
 

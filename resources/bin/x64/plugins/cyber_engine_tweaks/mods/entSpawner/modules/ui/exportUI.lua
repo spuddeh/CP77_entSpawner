@@ -24,6 +24,7 @@ local serializedGroupModulePaths = {
     ["modules/classes/editor/randomizedGroup"] = true
 }
 local issueOrder = {
+    "navmesh",
     "nodeRefDuplicated",
     "missingElevatorFloorSetup",
     "soundSystemSetup",
@@ -63,6 +64,7 @@ exportUI = {
     spawner = nil,
     exportHovered = false,
     exportIssues = {
+        navmesh = {},
         nodeRefDuplicated = {},
         missingElevatorFloorSetup = {},
         soundSystemSetup = {},
@@ -1055,6 +1057,23 @@ local function drawIssueButtons(issueKey, fix)
 end
 
 function exportUI.drawIssues()
+    if exportUI.getCurrentIssue() == "navmesh" then
+        ImGui.OpenPopup("Navmesh##wb-wui")
+        if ImGui.BeginPopupModal("Navmesh##wb-wui", true, ImGuiWindowFlags.AlwaysAutoResize) then
+            ImGui.Text("Some of the navmesh cannot be exported:")
+
+            ImGui.Separator()
+
+            for _, problem in ipairs(exportUI.exportIssues.navmesh) do
+                ImGui.Text(problem)
+            end
+
+            ImGui.Separator()
+
+            drawIssueButtons("navmesh")
+            ImGui.EndPopup()
+        end
+    end
     if exportUI.getCurrentIssue() == "nodeRefDuplicated" then
         ImGui.OpenPopup("Duplicated NodeRefs##wb-wui")
         if ImGui.BeginPopupModal("Duplicated NodeRefs##wb-wui", true, ImGuiWindowFlags.AlwaysAutoResize) then
@@ -2474,6 +2493,24 @@ local function collectDuplicateNodeRefs(nodeRefs, nodes)
 end
 
 ---@param mode string?
+---The navmesh of every saved project on the export list.
+---@return navmeshProjectData[]
+local function collectNavmesh()
+    local list = {}
+    for _, group in ipairs(exportUI.groups) do
+        local path = "data/objects/" .. tostring(exportUI.resolveGroupFileName(group))
+        -- A big project takes long to decode, so one without any is told by its text.
+        local file = config.fileExists(path) and io.open(path, "r") or nil
+        local text = file and file:read("*a") or ""
+        if file then file:close() end
+        if text:find('"navmesh"', 1, true) then
+            local blob = loadSavedGroupBlob(group)
+            if blob and blob.exportDisabled ~= true and type(blob.navmesh) == "table" then list[#list + 1] = blob.navmesh end
+        end
+    end
+    return list
+end
+
 function exportUI.export(mode)
     if groupExportManager.isActive() then
         return
@@ -2492,14 +2529,16 @@ function exportUI.export(mode)
     local archivePath = exportUI.resolveArchivePath()
     if archivePath == getProjectFolder() then archivePath = "" end
 
+    local navmesh, navmeshProblems = navmeshBuilder.export(collectNavmesh())
+    exportUI.exportIssues.navmesh = navmeshProblems
+
     groupExportManager.start({
         spawner = exportUI.spawner,
         projectName = exportUI.projectName,
         xlFormat = exportUI.xlFormat,
         archivePath = archivePath,
         version = archivePath ~= "" and archivePathScriptVersion or minScriptVersion,
-        -- The navmesh last built in the Navmesh tab, nil when there is none.
-        navmesh = navmeshBuilder.getExportData(),
+        navmesh = navmesh,
         groups = exportUI.groups,
         sectorCategory = sectorCategory,
         shouldExportNode = shouldExportNode,

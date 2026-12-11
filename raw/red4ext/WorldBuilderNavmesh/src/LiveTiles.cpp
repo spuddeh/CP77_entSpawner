@@ -9,7 +9,9 @@
 #include <cmath>
 #include <cstring>
 #include <memory>
+#include <map>
 #include <mutex>
+#include <tuple>
 #include <vector>
 
 namespace LiveTiles {
@@ -29,6 +31,9 @@ struct Held {
   size_t size = 0;               // bytes in buffer
 };
 
+// The user id of an exported tile's header, which the game leaves at 0: a tile with it came from a mod.
+constexpr uint32_t kExportedMark = 0x564E4257; // "WBNV"
+
 // The navmesh grid: square cells this wide.
 constexpr float kTileSize = 32.4F;
 
@@ -37,6 +42,24 @@ std::vector<Held> s_held;
 
 // The last build's tiles, as serialised. Guarded by s_mutex.
 std::vector<std::vector<uint8_t>> s_builtBytes;
+
+// A cell of one agent size: agent, x, y.
+using CellKey = std::tuple<int, int32_t, int32_t>;
+
+// The game's own tiles as they were read in some session, for an export made away from them. Empty
+// bytes: the game has no tile there. Guarded by s_mutex, as are the three below.
+std::map<CellKey, std::vector<uint8_t>> s_saved;
+
+// The cells the last build found no tile of the game's in.
+std::set<CellKey> s_missing;
+
+// While set, edits are made to copies and nothing in the live mesh changes: what an export writes
+// is worked out this way, whatever is loaded.
+struct Offline {
+  std::map<CellKey, std::vector<uint8_t>> edited;
+  std::vector<std::vector<uint8_t>> built;
+};
+std::unique_ptr<Offline> s_offline;
 
 // The live tile that is this entry's, or null when the mesh no longer has it (a new world was
 // loaded, which builds a new mesh). The data pointer is the proof: a tile at the same cell and
@@ -129,11 +152,82 @@ std::string CutVanilla(float aX, float aY, float aZ, float aRadius, int aAgent) 
 
 namespace {
 
+bool IsExported(const std::vector<uint8_t> &aBytes) {
+  navtile::Tile tile;
+  std::string error;
+  return navtile::Parse(aBytes, tile, error) && tile.header.userId == kExportedMark;
+}
+
+// The game's own tile in a cell, before any edit: what an edited one replaced, else the one that is
+// loaded, else the one saved from another session. A loaded one that an exported mod brought is
+// only taken when there is no saved one. False when there is none to be had.
+bool Original(int32_t aX, int32_t aY, int aAgent, std::vector<uint8_t> &aOut) {
+  const CellKey key{aAgent, aX, aY};
+  aOut.clear();
+  for (const Held &held : s_held) {
+    if (held.agent == aAgent && held.x == aX && held.y == aY && held.layer == 0 && !held.built && !held.original.empty()) {
+      aOut = held.original;
+    }
+  }
+  if (aOut.empty()) {
+    Engine::ExclusiveLock lock;
+    const void *navmesh = lock.Held() ? Engine::Navmesh(aAgent) : nullptr;
+    const void *live = navmesh ? Engine::TileAt(navmesh, aX, aY, 0) : nullptr;
+    if (live && Engine::TileData(live) && Engine::TileDataSize(live) > 0) {
+      aOut.assign(Engine::TileData(live), Engine::TileData(live) + Engine::TileDataSize(live));
+    }
+  }
+  const auto saved = s_saved.find(key);
+  if (saved != s_saved.end() && (aOut.empty() || (!saved->second.empty() && IsExported(aOut)))) {
+    aOut = saved->second;
+    return true;
+  }
+  return !aOut.empty();
+}
+
+// EditGame for an export: the edit is made to a copy.
+std::string EditCopy(int32_t aX, int32_t aY, int aAgent, const std::function<std::string(navtile::Tile &)> &aEdit, navtile::Tile *aResult) {
+  const CellKey key{aAgent, aX, aY};
+  std::vector<uint8_t> bytes;
+  const auto edited = s_offline->edited.find(key);
+  if (edited != s_offline->edited.end()) {
+    bytes = edited->second;
+  } else if (!Original(aX, aY, aAgent, bytes)) {
+    s_missing.insert(key);
+  }
+  if (bytes.empty()) {
+    return "no layer-0 tile in this cell";
+  }
+  navtile::Tile tile;
+  std::string error;
+  if (!navtile::Parse(bytes, tile, error)) {
+    return "the tile does not parse: " + error;
+  }
+  const std::string why = aEdit(tile);
+  if (!why.empty()) {
+    return why;
+  }
+  tile.header.userId = kExportedMark;
+  navtile::BuildDerived(tile);
+  const std::string fault = navtile::Validate(tile);
+  if (!fault.empty()) {
+    return "the edited tile is not sound: " + fault;
+  }
+  s_offline->edited[key] = navtile::Serialize(tile);
+  if (aResult) {
+    *aResult = std::move(tile);
+  }
+  return "";
+}
+
 // Applies an edit to the game's own tile in a cell, as that tile is now, and swaps the result in.
 // Edits add up; the game's first bytes are kept to put back. aEdit returns "" when it changed
 // the tile, else why not, and then nothing is swapped. Call with s_mutex held.
 std::string EditGame(int32_t aX, int32_t aY, int aAgent, const std::function<std::string(navtile::Tile &)> &aEdit,
                      navtile::Tile *aResult = nullptr) {
+  if (s_offline) {
+    return EditCopy(aX, aY, aAgent, aEdit, aResult);
+  }
   Engine::ExclusiveLock lock;
   void *navmesh = lock.Held() ? Engine::Navmesh(aAgent) : nullptr;
   if (!navmesh) {
@@ -141,6 +235,7 @@ std::string EditGame(int32_t aX, int32_t aY, int aAgent, const std::function<std
   }
   const void *live = Engine::TileAt(navmesh, aX, aY, 0);
   if (!live || !Engine::TileData(live) || Engine::TileDataSize(live) <= 0) {
+    s_missing.insert({aAgent, aX, aY});
     return "no layer-0 tile in this cell";
   }
   auto mine = s_held.end();
@@ -420,6 +515,13 @@ int DropBuilt(const Engine::ExclusiveLock &aLock) {
 
 std::string ReplaceBuilt(std::vector<navtile::Tile> aTiles, int aAgent) {
   std::lock_guard guard(s_mutex);
+  if (s_offline) {
+    for (navtile::Tile &tile : aTiles) {
+      tile.header.layer = 1;
+      s_offline->built.push_back(navtile::Serialize(tile));
+    }
+    return "ok " + std::to_string(aTiles.size()) + " tiles for the export";
+  }
   Engine::ExclusiveLock lock;
   void *navmesh = lock.Held() ? Engine::Navmesh(aAgent) : nullptr;
   if (!navmesh) {
@@ -469,6 +571,12 @@ std::string RemoveBuilt() {
 
 std::string RestoreGame() {
   std::lock_guard guard(s_mutex);
+  s_missing.clear();
+  if (s_offline) {
+    s_offline->edited.clear();
+    s_offline->built.clear();
+    return "ok";
+  }
   int restored = 0, failed = 0;
   Engine::ExclusiveLock lock;
   std::vector<Held> standIns;
@@ -508,6 +616,12 @@ std::string RestoreGame() {
 std::vector<GameTile> EditedGameTiles() {
   std::lock_guard guard(s_mutex);
   std::vector<GameTile> out;
+  if (s_offline) {
+    for (const auto &[key, bytes] : s_offline->edited) {
+      out.push_back({std::get<0>(key), std::get<1>(key), std::get<2>(key), bytes});
+    }
+    return out;
+  }
   for (const Held &held : s_held) {
     if (held.layer == 0 && !held.standIn && !held.built && !held.original.empty() && held.size > 0) {
       out.push_back({held.agent, held.x, held.y, std::vector<uint8_t>(held.buffer.get(), held.buffer.get() + held.size)});
@@ -518,7 +632,44 @@ std::vector<GameTile> EditedGameTiles() {
 
 std::vector<std::vector<uint8_t>> BuiltBytes() {
   std::lock_guard guard(s_mutex);
-  return s_builtBytes;
+  return s_offline ? s_offline->built : s_builtBytes;
+}
+
+void SetOffline(bool aOn) {
+  std::lock_guard guard(s_mutex);
+  s_offline = aOn ? std::make_unique<Offline>() : nullptr;
+}
+
+void Save(const GameTile &aTile) {
+  std::lock_guard guard(s_mutex);
+  s_saved[{aTile.agent, aTile.x, aTile.y}] = aTile.bytes;
+}
+
+std::vector<GameTile> Originals(bool &aExported) {
+  std::lock_guard guard(s_mutex);
+  std::vector<GameTile> out;
+  aExported = false;
+  for (const Held &held : s_held) {
+    if (held.layer != 0 || held.built || held.original.empty()) {
+      continue;
+    }
+    // One that an exported mod brought is not the game's.
+    if (IsExported(held.original)) {
+      aExported = true;
+    } else {
+      out.push_back({held.agent, held.x, held.y, held.original});
+    }
+  }
+  return out;
+}
+
+std::vector<GameTile> Missing() {
+  std::lock_guard guard(s_mutex);
+  std::vector<GameTile> out;
+  for (const CellKey &key : s_missing) {
+    out.push_back({std::get<0>(key), std::get<1>(key), std::get<2>(key), {}});
+  }
+  return out;
 }
 
 std::set<const uint8_t *> OwnedBuffers() {

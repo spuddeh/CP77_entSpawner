@@ -11,6 +11,8 @@ local walkTest = require("modules/utils/navmesh/navmeshWalkTest")
 local navmeshSettingsUI = require("modules/ui/navmeshSettingsUI")
 local navmeshListUI = require("modules/ui/navmeshListUI")
 local history = require("modules/utils/project/history")
+local sessionSnapshot = require("modules/utils/pipeline/sessionSnapshot")
+local elementClass = require("modules/classes/editor/element")
 
 ---The Navmesh tab: the navmesh tools, the scan, and the list of what is in the open file. Options
 ---live in the Settings tab's Navmesh section.
@@ -19,41 +21,155 @@ local navmeshUI = {}
 local surfaceLabels, surfaceAreaIds = navmeshSettingsUI.newSurfaceLabels, navmeshSettingsUI.newSurfaceAreaIds
 
 local newName = ""
+-- Names of navmesh files from before projects carried it, nil until they are looked for.
+local files = nil
 
----The open file, and what World Builder's other tabs have at their top.
+---Makes an empty project to draw navmesh for.
+local function addProject(name)
+    sessionSnapshot.consume("added a group")
+    local group = require("modules/classes/editor/positionableGroup"):new(editor.spawnedUI)
+    group.name = name
+    group:setParent(editor.spawnedUI.root)
+    history.addAction(history.getInsert({ group }))
+    navmeshDocument.select(group)
+end
+
+-- What the info button lists: a heading, then what does what.
+local SHORTCUTS = {
+    { "GENERAL",
+        { "Undo", "CTRL + Z", "Undo" },
+        { "Redo", "CTRL + Y", "Redo" },
+        { "Save all", "CTRL + S", "ContentSaveAllOutline" },
+        { "Select all", "CTRL + A" },
+        { "Unselect all", "ESC" } },
+    { "LIST",
+        { "Open context menu", "RMB" },
+        { "Multiselect", "Hold CTRL" },
+        { "Range select", "Hold SHIFT" },
+        { "Rename", "Double click", "FormTextbox" },
+        { "Move into or out of a group", "LMB Drag" },
+        { "Move selected to new group", "CTRL + G", "FolderMultiplePlusOutline" },
+        { "Merge selected into one", "CTRL + M", "VectorUnion" },
+        { "Duplicate selected", "CTRL + D", "ContentDuplicate" },
+        { "Toggle selected visibility", "H", "EyeOutline" },
+        { "Delete selected", "DEL", "DeleteOutline" } },
+    { "DRAWING",
+        { "Add a corner", "LMB" },
+        { "Draw a rectangle", "LMB Drag", "VectorSquare" },
+        { "Finish", "ENTER / LMB on the first corner" },
+        { "Remove the last corner", "RMB / BACKSPACE" },
+        { "Start over", "ESC" },
+        { "Snap to corners and edges", "Hold CTRL", "Magnet" } },
+    { "EDITING",
+        { "Move a corner, or all of it by its middle", "LMB Drag" },
+        { "Pull a new corner out of a side", "LMB Drag" },
+        { "Remove a corner", "RMB" },
+        { "Snap a corner to others and to edges", "Hold CTRL", "Magnet" },
+        { "Rotate", "R", "RotateRight" },
+        { "Rotate in steps of 15 degrees", "R -> Hold CTRL" },
+        { "Scale", "S", "Resize" },
+        { "Raise or lower a Drones floor", "Hold SHIFT + LMB Drag" },
+        { "Take back the last change", "CTRL + Z" },
+        { "Keep the changes", "ENTER", "CheckBold" },
+        { "Undo them all", "ESC", "CloseThick" } },
+    { "SCAN",
+        { "Pick a suggestion", "LMB on its number" },
+        { "Accept it", "ENTER", "Check" },
+        { "Reject it", "DEL", "Close" } }
+}
+-- The headings after this one go in the second column.
+local FIRST_COLUMN = 2
+
+---The controls, while the mouse is on the info button.
+local function drawShortcuts()
+    style.mutedText(IconGlyphs.InformationOutline)
+    if not ImGui.IsItemHovered() then return end
+
+    local screenWidth, screenHeight = GetDisplayResolution()
+    ImGui.SetNextWindowPos(screenWidth * 0.5, screenHeight * 0.5, ImGuiCond.Always, 0.5, 0.5)
+    if ImGui.Begin("##wb-navmesh-shortcuts-wui", ImGuiWindowFlags.NoResize + ImGuiWindowFlags.NoMove + ImGuiWindowFlags.NoTitleBar + ImGuiWindowFlags.AlwaysAutoResize) then
+        if ImGui.BeginTable("##navmeshShortcutsTable", 2, ImGuiTableFlags.SizingStretchSame) then
+            for index, section in ipairs(SHORTCUTS) do
+                if index == 1 or index == FIRST_COLUMN + 1 then
+                    ImGui.TableNextColumn()
+                else
+                    ImGui.Dummy(0, 8 * style.viewSize)
+                end
+                style.mutedText(section[1])
+                ImGui.Separator()
+                ImGui.Spacing()
+                for row = 2, #section do
+                    local entry = section[row]
+                    local label = entry[3] and style.resolveActionLabelNoIconOnly(IconGlyphs[entry[3]], entry[1], "navmeshShortcut" .. index .. "_" .. row) or entry[1]
+                    ImGui.MenuItem(label, entry[2])
+                end
+            end
+            ImGui.EndTable()
+        end
+    end
+    ImGui.End()
+end
+
+---The project, and what World Builder's other tabs have at their top.
 local function drawTop()
     local editing = navmeshEditor.editing ~= nil
+    local root = navmeshDocument.root
+    local spacing = ImGui.GetStyle().ItemSpacing.x
 
     ImGui.BeginDisabled(editing)
     ImGui.SetNextItemWidth(200 * style.viewSize)
-    if ImGui.BeginCombo("##navmeshDocument", navmeshDocument.name) then
-        for _, name in ipairs(navmeshDocument.list()) do
-            if ImGui.Selectable(name, name == navmeshDocument.name) and name ~= navmeshDocument.name then
-                navmeshDocument.open(name)
-                navmeshEditor.select(nil)
+    ImGui.BeginDisabled(root == nil)
+    if ImGui.BeginCombo("##navmeshProject", root and root.name or "No project loaded") then
+        for _, project in ipairs(navmeshDocument.projects()) do
+            local parts = project.navmesh and #(project.navmesh.shapes or {}) + #(project.navmesh.links or {}) or 0
+            if ImGui.Selectable(string.format("%s%s##navmeshProject%s", project.name, parts > 0 and string.format("  (%d)", parts) or "", tostring(project.id)), project == root) then
+                navmeshDocument.select(project)
             end
         end
         ImGui.EndCombo()
     end
-    style.tooltip("Open another navmesh file. It is saved as it is drawn, and goes out with the next export.")
+    ImGui.EndDisabled()
+    style.tooltip("The loaded project whose navmesh this is. It is saved, loaded and exported with the project.", ImGuiHoveredFlags.AllowWhenDisabled)
 
     -- On the same line when the window is wide enough for it.
-    local spacing = ImGui.GetStyle().ItemSpacing.x
-    local needed = 340 * style.viewSize + spacing * 2 + ImGui.CalcTextSize("Add navmesh") + ImGui.GetStyle().FramePadding.x * 2
+    local needed = 340 * style.viewSize + spacing * 2 + ImGui.CalcTextSize("Add project") + ImGui.GetStyle().FramePadding.x * 2
     if needed <= ImGui.GetContentRegionAvail() then ImGui.SameLine() end
     ImGui.SetNextItemWidth(140 * style.viewSize)
-    newName = style.inputTextWithHint("##navmeshNewName", "New navmesh name...", newName, 64)
+    newName = style.inputTextWithHint("##navmeshNewName", "New project name...", newName, 100)
     ImGui.SameLine()
-    local cleanName = newName:gsub("[^%w_%-]", "_")
+    local cleanName = elementClass.sanitizeDisplayName(newName)
     ImGui.BeginDisabled(cleanName == "")
-    if ImGui.Button("Add navmesh") then
-        navmeshDocument.open(cleanName)
-        navmeshDocument.save()
-        navmeshEditor.select(nil)
+    if ImGui.Button("Add project") then
+        addProject(cleanName)
         newName = ""
     end
     ImGui.EndDisabled()
+    style.tooltip("Make an empty project. It is in the Spawned tab too, and everything else can be added to it there.", ImGuiHoveredFlags.AllowWhenDisabled)
+
+    if files == nil then files = navmeshDocument.files() end
+    if root and #files > 0 then
+        ImGui.SetNextItemWidth(200 * style.viewSize)
+        if ImGui.BeginCombo("##navmeshFiles", "Add old navmesh file...") then
+            for _, name in ipairs(files) do
+                if ImGui.Selectable(name) then navmeshDocument.addFile(name) end
+            end
+            ImGui.EndCombo()
+        end
+        style.tooltip("Add a navmesh file from before projects carried their navmesh. The file stays where it is.")
+    end
     ImGui.EndDisabled()
+
+    style.pushButtonNoBG(true)
+    ImGui.BeginDisabled(root == nil)
+    local icon, color, tooltip = IconGlyphs.ContentSaveOutline, nil, ""
+    if root then icon, color, tooltip = root:getSaveButton() end
+    if color then ImGui.PushStyleColor(ImGuiCol.Text, color[1], color[2], color[3], color[4] or 1) end
+    if ImGui.Button(icon .. "##navmeshSave") then editor.spawnedUI.saveRootGroup(root) end
+    if color then ImGui.PopStyleColor() end
+    style.tooltip(tooltip .. "\nCTRL-S saves every project")
+    ImGui.EndDisabled()
+    style.pushButtonNoBG(false)
+    ImGui.SameLine()
 
     local nextState, toggled = style.toggleButton(IconGlyphs.Rotate3d, editor.active)
     if toggled then editor.toggle(nextState) end
@@ -73,9 +189,14 @@ local function drawTop()
     style.tooltip(tostring(#history.actions - history.index) .. " actions left\nCTRL-Y")
     ImGui.EndDisabled()
     style.pushButtonNoBG(false)
+    ImGui.SameLine()
+    drawShortcuts()
 
     if not navmeshBuilder.available() then
         style.styledTextWrapped("The WorldBuilderNavmesh plugin is not loaded, so what is drawn is saved but not built. It needs RED4ext and game version 2.5.", style.warnColor)
+    end
+    if navmeshBuilder.exportInstalled then
+        style.styledTextWrapped("The navmesh here already has a World Builder export in it, from an installed mod. Turn that mod off while you work on it, or its changes are built on again.", style.warnColor)
     end
     if viewer.status ~= "" then
         style.styledTextWrapped(viewer.status, style.warnColor)
@@ -375,6 +496,11 @@ function navmeshUI.draw()
     drawTop()
     ImGui.Separator()
     ImGui.Spacing()
+    if not navmeshDocument.root then
+        navmeshEditor.setTool(navmeshEditor.tools.select)
+        style.styledTextWrapped("Navmesh belongs to a project. Load one in the Projects tab, or add a new one above.", style.regularColor)
+        return
+    end
     drawTools()
     drawIssues()
     drawLegend()

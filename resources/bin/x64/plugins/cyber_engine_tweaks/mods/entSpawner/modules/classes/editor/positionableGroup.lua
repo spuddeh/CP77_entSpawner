@@ -9,6 +9,7 @@ local projectTagUtil = require("modules/utils/ui/projectTag")
 local previewSyncManager = require("modules/utils/preview/previewSyncManager")
 local previewTimeline = require("modules/ui/previewTimeline")
 local saveState = require("modules/utils/project/saveState")
+local navmeshData = require("modules/utils/navmesh/navmeshData")
 
 local element = require("modules/classes/editor/element")
 local positionable = require("modules/classes/editor/positionable")
@@ -407,6 +408,9 @@ function positionableGroup:load(data, silent)
 
 	data.rotation = data.rotation or { roll = 0, pitch = 0, yaw = 0 }
 
+	-- What the Navmesh tab drew for this project. Copied, because undo entries hold on to `data`.
+	self.navmesh = type(data.navmesh) == "table" and utils.deepcopy(data.navmesh) or nil
+
 	self.origin = Vector4.new(data.origin.x, data.origin.y, data.origin.z, 0)
 	self.originMode = data.originMode
 	self.originInitialized = data.originMode ~= "autoCenter" or data.originInitialized == true
@@ -435,6 +439,7 @@ function positionableGroup:serialize(ctx)
 	data.originMode = self.originMode
 	data.rotation = { roll = self.rotation.roll, pitch = self.rotation.pitch, yaw = self.rotation.yaw }
 	data.project = normalizeProjectData(self.project)
+    data.navmesh = self.navmesh and utils.deepcopy(self.navmesh) or nil
     data.previewSyncDomain = self.previewSyncDomain == true
     data.previewSyncDelay = math.max(0, tonumber(self.previewSyncDelay) or 0)
 
@@ -454,6 +459,21 @@ end
 
 function positionableGroup:addChild(child, index)
 	positionable.addChild(self, child, index)
+
+	-- A project that goes into another takes its navmesh along.
+	if child.navmesh then
+		local root = saveState.getRootChild(self) or self
+		navmeshData.merge(root, child.navmesh)
+		child.navmesh = nil
+	end
+end
+
+---The icon, color and tooltip of this group's save button.
+---@return string icon
+---@return table? color
+---@return string tooltip
+function positionableGroup:getSaveButton()
+	return getSaveButtonDisplay(self)
 end
 
 ---@param propagate boolean?
@@ -772,6 +792,8 @@ function positionableGroup:setPositionDelta(delta)
 	for _, entry in pairs(leafs) do
 		entry:setPositionDelta(delta)
 	end
+
+	if self.navmesh then navmeshData.move(self, delta) end
 
 	-- Covers this node's own `origin`, and the descendants a locked entry kept `leafs` from reaching.
 	saveState.markSubtreeDirty(self)
