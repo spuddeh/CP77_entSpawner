@@ -868,6 +868,52 @@ local function editPoints()
     return object.points or { object.from, object.to }
 end
 
+---Where the mouse drags something to.
+---@param z number The height of what is dragged.
+---@param level boolean? It keeps that height.
+---@return table? point Nil when the mouse is on nothing in reach.
+local function dragTarget(z, level)
+    local cursor = navmeshEditor.cursor
+    if cursor and not level and math.abs(cursor.z - z) <= DRAG_STEP then return cursor end
+
+    local origin = GetPlayer():GetFPPCameraComponent():GetLocalToWorld():GetTranslation()
+    local ray = editor.getScreenToWorldRay()
+    if math.abs(ray.z) < 0.01 then return nil end
+    local far = (z - origin.z) / ray.z
+    if far <= 0 or far > DRAG_FAR then return nil end
+    return { x = origin.x + ray.x * far, y = origin.y + ray.y * far, z = z }
+end
+
+---The ground under a point, nil where there is none near.
+local function groundUnder(point)
+    local ok, hit = Game.GetSpatialQueriesSystem():SyncRaycastByCollisionGroup(Vector4.new(point.x, point.y, point.z + 0.1, 1),
+        Vector4.new(point.x, point.y, point.z - DRONE_SEARCH, 1), "PlayerBlocker", true, false)
+    return ok and hit.position.z or nil
+end
+
+-- A point this far (metres) over the ground is in the air.
+local IN_AIR = 0.5
+
+---Whether points are in the air, so that dragging them keeps their height.
+local function areInAir(points)
+    for _, point in ipairs(points) do
+        local ground = groundUnder(point)
+        if ground and point.z - ground < IN_AIR then return false end
+    end
+    return true
+end
+
+---The spot of the shape being edited that the mouse is on, also where nothing solid is under it.
+---@param object navmeshShape
+---@return table? point
+local function spotOn(object)
+    local cursor = navmeshEditor.cursor
+    if cursor and not isFlying(object) and insideShape(object, cursor) then return cursor end
+
+    local spot = dragTarget(polygon.middle(object.points).z, true)
+    return spot and insideShape(object, spot) and spot or nil
+end
+
 ---What of the item being edited the cursor is on.
 local function findHover(ctx, mouseX, mouseY)
     local object = navmeshEditor.editing.object
@@ -896,23 +942,7 @@ local function findHover(ctx, mouseX, mouseY)
     end
     if best then return best end
 
-    return navmeshEditor.cursor and insideShape(object, navmeshEditor.cursor) and { whole = true } or nil
-end
-
----Where the mouse drags something to.
----@param z number The height of what is dragged.
----@param level boolean? It keeps that height.
----@return table? point Nil when the mouse is on nothing in reach.
-local function dragTarget(z, level)
-    local cursor = navmeshEditor.cursor
-    if cursor and not level and math.abs(cursor.z - z) <= DRAG_STEP then return cursor end
-
-    local origin = GetPlayer():GetFPPCameraComponent():GetLocalToWorld():GetTranslation()
-    local ray = editor.getScreenToWorldRay()
-    if math.abs(ray.z) < 0.01 then return nil end
-    local far = (z - origin.z) / ray.z
-    if far <= 0 or far > DRAG_FAR then return nil end
-    return { x = origin.x + ray.x * far, y = origin.y + ray.y * far, z = z }
+    return spotOn(object) and { whole = true } or nil
 end
 
 ---Keeps the outline being edited as it is, for Ctrl+Z to go back to.
@@ -944,21 +974,15 @@ end
 ---Takes hold of points with the mouse.
 local function take(points)
     local first = points[1]
-    local from = #points > 1 and navmeshEditor.cursor or dragTarget(first.z, true) or first
+    local from = #points > 1 and spotOn(navmeshEditor.editing.object) or dragTarget(first.z, true) or first
 
     -- One corner goes where the cursor is; many keep their places round it.
-    grab = { points = {}, z = #points > 1 and from.z or first.z }
+    local anchor = #points > 1 and from or first
+    grab = { points = {}, z = anchor.z, anchor = { x = anchor.x, y = anchor.y, z = anchor.z }, inAir = areInAir(points) }
     for index, point in ipairs(points) do
         local alone = #points == 1
         grab.points[index] = { point = point, dx = alone and 0 or point.x - from.x, dy = alone and 0 or point.y - from.y, dz = alone and 0 or point.z - from.z }
     end
-end
-
----The ground under a point, nil where there is none near.
-local function groundUnder(point)
-    local ok, hit = Game.GetSpatialQueriesSystem():SyncRaycastByCollisionGroup(Vector4.new(point.x, point.y, point.z + 0.1, 1),
-        Vector4.new(point.x, point.y, point.z - DRONE_SEARCH, 1), "PlayerBlocker", true, false)
-    return ok and hit.position.z or nil
 end
 
 ---How high a floor in the air is over the ground.
@@ -973,20 +997,6 @@ function navmeshEditor.heightOf(object)
     return lowest or 0
 end
 
----Moves a floor in the air to another height.
----@param object navmeshShape
----@param z number
-local function raiseTo(object, z)
-    local off = z - object.points[1].z
-    if math.abs(off) < 0.001 then return end
-    for _, point in ipairs(object.points) do point.z = point.z + off end
-    grab.z = grab.z + off
-    if os.clock() >= dragRebuildAt then
-        edited()
-        dragRebuildAt = os.clock() + DRAG_REBUILD_INTERVAL
-    end
-end
-
 ---The height of the spot straight over or under a point that the mouse is nearest to.
 local function heightAtMouse(point)
     local origin = GetPlayer():GetFPPCameraComponent():GetLocalToWorld():GetTranslation()
@@ -996,6 +1006,22 @@ local function heightAtMouse(point)
     local far = ((point.x - origin.x) * ray.x + (point.y - origin.y) * ray.y) / flat
     if far <= 0 then return point.z end
     return math.max(point.z - 5, math.min(point.z + 5, origin.z + ray.z * far))
+end
+
+---Moves what is held up or down with the mouse. A floor in the air stays flat.
+---@param object table
+local function raiseHeld(object)
+    local off = heightAtMouse(grab.anchor) - grab.anchor.z
+    if math.abs(off) < 0.001 then return end
+
+    local points = {}
+    for _, held in ipairs(grab.points) do points[#points + 1] = held.point end
+    for _, point in ipairs(isFlying(object) and object.points or points) do point.z = point.z + off end
+    grab.z, grab.anchor.z, grab.inAir = grab.z + off, grab.anchor.z + off, true
+    if os.clock() >= dragRebuildAt then
+        edited()
+        dragRebuildAt = os.clock() + DRAG_REBUILD_INTERVAL
+    end
 end
 
 ---Starts turning or sizing the outline being edited: it follows the mouse until the next click.
@@ -1078,12 +1104,12 @@ local function updateEdit(ctx, clicked, undo, mouseX, mouseY)
             edited()
         elseif grab.moving or ImGui.IsMouseDragging(ImGuiMouseButton.Left, DRAG_PIXELS) then
             grab.moving = true
-            if isFlying(object) and (ImGui.IsKeyDown(ImGuiKey.LeftShift) or ImGui.IsKeyDown(ImGuiKey.RightShift)) then
-                raiseTo(object, heightAtMouse(grab.points[1].point))
+            if ImGui.IsKeyDown(ImGuiKey.LeftShift) or ImGui.IsKeyDown(ImGuiKey.RightShift) then
+                raiseHeld(object)
                 return
             end
-            -- What is under the cursor is the ground: a floor in the air keeps its height.
-            local to = #grab.points == 1 and not isFlying(object) and navmeshEditor.snapped or dragTarget(grab.z, isFlying(object))
+            -- What is under the cursor is the ground: what is in the air keeps its height.
+            local to = #grab.points == 1 and not isFlying(object) and navmeshEditor.snapped or dragTarget(grab.z, isFlying(object) or grab.inAir)
             if not to then return end
             grab.z = to.z
             for _, held in ipairs(grab.points) do

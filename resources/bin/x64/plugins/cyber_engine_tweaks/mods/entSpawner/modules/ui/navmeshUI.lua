@@ -16,7 +16,7 @@ local history = require("modules/utils/project/history")
 local input = require("modules/utils/core/input")
 
 ---The Navmesh tab of Spawn New: the navmesh tools and the scan. What they make is in the Spawned tab,
----and options live in the Settings tab's Navmesh section.
+---and how navmesh looks is set in the Settings tab's Navmesh section.
 local navmeshUI = {}
 
 local surfaceLabels, surfaceAreaIds = navmeshSettingsUI.newSurfaceLabels, navmeshSettingsUI.newSurfaceAreaIds
@@ -44,7 +44,7 @@ local SHORTCUTS = {
         { "Rotate", "R", "RotateRight" },
         { "Rotate in steps of 15 degrees", "R -> Hold CTRL" },
         { "Scale", "S", "Resize" },
-        { "Raise or lower a Drones floor", "Hold SHIFT + LMB Drag" },
+        { "Raise or lower a corner, or all of it by its middle", "Hold SHIFT + LMB Drag", "ArrowUpDown" },
         { "Take back the last change", "CTRL + Z" },
         { "Merge selected into one", "CTRL + M", "VectorUnion" },
         { "Keep the changes", "ENTER", "CheckBold" },
@@ -206,6 +206,7 @@ local function drawSurfaces()
             settings.save()
         end
         style.tooltip(navmeshPropertiesUI.REPAINT_TOOLTIP)
+        navmeshSettingsUI.drawKeepGap()
     end
 end
 
@@ -230,6 +231,7 @@ local function drawToolStatus(tool)
             navmeshEditor.walkStart = nil
             walkTest.cancel()
         end
+        if settings.navmeshTestDrone then navmeshSettingsUI.drawDrone() end
 
         if walkTest.last then
             ImGui.BeginDisabled(walkTest.running)
@@ -387,6 +389,10 @@ local function drawTools()
     if hint ~= "" then style.styledTextWrapped(hint, style.mutedColor) end
     if navmeshEditor.tool == navmeshEditor.tools.floor then
         drawSurfaces()
+    elseif navmeshEditor.tool == navmeshEditor.tools.cut then
+        navmeshSettingsUI.drawKeepGap()
+    elseif navmeshEditor.tool == navmeshEditor.tools.link then
+        navmeshSettingsUI.drawNewLinks()
     end
     if navmeshEditor.tool == navmeshEditor.tools.floor or navmeshEditor.tool == navmeshEditor.tools.cut then
         local count = objects.count()
@@ -415,9 +421,13 @@ local function drawIssues()
     end
 end
 
----What the colors of the loaded navmesh stand for, in one wrapping row.
-local function drawLegend()
-    if not navmeshEditor.showLoaded or #viewer.legend == 0 then return end
+---What is shown of the loaded navmesh, and what its colors stand for, in one wrapping row.
+local function drawView()
+    if not (navmeshEditor.showLoaded or settings.navmeshShow) then return end
+
+    ImGui.Dummy(0, 8 * style.viewSize)
+    style.sectionHeaderStart("VIEW", "What is shown of the navmesh the game has loaded. More is in the Settings tab.")
+    navmeshSettingsUI.drawView()
 
     local available, used = ImGui.GetContentRegionAvail(), 0
     local spacing = ImGui.GetStyle().ItemSpacing.x
@@ -431,6 +441,7 @@ local function drawLegend()
         style.mutedText(row.name)
         ImGui.PopID()
     end
+    style.sectionHeaderEnd()
 end
 
 ---Turns the navmesh editor on or off, as opening and leaving the tab does.
@@ -466,7 +477,7 @@ function navmeshUI.draw()
     ImGui.Spacing()
     drawTools()
     drawIssues()
-    drawLegend()
+    drawView()
 end
 
 return navmeshUI

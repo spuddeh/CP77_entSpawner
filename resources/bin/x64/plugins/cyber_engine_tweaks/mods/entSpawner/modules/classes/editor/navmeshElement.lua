@@ -109,17 +109,30 @@ function navmeshElement:serialize(ctx)
 end
 
 function navmeshElement:getProperties()
-	return {
-		{
-			id = "navmesh",
-			name = "Navmesh",
-			defaultHeader = true,
-			draw = function ()
-				propertiesUI = propertiesUI or require("modules/ui/navmeshPropertiesUI")
-				propertiesUI.draw(self)
-			end
-		}
-	}
+	-- What is being edited is moved in the world.
+	local properties = isEditing(self) and {} or positionable.getProperties(self)
+
+	table.insert(properties, 1, {
+		id = "navmesh",
+		name = "Navmesh",
+		defaultHeader = true,
+		draw = function ()
+			propertiesUI = propertiesUI or require("modules/ui/navmeshPropertiesUI")
+			propertiesUI.draw(self)
+		end
+	})
+	return properties
+end
+
+-- Navmesh only turns about the vertical.
+local AXES = { x = true, y = true, z = true }
+local TURNS = { roll = false, pitch = false, yaw = true }
+
+function navmeshElement:drawTransform()
+	self.controlsHovered = false
+	self:drawPosition(self:getPosition(), AXES)
+	self:drawRelativePosition(AXES)
+	self:drawRotation(self:getRotation(), TURNS)
 end
 
 ---What can be set on several at once.
