@@ -18,9 +18,8 @@ local LINK_WIDTH_RATIO = 1.5
 -- Everything is drawn this far (metres) above the navmesh, which lies on the collision and so
 -- sits at or just under the floor that is seen.
 local LIFT = 0.05
--- How strongly (0 to 1) the parts hidden behind something still show. A floor laid over the
--- game's own hides the navmesh under it; this keeps it readable.
-local XRAY = 0.35
+-- How strongly (0 to 1) what is behind something shows when it is set to show through walls.
+local XRAY = 0.25
 
 local ready = nil
 
@@ -56,7 +55,7 @@ end
 
 ---Call before sending shapes: sets how the hidden parts of this module's shapes show.
 function navmeshWorldDraw.begin()
-    pcall(function() Game.WBNavDraw_SetXRay(CHANNEL, XRAY) end)
+    pcall(function() Game.WBNavDraw_SetXRay(CHANNEL, settings.navmeshDrawFlat and XRAY or 0) end)
 end
 
 ---@param points Vector4[] Corner triples.
@@ -64,7 +63,7 @@ end
 ---@param alpha number 0 to 255.
 function navmeshWorldDraw.triangles(points, rgb, alpha)
     if #points >= 3 then
-        Game.WBNavDraw_Triangles(lifted(points), color(rgb, alpha), SECONDS, settings.navmeshDrawFlat == true, CHANNEL, 0)
+        Game.WBNavDraw_Triangles(lifted(points), color(rgb, alpha), SECONDS, false, CHANNEL, 0)
     end
 end
 
@@ -77,7 +76,7 @@ function navmeshWorldDraw.lines(points, rgb, alpha, kind)
         -- Widths are metres in the world; 0 is the renderer's thinnest line, one pixel at any distance.
         local outline = settings.navmeshWorldLineWidth
         local width = kind == "inner" and 0 or kind == "link" and outline * LINK_WIDTH_RATIO or outline
-        Game.WBNavDraw_Lines(lifted(points), color(rgb, alpha), SECONDS, settings.navmeshDrawFlat == true, CHANNEL, width)
+        Game.WBNavDraw_Lines(lifted(points), color(rgb, alpha), SECONDS, false, CHANNEL, width)
     end
 end
 
