@@ -5,7 +5,7 @@ local viewer = require("modules/utils/navmesh/navmeshViewer")
 local navmeshDocument = require("modules/utils/navmesh/navmeshDocument")
 local navmeshEditor = require("modules/utils/navmesh/navmeshEditor")
 local navmeshBuilder = require("modules/utils/navmesh/navmeshBuilder")
-local navmeshSuggest = require("modules/utils/navmesh/navmeshSuggest")
+local scan = require("modules/utils/navmesh/navmeshScan")
 local walkTest = require("modules/utils/navmesh/navmeshWalkTest")
 local navmeshSettingsUI = require("modules/ui/navmeshSettingsUI")
 
@@ -20,6 +20,7 @@ local indexOf = navmeshSettingsUI.indexOf
 local newName = ""
 
 local STEPS = {
+    "Scan: it looks round V and suggests what to add or cut. Accept or reject each one.",
     "Door: click a door that NPCs cannot get through. It gets the link the game gives its own doors.",
     "Floor, Cut-out, Link: draw by hand where the game has no navmesh, or where yours should differ.",
     "Test walk: click two points and an NPC walks between them. Right click undoes in every tool."
@@ -170,6 +171,78 @@ local function drawToolStatus(tool)
     end
 end
 
+-- What each kind of suggestion is called, its icon and what accepting it does.
+local SUGGESTIONS = {
+    floor = { name = "Missing floor", icon = "VectorPolygon", tooltip = "NPCs could walk here, but there is no navmesh. Accepting adds it." },
+    cut = { name = "Blocked", icon = "ContentCut", tooltip = "Something solid stands on the navmesh here, so NPCs walk into it. Accepting cuts the navmesh out round it." },
+    door = { name = "Door with no link", icon = "DoorOpen", tooltip = "NPCs cannot get through this door. Accepting adds the link the game gives its own doors." }
+}
+
+---What the scan found, and what to do with each.
+local function drawScan()
+    style.styledTextWrapped(scan.status ~= "" and scan.status or "Stand still for a second and it starts.", style.regularColor)
+
+    ImGui.SetNextItemWidth(150 * style.viewSize)
+    local reach, changed = ImGui.SliderFloat("Reach##navmeshScanReach", settings.navmeshScanReach, 5, 25, "%.0f m")
+    if changed then
+        settings.navmeshScanReach = math.max(5, math.min(reach, 25))
+        settings.save()
+    end
+    style.tooltip("How far round V the scan looks.")
+
+    ImGui.SameLine()
+    ImGui.BeginDisabled(scan.running)
+    if ImGui.Button(IconGlyphs.Refresh .. " Scan again##navmeshScanAgain") then scan.start() end
+    ImGui.EndDisabled()
+    style.tooltip("Look again from where V stands now.", ImGuiHoveredFlags.AllowWhenDisabled)
+
+    if #navmeshDocument.rejected > 0 then
+        if ImGui.Button(string.format("%s Suggest %d rejected again##navmeshScanRejected", IconGlyphs.Restore, #navmeshDocument.rejected)) then
+            scan.forgetRejected()
+        end
+        style.tooltip("Forget what was rejected in this navmesh file.")
+    end
+
+    scan.hovered = nil
+    local count = #scan.suggestions
+    if count == 0 then return end
+
+    local rows = math.min(count, 8)
+    local accepted, rejected
+    if ImGui.BeginChild("##navmeshScanList", 0, rows * ImGui.GetFrameHeightWithSpacing() + ImGui.GetStyle().WindowPadding.y * 2, true) then
+        for index, item in ipairs(scan.suggestions) do
+            local about = SUGGESTIONS[item.kind]
+            ImGui.PushID(index)
+            if ImGui.Button(IconGlyphs.Check .. "##accept") then accepted = index end
+            style.tooltip("Accept.")
+            if ImGui.IsItemHovered() then scan.hovered = index end
+            ImGui.SameLine()
+            if ImGui.Button(IconGlyphs.Close .. "##reject") then rejected = index end
+            style.tooltip("Reject. It is not suggested again.")
+            if ImGui.IsItemHovered() then scan.hovered = index end
+            ImGui.SameLine()
+            ImGui.AlignTextToFramePadding()
+            local size = item.area > 0 and string.format(", %.1f m2", item.area) or ""
+            local was = scan.selected == index
+            if ImGui.Selectable(string.format("%d  %s %s%s, %.0f m away", index, IconGlyphs[about.icon], about.name, size, item.distance), was) ~= was then
+                scan.selected = index
+            end
+            if ImGui.IsItemHovered() then scan.hovered = index end
+            style.tooltip(about.tooltip)
+            ImGui.PopID()
+        end
+    end
+    ImGui.EndChild()
+
+    if accepted then scan.accept(accepted) elseif rejected then scan.reject(rejected) end
+
+    if ImGui.Button(IconGlyphs.CheckAll .. " Accept all##navmeshScan") then scan.acceptAll() end
+    style.tooltip("Accept everything on the list.")
+    ImGui.SameLine()
+    if ImGui.Button(IconGlyphs.CloseBoxMultipleOutline .. " Reject all##navmeshScan") then scan.rejectAll() end
+    style.tooltip("Reject everything on the list.")
+end
+
 ---The tools, and what is shown while drawing.
 local function drawTools()
     if not navmeshEditor.enabled then return end
@@ -193,6 +266,9 @@ local function drawTools()
 
     style.styledTextWrapped(hint, style.mutedColor)
     drawToolStatus(navmeshEditor.tool)
+    if navmeshEditor.tool == navmeshEditor.tools.scan then
+        drawScan()
+    end
 
     ImGui.Spacing()
     local view = toggleRow({
@@ -293,7 +369,7 @@ local function drawSelected()
             shape.shrink = shrink
             navmeshDocument.touch()
         end
-        style.tooltip("On: a floor is pulled in, and a cut-out pushed out, by the width of a person.\nOff: NPCs can walk right up to the outline. Auto fill measures that width itself, so its shapes come with this off.")
+        style.tooltip("On: a floor is pulled in, and a cut-out pushed out, by the width of a person.\nOff: NPCs can walk right up to the outline. A floor the scan suggested has that width already, so it comes with this off.")
         if shape.kind == "cut" then
             local gameTile
             gameTile, toggled = ImGui.Checkbox("Cut the game's navmesh too##navmeshSelected", shape.gameTile == true)
@@ -419,10 +495,10 @@ function navmeshUI.setEditing(state)
     navmeshEditor.setEnabled(state)
 end
 
----The editor, the open navmesh file and auto fill, for other modules and for checks from the console.
+---The editor, the open navmesh file and the scan, for other modules and for checks from the console.
 navmeshUI.editor = navmeshEditor
 navmeshUI.document = navmeshDocument
-navmeshUI.suggest = navmeshSuggest
+navmeshUI.scan = scan
 navmeshUI.viewer = viewer
 navmeshUI.builder = navmeshBuilder
 navmeshUI.walk = walkTest

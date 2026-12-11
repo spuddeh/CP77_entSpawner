@@ -294,6 +294,48 @@ Build Make(const P3 &aCenter, float aRadius, float aHeight, int aAgent, Mode aMo
   return out;
 }
 
+std::string LinkNear(const P3 &aPoint, float aRadius, int aArea, int aAgent) {
+  Engine::SharedLock lock;
+  const void *navmesh = lock.Held() ? Engine::Navmesh(aAgent) : nullptr;
+  if (!navmesh) {
+    return "none";
+  }
+  float best = aRadius;
+  std::string out = "none";
+  const int x0 = static_cast<int>(std::floor((aPoint.x - aRadius) / kTileSize)), x1 = static_cast<int>(std::floor((aPoint.x + aRadius) / kTileSize));
+  const int y0 = static_cast<int>(std::floor((aPoint.y - aRadius) / kTileSize)), y1 = static_cast<int>(std::floor((aPoint.y + aRadius) / kTileSize));
+  for (int ty = y0; ty <= y1; ++ty) {
+    for (int tx = x0; tx <= x1; ++tx) {
+      Engine::LiveTile found[kMaxLayers];
+      const int n = Engine::TilesAt(navmesh, tx, ty, found, kMaxLayers);
+      for (int t = 0; t < n; ++t) {
+        const Engine::LiveTile &tile = found[t];
+        if (!tile || !tile.Polys() || !tile.OffMeshCons()) {
+          continue;
+        }
+        const navtile::Header &h = *tile.Header();
+        for (int32_t i = 0; i < h.offMeshConCount; ++i) {
+          const navtile::OffMeshCon &c = tile.OffMeshCons()[i];
+          if (c.poly >= h.polyCount) {
+            continue;
+          }
+          const navtile::Poly &p = tile.Polys()[c.poly];
+          const float dx = (c.pos[0] + c.pos[3]) / 2 - aPoint.x, dy = (c.pos[2] + c.pos[5]) / 2 - aPoint.y;
+          const float dz = (c.pos[1] + c.pos[4]) / 2 - aPoint.z, off = std::sqrt(dx * dx + dy * dy);
+          if ((aArea >= 0 && p.Area() != aArea) || std::fabs(dz) > 1.5F || off > best) {
+            continue;
+          }
+          best = off;
+          char text[120];
+          snprintf(text, sizeof(text), "area %d  flags %d  id %llu", p.Area(), p.flags, static_cast<unsigned long long>(c.id));
+          out = text;
+        }
+      }
+    }
+  }
+  return out;
+}
+
 std::string Probe(const P3 &aPoint, int aAgent) {
   const std::set<const uint8_t *> owned = LiveTiles::OwnedBuffers();
   Engine::SharedLock lock;

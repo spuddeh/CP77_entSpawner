@@ -1,16 +1,16 @@
 ---Drawing navmesh by clicking in the world, from first person or editor mode's free camera.
 ---Floors and cut-outs are outlines clicked corner by corner, each corner at the height of what was
----clicked; a link is two clicks; Suggest measures the ground round a click. Every change is built
+---clicked; a link is two clicks; Scan suggests changes to accept or reject. Every change is built
 ---into the running game's navmesh straight away.
 
 local input = require("modules/utils/core/input")
-local config = require("modules/utils/core/config")
 local editor = require("modules/utils/editor/editor")
 local overlay = require("modules/utils/navmesh/navmeshOverlay")
 local colors = require("modules/utils/navmesh/navmeshColors")
 local document = require("modules/utils/navmesh/navmeshDocument")
 local builder = require("modules/utils/navmesh/navmeshBuilder")
-local suggest = require("modules/utils/navmesh/navmeshSuggest")
+local scan = require("modules/utils/navmesh/navmeshScan")
+local doors = require("modules/utils/navmesh/navmeshDoors")
 local viewer = require("modules/utils/navmesh/navmeshViewer")
 local walkTest = require("modules/utils/navmesh/navmeshWalkTest")
 local jumps = require("modules/utils/navmesh/navmeshJumps")
@@ -19,7 +19,7 @@ local settings = require("modules/utils/core/settings")
 local navmeshEditor = {}
 
 ---Tools of the editor.
-navmeshEditor.tools = { select = "select", floor = "floor", cut = "cut", link = "link", suggest = "suggest", walk = "walk", door = "door", ladder = "ladder", climb = "climb", vault = "vault" }
+navmeshEditor.tools = { select = "select", floor = "floor", cut = "cut", link = "link", scan = "scan", walk = "walk", door = "door", ladder = "ladder", climb = "climb", vault = "vault" }
 
 ---Whether the viewport belongs to the navmesh editor.
 navmeshEditor.enabled = false
@@ -51,6 +51,7 @@ local SHAPE_PICK_HEIGHT = 2
 
 local PENDING_COLOR = { 0, 255, 178 }
 local SELECTED_COLOR = { 255, 255, 255 }
+local BADGE_TEXT_COLOR = { 0, 0, 0 }
 -- A link that does nothing because an end has no navmesh in reach.
 local DEAD_LINK_COLOR = { 255, 64, 64 }
 
@@ -93,6 +94,8 @@ end
 
 ---The tools in the order the Navmesh tab lists them, with what each one's clicks do.
 navmeshEditor.toolList = {
+    { id = "scan", icon = "Radar", label = "Scan",
+      hint = "Looks round V for missing floor, navmesh with something solid on it, and doors with no link. Walk somewhere else and it looks again. Click a suggestion in the world or in the list, then press Enter to accept it or Delete to reject it. Right click undoes the last one." },
     { id = "door", icon = "DoorOpen", label = "Door",
       hint = "Click a door. It gets the link the game gives its own doors, in the middle of the doorway, so NPCs can walk through and the door opens for them. Right click removes the last one." },
     { id = "ladder", icon = "Ladder", label = "Ladder",
@@ -145,7 +148,7 @@ function navmeshEditor.setEnabled(state)
     navmeshEditor.pending = {}
     navmeshEditor.linkStart = nil
     dragging = false
-    suggest.cancel()
+    scan.cancel()
 end
 
 ---@param tool string One of `navmeshEditor.tools`.
@@ -157,7 +160,7 @@ function navmeshEditor.setTool(tool)
     navmeshEditor.walkStart = nil
     navmeshEditor.firstClick = nil
     dragging = false
-    suggest.cancel()
+    scan.cancel()
 end
 
 ---The surface that is a layer in the air.
@@ -312,13 +315,6 @@ local function updateOutlineTool(ctx, clicked, undo, mouseX, mouseY)
     end
 end
 
----Whether a point stands on floor built from the file. A game tile this tool has edited reads as
----the tool's too, but it is still the game's floor, on layer 0; built floor is on a layer above.
-local function onDrawnFloor(point)
-    local text = Game.WBNavProbe(Vector4.new(point.x, point.y, point.z, 1), 0)
-    return text:find("  tool  ", 1, true) ~= nil and text:find("layer 0  ", 1, true) == nil
-end
-
 local function updateLinkTool(clicked, undo)
     if undo then
         navmeshEditor.linkStart = nil
@@ -332,7 +328,7 @@ local function updateLinkTool(clicked, undo)
             -- into the game's own, as the game's links do.
             local start, finish = navmeshEditor.linkStart, navmeshEditor.cursor
             local index = document.addLink(start, finish, settings.navmeshNewTwoWay, settings.navmeshNewLinkArea,
-                not (onDrawnFloor(start) or onDrawnFloor(finish)))
+                not (builder.onDrawnFloor(start) or builder.onDrawnFloor(finish)))
             navmeshEditor.linkStart = nil
             navmeshEditor.selected = { link = index }
         end
@@ -346,58 +342,8 @@ end
 ---One line from the tool in use about what the last click did.
 navmeshEditor.toolStatus = ""
 
--- Where each kind of door's link sits, from the game's own doors: keyed by the door template's
--- hash, { right, forward, up, length, name } in the door's axes and metres.
-local doorTable = nil
 -- A door further than this (metres) from the click is not the one meant.
 local DOOR_PICK = 3
--- How far (metres) each side of a door a path is asked for, to see whether it is already joined.
-local DOOR_PROBE = 1.2
--- The game's door link: this long when the door's kind is not known, this radius, area Door.
-local DOOR_LENGTH, DOOR_RADIUS, DOOR_AREA = 0.4, 1, 10
-
-local function doorKinds()
-    if not doorTable then
-        doorTable = config.loadFile("data/static/navmesh_doors.json")
-    end
-    return doorTable
-end
-
----The door nearest a point, within DOOR_PICK.
-local function doorNear(point)
-    local best, bestDistance = nil, DOOR_PICK
-    for _, entity in ipairs(GetPlayer():GetEntitiesAroundObject(80)) do
-        if entity:IsA("Door") then
-            local position = entity:GetWorldPosition()
-            local distance = math.sqrt((position.x - point.x) ^ 2 + (position.y - point.y) ^ 2 + (position.z - point.z) ^ 2)
-            if distance < bestDistance then best, bestDistance = entity, distance end
-        end
-    end
-    return best
-end
-
----The NodeRef of the World Builder element that stands where a door entity is, "" when the door
----is not one of World Builder's or has none.
-local function doorNodeRef(origin)
-    for _, entry in pairs(editor.spawnedUI.paths) do
-        local spawnable = entry.ref and entry.ref.spawnable
-        local position = spawnable and spawnable.position
-        if position and type(spawnable.nodeRef) == "string" and spawnable.nodeRef ~= ""
-            and math.abs(position.x - origin.x) < 0.1 and math.abs(position.y - origin.y) < 0.1 and math.abs(position.z - origin.z) < 0.1 then
-            return spawnable.nodeRef
-        end
-    end
-    return ""
-end
-
----The id a door looks its link up by. The door's entity names the link `~/../offMeshConnection`:
----the door's own NodeRef with its last part replaced. The id is that path's hash.
----@param nodeRef string The door's NodeRef.
----@return string id Decimal.
-local function doorLinkId(nodeRef)
-    local parent = nodeRef:match("^(.*)/[^/]*$") or nodeRef
-    return (tostring(FNV1a64(parent .. "/offMeshConnection")):gsub("ULL$", ""))
-end
 
 local function updateDoorTool(clicked, undo)
     if undo then
@@ -413,58 +359,25 @@ local function updateDoorTool(clicked, undo)
     end
     if not clicked or not navmeshEditor.cursor then return end
 
-    local door = doorNear(navmeshEditor.cursor)
+    local door = doors.near(navmeshEditor.cursor, DOOR_PICK)
     if not door then
         navmeshEditor.toolStatus = string.format("No door within %d m of that click.", DOOR_PICK)
         return
     end
 
-    local origin, forward, right = door:GetWorldPosition(), door:GetWorldForward(), door:GetWorldRight()
-    local template = door:GetTemplatePath()
-    local hash = tostring(template.resource and template.resource.hash or template.hash):gsub("ULL$", "")
-    local kind = doorKinds()[hash]
-    local offRight, offForward, offUp, length = 0, 0, 0, DOOR_LENGTH
-    if kind then offRight, offForward, offUp, length = kind[1], kind[2], kind[3], kind[4] end
-
-    local cx = origin.x + right.x * offRight + forward.x * offForward
-    local cy = origin.y + right.y * offRight + forward.y * offForward
-    local z = origin.z + offUp
-
-    local player = GetPlayer()
-    local front = Vector4.new(cx + forward.x * DOOR_PROBE, cy + forward.y * DOOR_PROBE, z, 1)
-    local back = Vector4.new(cx - forward.x * DOOR_PROBE, cy - forward.y * DOOR_PROBE, z, 1)
-    if AINavigationSystem.HasPathFromAtoB(player, front, back) then
+    local layout = doors.layout(door)
+    if doors.joined(layout) then
         navmeshEditor.toolStatus = "NPCs can already get through this door, so nothing was added."
         return
     end
-
-    local from = { x = cx + forward.x * length / 2, y = cy + forward.y * length / 2, z = z }
-    local to = { x = cx - forward.x * length / 2, y = cy - forward.y * length / 2, z = z }
-    local index = document.addLink(from, to, true, DOOR_AREA, not (onDrawnFloor(front) or onDrawnFloor(back)))
-    local link = document.links[index]
-    link.radius = DOOR_RADIUS
-    link.door = true
-    navmeshEditor.selected = { link = index }
-
-    local notes = { kind and string.format("Door link added (%s).", kind[5])
-        or "Door link added at the door's origin. This kind of door is not one the tool knows, so check the link sits in the doorway." }
-
-    -- The door only switches its link when the link carries the id the door looks for.
-    local nodeRef = doorNodeRef(origin)
-    if nodeRef == "" then
-        table.insert(notes, "This door has no NodeRef in World Builder, so the link stays on when the door is locked. Give the door a NodeRef and place the link again to tie them together.")
-    else
-        link.id = doorLinkId(nodeRef)
-        local shared = false
-        for other, existing in ipairs(document.links) do
-            shared = shared or (other ~= index and existing.id == link.id)
-        end
-        table.insert(notes, shared
-            and "Another door's link has the same id, because the two doors' NodeRefs share everything but the last part. Each would switch both links: put each door under its own name in its NodeRef."
-            or "The link is tied to this door: locking the door closes it.")
+    if doors.linked(layout) then
+        navmeshEditor.toolStatus = "This door already has a link, so nothing was added. NPCs cannot take it now: the door is locked, or one side of it has no floor."
+        return
     end
-    document.touch()
-    navmeshEditor.toolStatus = table.concat(notes, " ")
+
+    local index, text = doors.add(layout)
+    navmeshEditor.selected = { link = index }
+    navmeshEditor.toolStatus = text
 end
 
 ---The first click of a ladder, climb or vault.
@@ -664,16 +577,42 @@ local function updateWalkTool(clicked, undo)
     end
 end
 
-local function updateSuggestTool(clicked, undo)
-    if clicked and navmeshEditor.cursor and not suggest.running then
-        suggest.start(navmeshEditor.cursor)
-    elseif undo then
-        if suggest.running then
-            suggest.cancel()
-        elseif document.removeLastBatch() then
-            navmeshEditor.selected = nil
-            suggest.status = "Removed the last suggestion."
+-- A click within this many pixels of a suggestion's number picks it.
+local SCAN_PICK_PIXELS = 24
+
+---The outlines of a suggestion: its floors, then what it cuts out.
+local function suggestionShapes(item)
+    local list = {}
+    for _, shape in ipairs(item.floors or {}) do list[#list + 1] = shape end
+    for _, shape in ipairs(item.cuts or {}) do list[#list + 1] = shape end
+    return list
+end
+
+local function updateScanTool(ctx, clicked, undo, mouseX, mouseY)
+    if undo then scan.undo() end
+
+    if clicked then
+        local best, bestDistance = nil, SCAN_PICK_PIXELS
+        for index, item in ipairs(scan.suggestions) do
+            local distance = pixelDistance(ctx, item, mouseX, mouseY)
+            if distance < bestDistance then best, bestDistance = index, distance end
         end
+        if not best and navmeshEditor.cursor then
+            for index, item in ipairs(scan.suggestions) do
+                for _, shape in ipairs(suggestionShapes(item)) do
+                    if not best and insideShape(shape, navmeshEditor.cursor) then best = index end
+                end
+            end
+        end
+        scan.selected = best
+    end
+
+    if scan.selected and ImGui.IsKeyPressed(ImGuiKey.Enter, false) then
+        scan.accept(scan.selected)
+    elseif scan.selected and ImGui.IsKeyPressed(ImGuiKey.Delete, false) then
+        scan.reject(scan.selected)
+    elseif ImGui.IsKeyPressed(ImGuiKey.Escape, false) then
+        scan.selected = nil
     end
 end
 
@@ -768,8 +707,8 @@ local function update()
         updateLinkTool(clicked, undo)
     elseif navmeshEditor.tool == navmeshEditor.tools.select then
         updateSelectTool(ctx, clicked, undo, mouseX, mouseY)
-    elseif navmeshEditor.tool == navmeshEditor.tools.suggest then
-        updateSuggestTool(clicked, undo)
+    elseif navmeshEditor.tool == navmeshEditor.tools.scan then
+        updateScanTool(ctx, clicked, undo, mouseX, mouseY)
     elseif navmeshEditor.tool == navmeshEditor.tools.walk then
         updateWalkTool(clicked, undo)
     elseif navmeshEditor.tool == navmeshEditor.tools.door then
@@ -816,6 +755,26 @@ local function drawDocument(ctx)
         overlay.lines(ctx, outline({ link.from, link.to }, false), rgb, 255, isSelected and 3 or 2)
         overlay.dot(ctx, link.from.x, link.from.y, link.from.z + LIFT, rgb, 4, isSelected and SELECTED_COLOR or nil)
         overlay.dot(ctx, link.to.x, link.to.y, link.to.z + LIFT, rgb, 4, isSelected and SELECTED_COLOR or nil)
+    end
+end
+
+---What the scan suggests, numbered as the Navmesh tab lists it.
+local function drawScan(ctx)
+    if navmeshEditor.tool ~= navmeshEditor.tools.scan then return end
+
+    for index, item in ipairs(scan.suggestions) do
+        local picked = index == scan.selected or index == scan.hovered
+        local rgb = item.kind == "cut" and colors.get("cutOut") or item.kind == "door" and colors.surface(10) or PENDING_COLOR
+        for _, floor in ipairs(item.floors or {}) do
+            overlay.lines(ctx, outline(floor.points, true), rgb, 255, picked and 4 or 2)
+        end
+        for _, cut in ipairs(item.cuts or {}) do
+            overlay.lines(ctx, outline(cut.points, true), colors.get("cutOut"), 255, picked and 4 or 2)
+        end
+        if item.door then
+            overlay.lines(ctx, outline({ item.door.front, item.door.back }, false), rgb, 255, picked and 5 or 3)
+        end
+        overlay.badge(ctx, item.x, item.y, item.z + 0.3, " " .. index .. " ", picked and SELECTED_COLOR or rgb, BADGE_TEXT_COLOR, picked and 2.2 or 1.6)
     end
 end
 
@@ -874,7 +833,7 @@ local function drawPending(ctx)
         overlay.dot(ctx, start.x, start.y, start.z + LIFT, PENDING_COLOR, 5, SELECTED_COLOR)
     end
 
-    if cursor and navmeshEditor.tool ~= navmeshEditor.tools.select then
+    if cursor and navmeshEditor.tool ~= navmeshEditor.tools.select and navmeshEditor.tool ~= navmeshEditor.tools.scan then
         overlay.dot(ctx, cursor.x, cursor.y, cursor.z + LIFT, PENDING_COLOR, 3, nil)
     end
 end
@@ -890,7 +849,6 @@ local function frame(overlayOpen)
     end
 
     document.tick()
-    suggest.tick()
     walkTest.tick()
 
     -- The game's tiles come and go as the player moves, and a link can only be put in one that is
@@ -921,6 +879,7 @@ local function frame(overlayOpen)
 
     if overlayOpen and navmeshEditor.isActive() then
         update()
+        if navmeshEditor.tool == navmeshEditor.tools.scan then scan.tick() end
     else
         navmeshEditor.cursor = nil
         dragging = false
@@ -932,6 +891,7 @@ local function frame(overlayOpen)
     drawDocument(ctx)
     drawPending(ctx)
     drawWalk(ctx)
+    drawScan(ctx)
     overlay.finish(ctx)
 end
 
@@ -943,8 +903,8 @@ function navmeshEditor.onDraw(overlayOpen)
     if not ok then
         navmeshEditor.enabled = false
         viewer.forceShown = false
-        suggest.cancel()
-        suggest.status = "The navmesh editor stopped on an error: " .. tostring(err)
+        scan.cancel()
+        scan.status = "The navmesh editor stopped on an error: " .. tostring(err)
         print("[World Builder] navmesh editor: " .. tostring(err))
     end
 end

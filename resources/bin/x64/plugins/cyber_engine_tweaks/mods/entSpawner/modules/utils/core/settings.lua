@@ -140,11 +140,8 @@ local config = require("modules/utils/core/config")
 ---@field public navmeshNewShrink boolean Navmesh editor: drawn floors keep a person's width from their outline.
 ---@field public navmeshNewLinkArea integer Navmesh editor: navmesh area id drawn links get.
 ---@field public navmeshNewTwoWay boolean Navmesh editor: drawn links run both ways.
----@field public navmeshFillReach number Navmesh auto fill: metres from the click that are measured.
----@field public navmeshFillLinks boolean Navmesh auto fill: add links at ledges and to the navmesh already there.
----@field public navmeshFillMaxDrop number Navmesh auto fill: the highest ledge that gets a link, metres.
----@field public navmeshFillMinArea number Navmesh auto fill: patches smaller than this are left out, square metres.
----@field public navmeshFillSkipExisting boolean Navmesh auto fill: leave out ground that already has navmesh.
+---@field public navmeshScanReach number Navmesh editor: metres round the player a scan looks.
+---@field public navmeshScanMinArea number Navmesh editor: missing floor smaller than this is not suggested, square metres.
 ---@field public savedLoadCounter integer Rank handed to the next loaded entry, so every load orders after all earlier ones.
 local settingsData = {
     spawnPos = 1,
@@ -299,11 +296,8 @@ local settingsData = {
     navmeshNewShrink = true,
     navmeshNewLinkArea = 3, -- Join
     navmeshNewTwoWay = true,
-    navmeshFillReach = 10,
-    navmeshFillLinks = true,
-    navmeshFillMaxDrop = 3,
-    navmeshFillMinArea = 2,
-    navmeshFillSkipExisting = true,
+    navmeshScanReach = 12,
+    navmeshScanMinArea = 3,
 }
 
 local settingsFNs = {}
