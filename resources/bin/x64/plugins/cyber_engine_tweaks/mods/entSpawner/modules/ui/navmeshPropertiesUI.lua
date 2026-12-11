@@ -63,8 +63,8 @@ end
 
 local function drawEditing(element)
     style.styledTextWrapped(element.shape
-        and "Drag a corner to move it, a side to pull a new corner out of it, or the middle to move it all. Right click a corner to remove it. Hold CTRL to snap a corner to others and to edges. CTRL-Z takes back the last change."
-        or "Drag an end to move it.", style.regularColor)
+        and "Drag a corner to move it, a side to pull a new corner out of it, or the middle to move it all. Right click a corner to remove it. Hold CTRL to snap a corner to others and to edges, or SHIFT to move it up and down. CTRL-Z takes back the last change."
+        or "Drag an end to move it. Hold SHIFT to move it up and down.", style.regularColor)
 
     local turning = navmeshEditor.turning and navmeshEditor.turning.mode
     if ImGui.Button(IconGlyphs.CheckBold .. " Keep##navmeshKeep") then
