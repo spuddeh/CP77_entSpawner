@@ -271,6 +271,9 @@ local function drawContextMenu(item)
             if ImGui.MenuItem(style.resolveActionLabelNoIconOnly(IconGlyphs.Pencil, "Edit")) then run = function() navmeshEditor.beginEdit(item) end end
             if ImGui.MenuItem(style.resolveActionLabelNoIconOnly(IconGlyphs.FormTextbox, "Rename"), "Double click") then run = function() beginRename(item.object, nameOf(item)) end end
         end
+        if navmeshEditor.canMerge(items) and ImGui.MenuItem(style.resolveActionLabelNoIconOnly(IconGlyphs.VectorUnion, "Merge into one"), "CTRL-M") then
+            run = function() navmeshEditor.merge(items) end
+        end
         if ImGui.MenuItem(style.resolveActionLabelNoIconOnly(IconGlyphs.FolderMultiplePlusOutline, "Move to new group"), "CTRL-G") then run = function() navmeshEditor.moveToNewGroup(items) end end
         if item.object.group and ImGui.MenuItem(style.resolveActionLabelNoIconOnly(IconGlyphs.FolderRemoveOutline, "Take out of group")) then
             run = function()
@@ -582,8 +585,18 @@ function navmeshListUI.draw()
     end
 
     if navmeshEditor.editing then
-        style.styledTextWrapped("Drag a corner to move it, a side to pull a new corner out of it, or the middle to move it all. Right click a corner to remove it. CTRL-Z takes back the last change. The tick or ENTER keeps them all, the cross or ESC undoes them.", style.regularColor)
+        style.styledTextWrapped("Drag a corner to move it, a side to pull a new corner out of it, or the middle to move it all. Right click a corner to remove it. Hold CTRL to snap a corner to others and to edges. CTRL-Z takes back the last change. The tick or ENTER keeps them all, the cross or ESC undoes them.", style.regularColor)
         local object = navmeshEditor.editing.object
+        if object.points then
+            local turning = navmeshEditor.turning and navmeshEditor.turning.mode
+            local _, picked = style.toggleButton(IconGlyphs.RotateRight .. " Rotate##navmeshRotate", turning == "rotate")
+            if picked then navmeshEditor.beginTurn("rotate") end
+            style.tooltip("Turn it with the mouse: a click keeps it, a right click puts it back. CTRL turns in steps of 15 degrees.\nR")
+            ImGui.SameLine()
+            _, picked = style.toggleButton(IconGlyphs.Resize .. " Scale##navmeshScale", turning == "scale")
+            if picked then navmeshEditor.beginTurn("scale") end
+            style.tooltip("Size it with the mouse: a click keeps it, a right click puts it back.\nS")
+        end
         if object.points and object.kind == "floor" and object.surface == navmeshEditor.DRONES then
             ImGui.SetNextItemWidth(150 * style.viewSize)
             local before = navmeshEditor.heightOf(object)

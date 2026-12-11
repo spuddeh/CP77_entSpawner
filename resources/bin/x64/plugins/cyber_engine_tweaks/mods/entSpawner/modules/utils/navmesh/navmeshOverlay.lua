@@ -243,6 +243,12 @@ function navmeshOverlay.project(ctx, x, y, z)
     return ctx.cx + px / w * ctx.cx, ctx.cy - py / w * ctx.cy
 end
 
+---How far in front of the camera a world point is, metres.
+function navmeshOverlay.depth(ctx, x, y, z)
+    local _, _, w = clip(ctx.m, x, y, z)
+    return w
+end
+
 ---Draws a filled dot at a world point, a ring round it when `ring` is set.
 ---@param ctx navmeshOverlayContext
 ---@param x number

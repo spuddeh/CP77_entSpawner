@@ -6,6 +6,7 @@ local navmeshDocument = require("modules/utils/navmesh/navmeshDocument")
 local navmeshEditor = require("modules/utils/navmesh/navmeshEditor")
 local navmeshBuilder = require("modules/utils/navmesh/navmeshBuilder")
 local scan = require("modules/utils/navmesh/navmeshScan")
+local objects = require("modules/utils/navmesh/navmeshObjects")
 local walkTest = require("modules/utils/navmesh/navmeshWalkTest")
 local navmeshSettingsUI = require("modules/ui/navmeshSettingsUI")
 local navmeshListUI = require("modules/ui/navmeshListUI")
@@ -160,7 +161,7 @@ end
 local function drawToolStatus(tool)
     local tools = navmeshEditor.tools
 
-    if (tool == tools.door or tool == tools.ladder or tool == tools.climb or tool == tools.vault) and navmeshEditor.toolStatus ~= "" then
+    if (tool == tools.door or tool == tools.ladder or tool == tools.climb or tool == tools.vault or tool == tools.split) and navmeshEditor.toolStatus ~= "" then
         style.styledTextWrapped(navmeshEditor.toolStatus, style.regularColor)
     elseif tool == tools.walk then
         local picked = toggleRow({
@@ -305,6 +306,16 @@ local function drawTools()
     if navmeshEditor.tool == navmeshEditor.tools.floor then
         drawSurfaces()
     end
+    if navmeshEditor.tool == navmeshEditor.tools.floor or navmeshEditor.tool == navmeshEditor.tools.cut then
+        local count = objects.count()
+        local kind = navmeshEditor.tool == navmeshEditor.tools.floor and "floor" or "cut"
+        ImGui.BeginDisabled(count == 0 or objects.busy() or scan.running)
+        if ImGui.Button(string.format("%s From selection (%d)##navmeshObjects", IconGlyphs.CubeOutline, count)) then objects.make(kind) end
+        ImGui.EndDisabled()
+        style.tooltip((kind == "floor" and "Make a floor on top of each thing selected in the Spawned tab."
+            or "Make a cut-out round each thing selected in the Spawned tab, with a person's width to spare.")
+            .. "\nThe markers of a selected area outline are used as its corners.", ImGuiHoveredFlags.AllowWhenDisabled)
+    end
     drawToolStatus(navmeshEditor.tool)
     drawScan()
     style.sectionHeaderEnd()
@@ -353,6 +364,7 @@ navmeshUI.viewer = viewer
 navmeshUI.builder = navmeshBuilder
 navmeshUI.walk = walkTest
 navmeshUI.history = history
+navmeshUI.objects = objects
 navmeshUI.jumps = require("modules/utils/navmesh/navmeshJumps")
 
 -- A build changes the live mesh, so the viewer reads it again.
