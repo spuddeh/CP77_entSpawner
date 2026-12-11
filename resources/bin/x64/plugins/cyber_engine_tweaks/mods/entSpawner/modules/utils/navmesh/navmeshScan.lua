@@ -5,6 +5,7 @@
 local document = require("modules/utils/navmesh/navmeshDocument")
 local outline = require("modules/utils/navmesh/navmeshOutline")
 local doors = require("modules/utils/navmesh/navmeshDoors")
+local solids = require("modules/utils/navmesh/navmeshSolids")
 local settings = require("modules/utils/core/settings")
 
 local navmeshScan = {}
@@ -58,8 +59,22 @@ local NAV_HEIGHTS = { 0.45, 1.1 }
 local NAV_COLUMN = { 0.35, 1.5 }
 -- Two neighbouring cells of one navmesh differ in height by less than this, metres.
 local NAV_STEP = 0.5
--- Fewer blocked cells than this together are not worth a cut-out.
-local MIN_BLOCKED = 3
+-- What stands on the navmesh is measured again on cells this many times finer, for its outline,
+-- this many cells round each blocked one.
+local FINE = 3
+local FINE_STEP, FINE_REACH = STEP / FINE, 2
+-- How far (in fine cells) past the navmesh's edge a thing is followed.
+local NAV_EDGE = 3
+-- Less navmesh than this (square metres) under a thing is not worth a cut-out.
+local MIN_CUT = 0.15
+-- A hole this big (square metres) in what is cut out is a place to stand, and is left.
+local MIN_HOLE = 1
+-- Fewer sides of fine cells than this are no outline.
+local MIN_SIDES = 14
+-- How far (in fine cells) a measured step may be off the straight side it belongs to.
+local STRAIGHT = 1.5
+-- A cell whose middle is this near (metres) a loaded mesh is blocked by it, on each size of cell.
+local SOLID_MARGIN, FINE_MARGIN = 0.15, 0.05
 -- New floor reaches this many cells over the navmesh beside it, so that the two join.
 local OVERLAP = 2
 -- The area of the navmesh that is a layer in the air.
@@ -257,6 +272,125 @@ local function testNavmesh(cell)
     end
 end
 
+---Marks the navmesh a mesh loaded in World Builder stands on.
+local function testSolid(solid)
+    local s = state
+    local x0, x1, y0, y1, z0, z1 = math.huge, -math.huge, math.huge, -math.huge, math.huge, -math.huge
+    for _, corner in ipairs(solid) do
+        x0, x1 = math.min(x0, corner.x), math.max(x1, corner.x)
+        y0, y1 = math.min(y0, corner.y), math.max(y1, corner.y)
+        z0, z1 = math.min(z0, corner.z), math.max(z1, corner.z)
+    end
+
+    -- The navmesh it stands over, and between which heights.
+    local under, low, high = {}, math.huge, -math.huge
+    local i0, i1 = math.floor((x0 - s.ox) / STEP), math.ceil((x1 - s.ox) / STEP)
+    local j0, j1 = math.floor((y0 - s.oy) / STEP), math.ceil((y1 - s.oy) / STEP)
+    for i = math.max(i0, -s.radius), math.min(i1, s.radius) do
+        for j = math.max(j0, -s.radius), math.min(j1, s.radius) do
+            local cell = s.nav[key(i, j)]
+            if cell and z1 > cell.z + NAV_COLUMN[1] and z0 < cell.z + NAV_COLUMN[2] then
+                under[#under + 1] = cell
+                low, high = math.min(low, cell.z), math.max(high, cell.z)
+            end
+        end
+    end
+    if #under == 0 then return end
+
+    local hull = solids.slice(solid, low + NAV_COLUMN[1], high + NAV_COLUMN[2])
+    if not hull then return end
+    s.hulls[#s.hulls + 1] = { hull = hull, x0 = x0, x1 = x1, y0 = y0, y1 = y1 }
+    for _, cell in ipairs(under) do
+        if solids.inside(hull, s.ox + cell.i * STEP, s.oy + cell.j * STEP, SOLID_MARGIN) then
+            s.blocked[key(cell.i, cell.j)] = cell
+        end
+    end
+end
+
+---Lists the fine cells round everything that is blocked.
+local function listFine()
+    local s = state
+    local coarse = {}
+    for _, cell in pairs(s.blocked) do
+        for di = -FINE_REACH, FINE_REACH do
+            for dj = -FINE_REACH, FINE_REACH do
+                local i, j = cell.i + di, cell.j + dj
+                local k = key(i, j)
+                coarse[k] = s.nav[k] or coarse[k] or { i = i, j = j, z = cell.z }
+            end
+        end
+    end
+
+    for _, cell in pairs(coarse) do
+        for a = -1, 1 do
+            for b = -1, 1 do
+                s.fineList[#s.fineList + 1] = { i = FINE * cell.i + a, j = FINE * cell.j + b, z = cell.z }
+            end
+        end
+    end
+end
+
+---Keeps the fine cells that have navmesh or are just outside it: what stands further off than
+---that is nothing to the navmesh. Its edge runs straight where the navmesh's does.
+local function trimFine()
+    local s = state
+    local list = s.fineList
+    local near = {}
+    for _, cell in ipairs(list) do
+        if cell.nav then
+            for di = -NAV_EDGE, NAV_EDGE do
+                for dj = -NAV_EDGE, NAV_EDGE do
+                    if di * di + dj * dj <= NAV_EDGE * NAV_EDGE + 1 then near[key(cell.i + di, cell.j + dj)] = true end
+                end
+            end
+        end
+    end
+
+    s.fineList = {}
+    for _, cell in ipairs(list) do
+        local k = key(cell.i, cell.j)
+        if near[k] then
+            s.fine[k] = cell
+            s.fineList[#s.fineList + 1] = cell
+        end
+    end
+
+    for _, item in ipairs(s.hulls) do
+        for i = math.floor((item.x0 - s.ox) / FINE_STEP), math.ceil((item.x1 - s.ox) / FINE_STEP) do
+            for j = math.floor((item.y0 - s.oy) / FINE_STEP), math.ceil((item.y1 - s.oy) / FINE_STEP) do
+                local k = key(i, j)
+                if s.fine[k] and solids.inside(item.hull, s.ox + i * FINE_STEP, s.oy + j * FINE_STEP, FINE_MARGIN) then
+                    s.marks[k] = s.fine[k]
+                end
+            end
+        end
+    end
+end
+
+---Marks a fine cell something solid stands in, and both cells something stands between.
+local function testFine(cell)
+    local s = state
+    local x, y = s.ox + cell.i * FINE_STEP, s.oy + cell.j * FINE_STEP
+    local k = key(cell.i, cell.j)
+
+    if not s.marks[k] and cast(x, y, cell.z + NAV_COLUMN[2], x, y, cell.z + NAV_COLUMN[1]) then
+        s.marks[k] = cell
+    end
+    for n = 1, 2 do
+        local ok = key(cell.i + SIDES[n][1], cell.j + SIDES[n][2])
+        local other = s.fine[ok]
+        if other and math.abs(other.z - cell.z) <= NAV_STEP and not (s.marks[k] and s.marks[ok]) then
+            local ox, oy = s.ox + other.i * FINE_STEP, s.oy + other.j * FINE_STEP
+            for _, height in ipairs(NAV_HEIGHTS) do
+                if cast(x, y, cell.z + height, ox, oy, other.z + height) or cast(ox, oy, other.z + height, x, y, cell.z + height) then
+                    s.marks[k], s.marks[ok] = cell, other
+                    break
+                end
+            end
+        end
+    end
+end
+
 -- The steps of a scan, each called over and over until it answers true.
 local STAGES = {
     -- The ground that can be walked to.
@@ -291,6 +425,41 @@ local STAGES = {
         if not cell then return true end
         s.testHead = s.testHead + 1
         testNavmesh(cell)
+        return false
+    end,
+    -- And what is loaded in World Builder with no collision of its own.
+    function(s)
+        if not s.solids then
+            if not solids.ready() then return false end
+            s.solids = solids.collect()
+        end
+        local solid = s.solids[s.solidHead]
+        if not solid then
+            listFine()
+            return true
+        end
+        s.solidHead = s.solidHead + 1
+        testSolid(solid)
+        return false
+    end,
+    -- The navmesh round all of that, on finer cells.
+    function(s)
+        local cell = s.fineList[s.probeHead]
+        if not cell then
+            trimFine()
+            return true
+        end
+        s.probeHead = s.probeHead + 1
+        local height = navmeshHeight(s.ox + cell.i * FINE_STEP, s.oy + cell.j * FINE_STEP, cell.z, NAV_STEP)
+        if height then cell.z, cell.nav = height, true end
+        return false
+    end,
+    -- What stands on it, for the outline.
+    function(s)
+        local cell = s.fineList[s.fineHead]
+        if not cell then return true end
+        s.fineHead = s.fineHead + 1
+        testFine(cell)
         return false
     end
 }
@@ -329,7 +498,7 @@ local function groupsOf(cells, diagonal)
 end
 
 ---The cell of a group nearest its middle, as a point.
-local function middleOf(cells, group)
+local function middleOf(cells, group, step)
     local x, y = 0, 0
     for _, k in ipairs(group) do x, y = x + cells[k].i / #group, y + cells[k].j / #group end
     local best, bestDistance = nil, math.huge
@@ -337,7 +506,8 @@ local function middleOf(cells, group)
         local distance = (cells[k].i - x) ^ 2 + (cells[k].j - y) ^ 2
         if distance < bestDistance then best, bestDistance = cells[k], distance end
     end
-    return { x = state.ox + best.i * STEP, y = state.oy + best.j * STEP, z = best.z }
+    step = step or STEP
+    return { x = state.ox + best.i * step, y = state.oy + best.j * step, z = best.z }
 end
 
 local function suggestion(kind, middle, fields)
@@ -347,9 +517,9 @@ local function suggestion(kind, middle, fields)
     return fields
 end
 
-local function outlineOptions(facing, tolerance, minArea)
-    return { step = STEP, originX = state.ox, originY = state.oy, sameFacing = facing, planeTolerance = tolerance,
-        minArea = minArea, simplify = 0.75, linkSpacing = 3, twoWayHeight = 1 }
+local function outlineOptions()
+    return { step = STEP, originX = state.ox, originY = state.oy, sameFacing = 0.985, planeTolerance = 0.12,
+        minArea = 1, simplify = 0.75, linkSpacing = 3, twoWayHeight = 1 }
 end
 
 ---The ground that wants floor.
@@ -414,7 +584,7 @@ local function floorSuggestions(out)
                 edge = ring
             end
 
-            local made = outline.build(cells, {}, outlineOptions(0.985, 0.12, 1))
+            local made = outline.build(cells, {}, outlineOptions())
             local cuts = {}
             for _, cut in ipairs(made.cuts) do
                 local x, y, z = 0, 0, 0
@@ -431,16 +601,90 @@ local function floorSuggestions(out)
     end
 end
 
+---Fills the gaps one fine cell wide between blocked cells.
+local function closed(cells)
+    local grown = {}
+    for _, cell in pairs(cells) do
+        for di = -1, 1 do
+            for dj = -1, 1 do
+                local k = key(cell.i + di, cell.j + dj)
+                grown[k] = grown[k] or cells[k] or { i = cell.i + di, j = cell.j + dj, z = cell.z }
+            end
+        end
+    end
+
+    local out = {}
+    for k, cell in pairs(grown) do
+        local inside = true
+        for di = -1, 1 do
+            for dj = -1, 1 do inside = inside and grown[key(cell.i + di, cell.j + dj)] ~= nil end
+        end
+        if cells[k] or inside then out[k] = cell end
+    end
+    return out
+end
+
+---The outlines of a group of fine cells, as grid corners. A cut-out cannot have a hole, so a group
+---round a place to stand, such as the walls of a room, is cut in two across it.
+local function outlinesOf(cells, depth)
+    local outer = {}
+    for _, loop in ipairs(outline.loops(cells)) do
+        if loop.area > 0 then
+            outer[#outer + 1] = loop.points
+        elseif -loop.area * FINE_STEP * FINE_STEP >= MIN_HOLE and depth < 8 then
+            local middle = 0
+            for _, point in ipairs(loop.points) do middle = middle + point[1] / #loop.points end
+            local low, high = {}, {}
+            for k, cell in pairs(cells) do
+                if cell.i < middle then low[k] = cell else high[k] = cell end
+            end
+            local both = outlinesOf(low, depth + 1)
+            for _, points in ipairs(outlinesOf(high, depth + 1)) do both[#both + 1] = points end
+            return both
+        end
+    end
+    return outer
+end
+
 ---The navmesh that something solid stands on.
 local function cutSuggestions(out)
     local s = state
-    for _, group in ipairs(groupsOf(s.blocked, true)) do
-        if #group >= MIN_BLOCKED then
-            local cells = {}
-            for _, k in ipairs(group) do cells[k] = s.blocked[k] end
-            local made = outline.build(cells, {}, outlineOptions(0.5, 0.6, 0.1))
-            if #made.floors > 0 then
-                out[#out + 1] = suggestion("cut", middleOf(s.blocked, group), { area = #group * STEP * STEP, cuts = made.floors })
+    local cells = closed(s.marks)
+
+    for _, group in ipairs(groupsOf(cells, true)) do
+        local own, onNavmesh = {}, {}
+        for _, k in ipairs(group) do
+            local cell = cells[k]
+            own[k] = cell
+            if cell.nav then onNavmesh[#onNavmesh + 1] = k end
+        end
+
+        local area = #onNavmesh * FINE_STEP * FINE_STEP
+        if area >= MIN_CUT then
+            local function heightAt(gi, gj)
+                local best, bestDistance = cells[group[1]].z, math.huge
+                local fi, fj = math.floor(gi), math.floor(gj)
+                for di = -3, 3 do
+                    for dj = -3, 3 do
+                        local cell = own[key(fi + di, fj + dj)]
+                        if cell and di * di + dj * dj < bestDistance then best, bestDistance = cell.z, di * di + dj * dj end
+                    end
+                end
+                return best
+            end
+
+            local cuts = {}
+            for _, loop in ipairs(outlinesOf(own, 0)) do
+                local points = {}
+                -- A cell or two that only touch the rest at a corner are no shape of their own.
+                if #loop < MIN_SIDES then loop = {} end
+                for index, point in ipairs(outline.fit(loop, STRAIGHT)) do
+                    points[index] = { x = s.ox + (point[1] - 0.5) * FINE_STEP, y = s.oy + (point[2] - 0.5) * FINE_STEP, z = heightAt(point[1], point[2]) }
+                end
+                if #points >= 3 then cuts[#cuts + 1] = { points = points } end
+            end
+            if #cuts > 0 then
+                out[#out + 1] = suggestion("cut", middleOf(cells, onNavmesh, FINE_STEP), { area = area, cuts = cuts })
             end
         end
     end
@@ -468,7 +712,12 @@ local function doorSuggestions(out)
     end
 
     for _, door in ipairs(s.doors) do
-        if not doors.joined(door) and not doors.linked(door) and floorBy(door.front) and floorBy(door.back) then
+        -- A door of an installed mod whose project is loaded too is there twice.
+        local twice = false
+        for _, other in ipairs(out) do
+            twice = twice or (other.door and (other.x - door.x) ^ 2 + (other.y - door.y) ^ 2 + (other.z - door.z) ^ 2 < 0.25)
+        end
+        if not twice and not doors.joined(door) and not doors.linked(door) and floorBy(door.front) and floorBy(door.back) then
             out[#out + 1] = suggestion("door", door, { door = door })
         end
     end
@@ -525,7 +774,9 @@ function navmeshScan.start()
 
     state = { ox = position.x, oy = position.y, oz = position.z, radius = math.floor(reach / STEP),
         stage = 1, cells = {}, edges = {}, queue = {}, head = 1, doors = {}, movers = {},
-        seed = 0, nav = {}, navQueue = {}, navHead = 1, testHead = 1, blocked = {} }
+        seed = 0, nav = {}, navQueue = {}, navHead = 1, testHead = 1, blocked = {},
+        solidHead = 1, hulls = {}, fine = {}, fineList = {}, fineHead = 1, probeHead = 1, marks = {} }
+    solids.ask(position.x, position.y, reach)
     state.movers = moversAround(reach + 10)
     for _, entity in ipairs(doors.around(reach + 2)) do
         local door = doors.layout(entity)
