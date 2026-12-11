@@ -26,7 +26,7 @@ local colorByLabels = { "Area", "Layer", "Tile", "Island" }
 
 ---What the Settings tab's search matches this section on.
 navmeshSettingsUI.searchText = table.concat({
-    "Navmesh", "Show through walls", "Height", "Refresh", "Outline width", "Fill opacity", "Inner edge opacity", "Label size"
+    "Navmesh", "Height", "Refresh", "Outline width", "Fill opacity", "Inner edge opacity", "Label size"
 }, " ")
 
 ---@param list integer[]
@@ -105,6 +105,14 @@ function navmeshSettingsUI.drawDrone()
     style.tooltip("The TweakDB record of the drone that is sent.")
 end
 
+---What the colors of the loaded navmesh stand for, by `navmeshColorBy`.
+navmeshSettingsUI.colorMeanings = {
+    "Each color is a kind of ground. NPCs choose their way by it: crowds keep to pavement, and crossing a road costs them more.",
+    "Each color is where the navmesh comes from: the game's own, or added to it.",
+    "Each color is one tile. The game keeps its navmesh in squares of 32 m.",
+    "Each color is navmesh that is joined up. NPCs can get anywhere within one color, and not from one to another."
+}
+
 ---What of the loaded navmesh is shown.
 function navmeshSettingsUI.drawView()
     combo("Agent", "navmeshAgent", agentLabels, "Which navmesh to read: the one people walk or the one vehicles drive.")
@@ -118,13 +126,14 @@ function navmeshSettingsUI.drawView()
     checkbox("Labels", "navmeshLabels", "Name each tile and each off-mesh connection in the world.")
     ImGui.SameLine()
     checkbox("Links", "navmeshLinks", "Draw off-mesh connections as arrows. Grey ones are switched off.")
+    if worldDraw.available() then
+        checkbox("Show through walls", "navmeshDrawFlat", "Off: walls and floors hide the navmesh behind them.\nOn: what is behind them shows faintly.")
+    end
 end
 
 ---Draws the section's rows. The caller owns the tree node round them.
 function navmeshSettingsUI.draw()
-    if worldDraw.available() then
-        checkbox("Show through walls", "navmeshDrawFlat", "Off: walls and floors hide the navmesh behind them.\nOn: what is behind them shows faintly.")
-    else
+    if not worldDraw.available() then
         style.styledTextWrapped("The navmesh is drawn over the picture, so it shakes a little as the camera turns.", style.mutedColor)
     end
     slider("Height", "navmeshHeight", 2, 60, "%.0f m", "How far above and below the player the navmesh is drawn.")

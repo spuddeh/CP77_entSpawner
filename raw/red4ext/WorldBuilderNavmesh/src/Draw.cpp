@@ -92,7 +92,9 @@ constexpr size_t kBuckets = 10, kBucketSize = 0x1C0, kStageRegistry = 0x120;
 constexpr size_t kCollectorSize = 0xDF300, kCollectorPages = kCollector + 0x49F08, kCollectorCamera = 0x18, kCollectorList = 0xDF2C0;
 // rend::FragmentBuilder: its size and its color.
 constexpr size_t kBuilderSize = 0x40550, kBuilderColor = 0x4E4;
-constexpr size_t kSettingsSize = 0x80, kSettingsFlags = 0x11;
+constexpr size_t kSettingsSize = 0x80, kSettingsFlags = 0x11, kSettingsMatrix = 0x20;
+// A drawer's newest shape, which starts with a pointer to how it looks.
+constexpr size_t kDrawerNewest = 0x120;
 // A drawer's virtual functions.
 constexpr size_t kDrawerDelete = 0, kDrawerSubmit = 2;
 
@@ -114,7 +116,8 @@ constexpr float kEdge = 1.8F;
 // The context's size, and where it keeps what is bound.
 constexpr size_t kContextSize = 0x48, kContextBound = 0x3A;
 // The camera data's size, and the second of its sets of features: 70, 72, 73, 74, 76 and 78 are the upscalers.
-constexpr size_t kCameraSize = 0x2C50, kCameraFeatures = 0x25B8;
+constexpr size_t kCameraSize = 0x2C50, kCameraFeatures = 0x25B8, kCameraPosition = 0xE0;
+constexpr float kFixedPoint = 1.0F / 131072.0F;
 constexpr uint64_t kUpscaled = 1ULL << 6 | 1ULL << 8 | 1ULL << 9 | 1ULL << 10 | 1ULL << 12 | 1ULL << 14;
 
 struct Vertex {
@@ -150,6 +153,11 @@ constexpr size_t kMostVertices = 8184;
 
 enum class Shape { Lines, Triangles, Text };
 
+// What is drawn over what: filled shapes, then hairlines, then thick lines. Each is drawn this share of
+// its distance nearer the camera, which hides bumps of the ground over it and keeps the three apart.
+enum class Layer { Fill, Hairline, Bar };
+constexpr float kPull[] = {0.015F, 0.023F, 0.027F};
+
 struct Item {
   uint64_t channel;
   Shape shape;
@@ -170,6 +178,12 @@ std::atomic<bool> s_wanted{false}, s_hasText{false};
 // Read and written only while a frame is drawn.
 std::mutex s_frameLock;
 void *s_drawer = nullptr;
+// Where the engine keeps the place of each shape of that drawer.
+struct Placed {
+  float *matrix;
+  Layer layer;
+};
+std::vector<Placed> s_placed;
 std::vector<Item> s_texts;
 struct Retired {
   void *drawer;
@@ -217,8 +231,8 @@ void *NewDrawer() {
 // Shapes that are drawn the same way, gathered until there are enough for one draw.
 class Batch {
 public:
-  Batch(void *aDrawer, bool aTriangles, bool aThroughWalls, bool aClear)
-      : m_drawer(aDrawer), m_triangles(aTriangles), m_throughWalls(aThroughWalls), m_clear(aClear) {}
+  Batch(void *aDrawer, Layer aLayer, bool aThroughWalls, bool aClear, std::vector<Placed> &aPlaced)
+      : m_drawer(aDrawer), m_layer(aLayer), m_throughWalls(aThroughWalls), m_clear(aClear), m_placed(aPlaced) {}
 
   // Makes room for this many corners.
   uint16_t Room(size_t aCount) {
@@ -247,7 +261,7 @@ public:
     s_settingsCtor(settings);
     settings[kSettingsFlags] = static_cast<uint8_t>((m_throughWalls ? 1 : 0) | (m_clear ? 2 : 0));
     Geometry geometry;
-    geometry.mode = m_triangles ? 2 : 0;
+    geometry.mode = m_layer == Layer::Hairline ? 0 : 2;
     geometry.vertices = m_vertices.data();
     geometry.vertexCount = static_cast<uint32_t>(m_vertices.size());
     geometry.indices = m_indices.data();
@@ -255,13 +269,17 @@ public:
     using Submit_t = void (*)(void *, const void *, const void *);
     reinterpret_cast<Submit_t *>(*reinterpret_cast<void **>(m_drawer))[kDrawerSubmit](m_drawer, settings, &geometry);
     s_settingsDtor(settings);
+    auto *newest = *reinterpret_cast<uint8_t ***>(static_cast<uint8_t *>(m_drawer) + kDrawerNewest);
+    m_placed.push_back({reinterpret_cast<float *>(*newest + kSettingsMatrix), m_layer});
     m_vertices.clear();
     m_indices.clear();
   }
 
 private:
   void *m_drawer;
-  bool m_triangles, m_throughWalls, m_clear;
+  Layer m_layer;
+  bool m_throughWalls, m_clear;
+  std::vector<Placed> &m_placed;
   std::vector<Vertex> m_vertices;
   std::vector<uint16_t> m_indices;
 };
@@ -305,7 +323,8 @@ void AddBar(Batch &aBatch, const RED4ext::Vector4 &aFrom, const RED4ext::Vector4
 }
 
 // Every shape, in a drawer of its own. Null when there is none.
-void *Build(const std::vector<Item> &aItems, const std::unordered_map<uint64_t, float> &aXray) {
+void *Build(const std::vector<Item> &aItems, const std::unordered_map<uint64_t, float> &aXray, std::vector<Placed> &aPlaced) {
+  aPlaced.clear();
   void *drawer = nullptr;
   std::map<int, Batch> batches;
   const auto add = [&](const Item &aItem, bool aThroughWalls, float aStrength) {
@@ -319,12 +338,12 @@ void *Build(const std::vector<Item> &aItems, const std::unordered_map<uint64_t, 
     }
     const float gain = filled ? kFillGain : kLineGain;
     const uint16_t color[4] = {Linear(aItem.color.Red, gain), Linear(aItem.color.Green, gain), Linear(aItem.color.Blue, gain), Half(alpha)};
-    const bool triangles = aItem.shape == Shape::Triangles || aItem.size > 0;
+    const Layer layer = filled ? Layer::Fill : aItem.size > 0 ? Layer::Bar : Layer::Hairline;
     const bool clear = alpha < 0.999F;
-    const int key = (triangles ? 1 : 0) | (aThroughWalls ? 2 : 0) | (clear ? 4 : 0);
-    Batch &batch = batches.try_emplace(key, drawer, triangles, aThroughWalls, clear).first->second;
+    const int key = static_cast<int>(layer) << 2 | (aThroughWalls ? 2 : 0) | (clear ? 1 : 0);
+    Batch &batch = batches.try_emplace(key, drawer, layer, aThroughWalls, clear, aPlaced).first->second;
 
-    if (aItem.shape == Shape::Triangles) {
+    if (filled) {
       for (size_t n = 0; n + 2 < aItem.points.size(); n += 3) {
         const uint16_t base = batch.Room(3);
         for (size_t corner = 0; corner < 3; ++corner) {
@@ -464,12 +483,25 @@ void Update() {
   if (s_drawer) {
     s_retired.push_back({s_drawer, s_frame});
   }
-  s_drawer = Build(s_items, s_xray);
+  s_drawer = Build(s_items, s_xray, s_placed);
   s_texts.clear();
   for (const Item &item : s_items) {
     if (item.shape == Shape::Text) {
       s_texts.push_back(item);
     }
+  }
+}
+
+// Moves what is drawn toward the camera. Shrunk about the camera, it stays where it is on the screen.
+void Pull(const uint8_t *aCamera) {
+  int32_t at[3];
+  std::memcpy(at, aCamera + kCameraPosition, sizeof(at));
+  for (const Placed &placed : s_placed) {
+    const float pull = kPull[static_cast<size_t>(placed.layer)];
+    const float matrix[16] = {1 - pull, 0, 0, 0, 0, 1 - pull, 0, 0, 0, 0, 1 - pull, 0,
+                              static_cast<float>(at[0]) * kFixedPoint * pull, static_cast<float>(at[1]) * kFixedPoint * pull,
+                              static_cast<float>(at[2]) * kFixedPoint * pull, 1};
+    std::memcpy(placed.matrix, matrix, sizeof(matrix));
   }
 }
 
@@ -574,6 +606,7 @@ void RunPlanned(int32_t aKind, void *aContext, void *aJobs, bool aWanted) {
   } else {
     Update();
     if (s_drawer) {
+      Pull(copy.Camera());
       Collect(s_drawer, copy, aJobs);
     }
   }

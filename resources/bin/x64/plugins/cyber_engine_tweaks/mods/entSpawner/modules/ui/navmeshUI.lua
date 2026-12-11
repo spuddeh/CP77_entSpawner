@@ -9,6 +9,7 @@ local scan = require("modules/utils/navmesh/navmeshScan")
 local objects = require("modules/utils/navmesh/navmeshObjects")
 local check = require("modules/utils/navmesh/navmeshCheck")
 local navmeshElement = require("modules/classes/editor/navmeshElement")
+local colors = require("modules/utils/navmesh/navmeshColors")
 local walkTest = require("modules/utils/navmesh/navmeshWalkTest")
 local navmeshSettingsUI = require("modules/ui/navmeshSettingsUI")
 local navmeshPropertiesUI = require("modules/ui/navmeshPropertiesUI")
@@ -418,25 +419,47 @@ local function drawIssues()
     end
 end
 
----What is shown of the loaded navmesh, and what its colors stand for, in one wrapping row.
-local function drawView()
-    if not (navmeshEditor.showLoaded or settings.navmeshShow) then return end
-
-    ImGui.Dummy(0, 8 * style.viewSize)
-    style.sectionHeaderStart("VIEW", "What is shown of the navmesh the game has loaded. More is in the Settings tab.")
-    navmeshSettingsUI.drawView()
-
+---Colors with what each stands for, in rows that wrap.
+---@param entries { name: string, rgb: integer[] }[]
+---@param id string
+local function drawSwatches(entries, id)
     local available, used = ImGui.GetContentRegionAvail(), 0
     local spacing = ImGui.GetStyle().ItemSpacing.x
-    for index, row in ipairs(viewer.legend) do
-        local width = ImGui.GetFrameHeight() + spacing * 2 + ImGui.CalcTextSize(row.name)
+    for index, entry in ipairs(entries) do
+        local width = ImGui.GetFrameHeight() + spacing * 2 + ImGui.CalcTextSize(entry.name)
         if index > 1 and used + width <= available then ImGui.SameLine() else used = 0 end
         used = used + width
-        ImGui.PushID(index)
-        ImGui.ColorButton("##navmeshLegend", { row.rgb[1] / 255, row.rgb[2] / 255, row.rgb[3] / 255, 1 })
+        ImGui.PushID(id .. index)
+        ImGui.ColorButton("##navmeshLegend", { entry.rgb[1] / 255, entry.rgb[2] / 255, entry.rgb[3] / 255, 1 })
         ImGui.SameLine()
-        style.mutedText(row.name)
+        style.mutedText(entry.name)
         ImGui.PopID()
+    end
+end
+
+---What is shown of the loaded navmesh, and what the colors stand for.
+local function drawView()
+    local showsLoaded = navmeshEditor.showLoaded or settings.navmeshShow
+    if showsLoaded then
+        ImGui.Dummy(0, 8 * style.viewSize)
+        style.sectionHeaderStart("VIEW", "What is shown of the navmesh the game has loaded. More is in the Settings tab.")
+        navmeshSettingsUI.drawView()
+        style.sectionHeaderEnd()
+    end
+
+    ImGui.Dummy(0, 8 * style.viewSize)
+    style.sectionHeaderStart("LEGEND", "What the colors in the world stand for.")
+    style.mutedText("What you drew")
+    drawSwatches({
+        { name = "Floor", rgb = colors.get("added") },
+        { name = "Cut-out", rgb = colors.get("cutOut") },
+        { name = "Link", rgb = colors.get("link") }
+    }, "drawn")
+    if showsLoaded and #viewer.legend > 0 then
+        ImGui.Spacing()
+        style.mutedText("Loaded navmesh")
+        style.styledTextWrapped(navmeshSettingsUI.colorMeanings[settings.navmeshColorBy + 1] or "", style.regularColor)
+        drawSwatches(viewer.legend, "loaded")
     end
     style.sectionHeaderEnd()
 end
