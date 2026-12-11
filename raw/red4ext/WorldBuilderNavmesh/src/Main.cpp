@@ -297,6 +297,30 @@ void Native_Probe(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext:
   }
 }
 
+// native func WBNavHeights(points: array<Float>, agent: Int32) -> array<Float>
+// points: x, y, z each. For each of them the navmesh's height there and its area, or View::kNoHeight twice.
+void Native_Heights(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::DynArray<float> *aOut, int64_t) {
+  RED4ext::DynArray<float> points;
+  int32_t agent = 0;
+  RED4ext::GetParameter(aFrame, &points);
+  RED4ext::GetParameter(aFrame, &agent);
+  aFrame->code++;
+  if (!aOut) {
+    return;
+  }
+  std::vector<View::P3> list;
+  list.reserve(points.Size() / 3);
+  for (uint32_t i = 0; i + 2 < points.Size(); i += 3) {
+    list.push_back({points[i], points[i + 1], points[i + 2]});
+  }
+  const std::vector<float> heights = View::Heights(list, agent);
+  aOut->Clear();
+  aOut->Reserve(static_cast<uint32_t>(heights.size()));
+  for (const float value : heights) {
+    aOut->PushBack(value);
+  }
+}
+
 // native func WBNavLinkNear(point: Vector4, radius: Float, area: Int32, agent: Int32) -> String
 void Native_LinkNear(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::CString *aOut, int64_t) {
   RED4ext::Vector4 point{};
@@ -499,6 +523,7 @@ void RegisterNatives() {
   RegisterNative("WBNavViewPoints", &Native_ViewPoints, {{"Int32", "group"}, {"Int32", "kind"}}, "array:Vector4");
   RegisterNative("WBNavViewTexts", &Native_ViewTexts, {{"Int32", "kind"}}, "array:String");
   RegisterNative("WBNavProbe", &Native_Probe, {{"Vector4", "point"}, {"Int32", "agent"}});
+  RegisterNative("WBNavHeights", &Native_Heights, {{"array:Float", "points"}, {"Int32", "agent"}}, "array:Float");
   RegisterNative("WBNavLinkNear", &Native_LinkNear, {{"Vector4", "point"}, {"Float", "radius"}, {"Int32", "area"}, {"Int32", "agent"}});
   RegisterNative("WBNavBuild", &Native_Build,
                  {{"array:Float", "areas"}, {"array:String", "areaNames"}, {"array:Float", "links"}, {"array:String", "linkNames"},

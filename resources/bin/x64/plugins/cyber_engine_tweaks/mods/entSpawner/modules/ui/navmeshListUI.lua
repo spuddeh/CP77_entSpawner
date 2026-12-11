@@ -240,6 +240,7 @@ local function drawRow(items, row, rowHeight, cellPadding)
     ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, 15, cellPadding * 2 + style.viewSize)
     ImGui.Selectable("##navmeshRow", selected, ImGuiSelectableFlags.SpanAllColumns + ImGuiSelectableFlags.AllowOverlap)
     local hovered = ImGui.IsItemHovered()
+    if hovered then navmeshEditor.hoveredRow = object end
     if ImGui.IsItemClicked(ImGuiMouseButton.Left) and not navmeshEditor.editing then clickRow(items, row) end
     if selected and navmeshEditor.scrollToSelected then
         ImGui.SetScrollHereY(0.5)
@@ -328,6 +329,7 @@ end
 
 ---Draws the list, down to the bottom of the window.
 function navmeshListUI.draw()
+    navmeshEditor.hoveredRow = nil
     if style.drawSearchClearButton("##navmeshFilterClear", filter ~= "", "Search for element") then
         filter = ""
         style.clearSearchInput("##navmeshFilter", true)
@@ -343,7 +345,7 @@ function navmeshListUI.draw()
     end
 
     if navmeshEditor.editing then
-        style.styledTextWrapped("Drag a corner to move it, a side to pull a new corner out of it, or the middle to move it all. Right click a corner to remove it. The tick or ENTER keeps the changes, the cross or ESC undoes them.", style.regularColor)
+        style.styledTextWrapped("Drag a corner to move it, a side to pull a new corner out of it, or the middle to move it all. Right click a corner to remove it. CTRL-Z takes back the last change. The tick or ENTER keeps them all, the cross or ESC undoes them.", style.regularColor)
     elseif #all == 0 then
         style.mutedText("Nothing here yet. Pick a tool above.")
     end

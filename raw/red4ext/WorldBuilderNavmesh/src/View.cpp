@@ -294,6 +294,82 @@ Build Make(const P3 &aCenter, float aRadius, float aHeight, int aAgent, Mode aMo
   return out;
 }
 
+std::vector<float> Heights(const std::vector<P3> &aPoints, int aAgent) {
+  std::vector<float> out(aPoints.size() * 2, kNoHeight);
+  Engine::SharedLock lock;
+  const void *navmesh = lock.Held() ? Engine::Navmesh(aAgent) : nullptr;
+  if (!navmesh) {
+    return out;
+  }
+  // A tile's ground, by the metre its triangles are in.
+  struct Ground {
+    struct T {
+      navtile::Vert a, b, c;
+      uint8_t area;
+    };
+    std::vector<T> tris;
+    std::map<std::pair<int, int>, std::vector<int>> at;
+  };
+  std::map<std::pair<int, int>, Ground> tiles;
+  for (size_t n = 0; n < aPoints.size(); ++n) {
+    const P3 &p = aPoints[n];
+    const std::pair<int, int> key = {static_cast<int>(std::floor(p.x / kTileSize)), static_cast<int>(std::floor(p.y / kTileSize))};
+    auto there = tiles.find(key);
+    if (there == tiles.end()) {
+      there = tiles.emplace(key, Ground{}).first;
+      Ground &ground = there->second;
+      Engine::LiveTile found[kMaxLayers];
+      const int count = Engine::TilesAt(navmesh, key.first, key.second, found, kMaxLayers);
+      for (int t = 0; t < count; ++t) {
+        const Engine::LiveTile &tile = found[t];
+        if (!tile || !tile.Polys() || !tile.Verts()) {
+          continue;
+        }
+        const navtile::Header &h = *tile.Header();
+        for (int32_t i = 0; i < h.polyCount; ++i) {
+          const navtile::Poly &poly = tile.Polys()[i];
+          if (poly.Type() == 1 || poly.vertCount != 3 || poly.verts[0] >= h.vertCount || poly.verts[1] >= h.vertCount ||
+              poly.verts[2] >= h.vertCount) {
+            continue;
+          }
+          const navtile::Vert &a = tile.Verts()[poly.verts[0]], &b = tile.Verts()[poly.verts[1]], &c = tile.Verts()[poly.verts[2]];
+          const int index = static_cast<int>(ground.tris.size());
+          ground.tris.push_back({a, b, c, static_cast<uint8_t>(poly.Area())});
+          const int x0 = static_cast<int>(std::floor(std::min({a.x, b.x, c.x}))), x1 = static_cast<int>(std::floor(std::max({a.x, b.x, c.x})));
+          const int y0 = static_cast<int>(std::floor(std::min({a.y, b.y, c.y}))), y1 = static_cast<int>(std::floor(std::max({a.y, b.y, c.y})));
+          for (int x = x0; x <= x1; ++x) {
+            for (int y = y0; y <= y1; ++y) {
+              ground.at[{x, y}].push_back(index);
+            }
+          }
+        }
+      }
+    }
+    const Ground &ground = there->second;
+    const auto here = ground.at.find({static_cast<int>(std::floor(p.x)), static_cast<int>(std::floor(p.y))});
+    if (here == ground.at.end()) {
+      continue;
+    }
+    float best = 2.0F;
+    for (const int i : here->second) {
+      const Ground::T &t = ground.tris[static_cast<size_t>(i)];
+      if (!Inside(t.a, t.b, t.c, p.x, p.y)) {
+        continue;
+      }
+      const float nx = (t.b.y - t.a.y) * (t.c.up - t.a.up) - (t.b.up - t.a.up) * (t.c.y - t.a.y);
+      const float ny = (t.b.up - t.a.up) * (t.c.x - t.a.x) - (t.b.x - t.a.x) * (t.c.up - t.a.up);
+      const float nz = (t.b.x - t.a.x) * (t.c.y - t.a.y) - (t.b.y - t.a.y) * (t.c.x - t.a.x);
+      const float height = std::fabs(nz) < 1e-6F ? (t.a.up + t.b.up + t.c.up) / 3.0F : t.a.up - (nx * (p.x - t.a.x) + ny * (p.y - t.a.y)) / nz;
+      const float off = std::fabs(height - p.z);
+      if (off < best) {
+        best = off;
+        out[n * 2] = height, out[n * 2 + 1] = static_cast<float>(t.area);
+      }
+    }
+  }
+  return out;
+}
+
 std::string LinkNear(const P3 &aPoint, float aRadius, int aArea, int aAgent) {
   Engine::SharedLock lock;
   const void *navmesh = lock.Held() ? Engine::Navmesh(aAgent) : nullptr;

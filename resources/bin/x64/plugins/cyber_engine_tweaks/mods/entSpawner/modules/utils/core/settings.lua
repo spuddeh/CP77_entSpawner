@@ -142,7 +142,6 @@ local config = require("modules/utils/core/config")
 ---@field public navmeshNewTwoWay boolean Navmesh editor: drawn links run both ways.
 ---@field public navmeshScanReach number Navmesh editor: metres round the player a scan looks.
 ---@field public navmeshScanMinHeight number Navmesh editor: things on the navmesh lower than this are not suggested as blocked, metres.
----@field public navmeshScanMinArea number Navmesh editor: missing floor smaller than this is not suggested, square metres.
 ---@field public savedLoadCounter integer Rank handed to the next loaded entry, so every load orders after all earlier ones.
 local settingsData = {
     spawnPos = 1,
@@ -298,7 +297,6 @@ local settingsData = {
     navmeshNewLinkArea = 3, -- Join
     navmeshNewTwoWay = true,
     navmeshScanReach = 12,
-    navmeshScanMinArea = 3,
     navmeshScanMinHeight = 0.45,
 }
 

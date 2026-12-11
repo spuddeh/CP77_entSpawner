@@ -44,6 +44,9 @@ navmeshEditor.scrollToSelected = false
 ---What is being edited: its `object`, and what it was before. Nil when nothing is.
 ---@type { object: table, kept: table[] }?
 navmeshEditor.editing = nil
+---The object of the item whose row the mouse is on, nil for none. Set by the list on each frame.
+---@type table?
+navmeshEditor.hoveredRow = nil
 ---The world point under the cursor, nil off the viewport or over nothing.
 ---@type table?
 navmeshEditor.cursor = nil
@@ -54,6 +57,9 @@ local HANDLE_PICK_PIXELS = 20
 local EDIT_HANDLE_PIXELS, EDIT_SIDE_PIXELS = 40, 18
 -- The mouse moves this many pixels before what it holds does, so a click alone moves nothing.
 local DRAG_PIXELS = 4
+-- What is dragged follows the ground under the cursor while that is this near (metres) its height:
+-- over anything higher or lower, such as a table, it stays level. It goes no further than DRAG_FAR.
+local DRAG_STEP, DRAG_FAR = 0.35, 80
 -- Shapes are drawn this far above their points, so they do not sink into the ground they follow.
 local LIFT = 0.05
 -- Seconds between rebuilds while a corner is being dragged.
@@ -758,16 +764,54 @@ local function findHover(ctx, mouseX, mouseY)
     return navmeshEditor.cursor and insideShape(object, navmeshEditor.cursor) and { whole = true } or nil
 end
 
+---Where the mouse drags something to.
+---@param z number The height of what is dragged.
+---@param level boolean? It keeps that height.
+---@return table? point Nil when the mouse is on nothing in reach.
+local function dragTarget(z, level)
+    local cursor = navmeshEditor.cursor
+    if cursor and not level and math.abs(cursor.z - z) <= DRAG_STEP then return cursor end
+
+    local origin = GetPlayer():GetFPPCameraComponent():GetLocalToWorld():GetTranslation()
+    local ray = editor.getScreenToWorldRay()
+    if math.abs(ray.z) < 0.01 then return nil end
+    local far = (z - origin.z) / ray.z
+    if far <= 0 or far > DRAG_FAR then return nil end
+    return { x = origin.x + ray.x * far, y = origin.y + ray.y * far, z = z }
+end
+
+---Keeps the outline being edited as it is, for Ctrl+Z to go back to.
+local function keepStep()
+    local editing = navmeshEditor.editing
+    if not editing.object.points then return end
+
+    local points = {}
+    for index, point in ipairs(editing.object.points) do points[index] = { x = point.x, y = point.y, z = point.z } end
+    editing.steps = editing.steps or {}
+    table.insert(editing.steps, points)
+end
+
+---Takes back the last change of the edit under way.
+function navmeshEditor.undoStep()
+    local editing = navmeshEditor.editing
+    local points = editing and editing.steps and table.remove(editing.steps)
+    if not points then return end
+
+    grab, hover = nil, nil
+    editing.object.points = points
+    document.touch()
+end
+
 ---Takes hold of points with the mouse.
 local function take(points)
-    local cursor = navmeshEditor.cursor
-    if not cursor then return end
+    local first = points[1]
+    local from = #points > 1 and navmeshEditor.cursor or dragTarget(first.z, true) or first
 
-    grab = { points = {} }
+    -- One corner goes where the cursor is; many keep their places round it.
+    grab = { points = {}, z = #points > 1 and from.z or first.z }
     for index, point in ipairs(points) do
-        -- One corner goes where the cursor is; many keep their places round it.
         local alone = #points == 1
-        grab.points[index] = { point = point, dx = alone and 0 or point.x - cursor.x, dy = alone and 0 or point.y - cursor.y, dz = alone and 0 or point.z - cursor.z }
+        grab.points[index] = { point = point, dx = alone and 0 or point.x - from.x, dy = alone and 0 or point.y - from.y, dz = alone and 0 or point.z - from.z }
     end
 end
 
@@ -777,18 +821,22 @@ local function updateEdit(ctx, clicked, undo, mouseX, mouseY)
 
     if grab then
         if not ImGui.IsMouseDown(ImGuiMouseButton.Left) then
+            -- A click that moved nothing and added no corner is no step.
+            local steps = navmeshEditor.editing.steps
+            if steps and not grab.moving and #steps > 0 and #steps[#steps] == #object.points then table.remove(steps) end
             grab = nil
             if object.from then
                 navmeshEditor.editing.object = relayPrefab(object)
             end
             document.touch()
-        elseif navmeshEditor.cursor and (grab.moving or ImGui.IsMouseDragging(ImGuiMouseButton.Left, DRAG_PIXELS)) then
+        elseif grab.moving or ImGui.IsMouseDragging(ImGuiMouseButton.Left, DRAG_PIXELS) then
             grab.moving = true
             -- What is under the cursor is the ground: a floor in the air keeps its height.
-            local flying = object.surface == navmeshEditor.DRONES and object.kind ~= "cut"
+            local to = dragTarget(grab.z, object.surface == navmeshEditor.DRONES and object.kind ~= "cut")
+            if not to then return end
+            grab.z = to.z
             for _, held in ipairs(grab.points) do
-                held.point.x, held.point.y = navmeshEditor.cursor.x + held.dx, navmeshEditor.cursor.y + held.dy
-                if not flying then held.point.z = navmeshEditor.cursor.z + held.dz end
+                held.point.x, held.point.y, held.point.z = to.x + held.dx, to.y + held.dy, to.z + held.dz
             end
             if os.clock() >= dragRebuildAt then
                 document.touch()
@@ -800,6 +848,7 @@ local function updateEdit(ctx, clicked, undo, mouseX, mouseY)
 
     hover = findHover(ctx, mouseX, mouseY)
     if clicked and hover then
+        keepStep()
         if hover.point then
             take({ hover.point })
         elseif hover.side then
@@ -810,6 +859,7 @@ local function updateEdit(ctx, clicked, undo, mouseX, mouseY)
             take(object.points)
         end
     elseif undo and hover and hover.point and object.points and #object.points > 3 then
+        keepStep()
         for index, point in ipairs(object.points) do
             if point == hover.point then
                 table.remove(object.points, index)
@@ -856,7 +906,9 @@ local function registerHotkeys()
     end
     local function scanning() return navmeshEditor.tool == navmeshEditor.tools.scan and scan.selected ~= nil end
 
-    ctrl(ImGuiKey.Z, function() history.requestUndo() end, idle)
+    ctrl(ImGuiKey.Z, function()
+        if navmeshEditor.editing then navmeshEditor.undoStep() else history.requestUndo() end
+    end, ready)
     ctrl(ImGuiKey.Y, function() history.requestRedo() end, idle)
     ctrl(ImGuiKey.D, function() navmeshEditor.duplicate(navmeshEditor.selectedItems()) end, idle)
     ctrl(ImGuiKey.A, function()
@@ -968,6 +1020,12 @@ local function drawDocument(ctx)
         local width, radius = isSelected and 4 or 2, isEditing and 8 or isSelected and 5 or 4
         local ring = isSelected and SELECTED_COLOR or nil
 
+        local isHovered = navmeshEditor.hoveredRow == object
+
+        -- What the mouse is on in the list is ringed, hidden or not.
+        for _, part in ipairs(isHovered and item.parts or {}) do
+            overlay.lines(ctx, outline(part.points or { part.from, part.to }, part.points ~= nil), SELECTED_COLOR, 255, 9)
+        end
         for _, part in ipairs(object.off and {} or item.parts) do
             local points, rgb = part.points, nil
             if points then
