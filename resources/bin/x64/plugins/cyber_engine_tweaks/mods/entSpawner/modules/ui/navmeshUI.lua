@@ -180,7 +180,11 @@ local SUGGESTIONS = {
 
 ---What the scan found, and what to do with each.
 local function drawScan()
-    style.styledTextWrapped(scan.status ~= "" and scan.status or "Stand still for a second and it starts.", style.regularColor)
+    scan.hovered, scan.showReach = nil, false
+    if not navmeshEditor.enabled or scan.status == "" then return end
+
+    style.sectionHeaderStart("SCAN", "What the last scan suggests. Nothing changes until it is accepted.")
+    style.styledTextWrapped(scan.status, style.regularColor)
 
     ImGui.SetNextItemWidth(150 * style.viewSize)
     local reach, changed = ImGui.SliderFloat("Reach##navmeshScanReach", settings.navmeshScanReach, 5, 25, "%.0f m")
@@ -188,10 +192,8 @@ local function drawScan()
         settings.navmeshScanReach = math.max(5, math.min(reach, 25))
         settings.save()
     end
-    -- Dragging a slider ends with one scan, not one a frame.
-    local released = ImGui.IsItemDeactivatedAfterEdit()
-    style.tooltip("How far round V the scan looks. It sees collision, and the meshes of any project loaded in World Builder whether they have collision or not.")
-
+    scan.showReach = ImGui.IsItemActive()
+    style.tooltip("How far round V the next scan looks. It sees collision, and the meshes of any project loaded in World Builder whether they have collision or not.")
 
     ImGui.SetNextItemWidth(150 * style.viewSize)
     local height
@@ -200,14 +202,20 @@ local function drawScan()
         settings.navmeshScanMinHeight = math.max(0, math.min(height, 1.2))
         settings.save()
     end
-    released = released or ImGui.IsItemDeactivatedAfterEdit()
     style.tooltip("How tall something has to be to count as blocking the navmesh. NPCs step over or onto what is lower.\nThe game's own navmesh goes over things up to about 0.45 m. Lower this to have NPCs walk round those too.")
-    if released then scan.start() end
 
     ImGui.BeginDisabled(scan.running)
-    if ImGui.Button(IconGlyphs.Refresh .. " Scan again##navmeshScanAgain") then scan.start() end
+    if ImGui.Button(IconGlyphs.Refresh .. " Scan again##navmeshScanAgain") then navmeshEditor.setTool(navmeshEditor.tools.scan) end
     ImGui.EndDisabled()
     style.tooltip("Look again from where V stands now.", ImGuiHoveredFlags.AllowWhenDisabled)
+    ImGui.SameLine()
+    ImGui.BeginDisabled(not scan.canUndo())
+    if ImGui.Button(IconGlyphs.Undo .. " Undo##navmeshScanUndo") then scan.undo() end
+    ImGui.EndDisabled()
+    style.tooltip("Take back the last accept or reject.", ImGuiHoveredFlags.AllowWhenDisabled)
+    ImGui.SameLine()
+    if ImGui.Button(IconGlyphs.Close .. " Close##navmeshScanClose") then scan.cancel() end
+    style.tooltip("Put the list away without accepting or rejecting what is left. The next scan finds it again.")
 
     if #navmeshDocument.rejected > 0 then
         if ImGui.Button(string.format("%s Suggest %d rejected again##navmeshScanRejected", IconGlyphs.Restore, #navmeshDocument.rejected)) then
@@ -216,9 +224,11 @@ local function drawScan()
         style.tooltip("Forget what was rejected in this navmesh file.")
     end
 
-    scan.hovered = nil
     local count = #scan.suggestions
-    if count == 0 then return end
+    if count == 0 then
+        style.sectionHeaderEnd()
+        return
+    end
 
     local rows = math.min(count, 8)
     local accepted, rejected
@@ -239,6 +249,7 @@ local function drawScan()
             local was = scan.selected == index
             if ImGui.Selectable(string.format("%d  %s %s%s, %.0f m away", index, IconGlyphs[about.icon], about.name, size, item.distance), was) ~= was then
                 scan.selected = index
+                navmeshEditor.selected = nil
             end
             if ImGui.IsItemHovered() then scan.hovered = index end
             style.tooltip(about.tooltip)
@@ -254,6 +265,7 @@ local function drawScan()
     ImGui.SameLine()
     if ImGui.Button(IconGlyphs.CloseBoxMultipleOutline .. " Reject all##navmeshScan") then scan.rejectAll() end
     style.tooltip("Reject everything on the list.")
+    style.sectionHeaderEnd()
 end
 
 ---The tools, and what is shown while drawing.
@@ -279,9 +291,6 @@ local function drawTools()
 
     style.styledTextWrapped(hint, style.mutedColor)
     drawToolStatus(navmeshEditor.tool)
-    if navmeshEditor.tool == navmeshEditor.tools.scan then
-        drawScan()
-    end
 
     ImGui.Spacing()
     local view = toggleRow({
@@ -524,6 +533,7 @@ function navmeshUI.draw()
     navmeshEditor.tabShown()
     drawEdit()
     drawTools()
+    drawScan()
     drawFile()
     drawList()
     drawLegend()
