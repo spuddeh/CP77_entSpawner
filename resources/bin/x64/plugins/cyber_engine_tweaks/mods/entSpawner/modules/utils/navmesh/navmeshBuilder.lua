@@ -101,7 +101,7 @@ end
 
 ---Builds tiles from a navmesh document and swaps them into the live navmesh in place of the last
 ---build's.
----@param document { shapes: navmeshShape[], links: navmeshLinkData[] }
+---@param document { shapes: navmeshShape[], links: navmeshLinkData[], names: table<table, string>? }
 ---@return navmeshBuildResult
 function navmeshBuilder.build(document)
     -- The plugin reads shapes as one flat list: for each, its corner count, cut-out, surface area
@@ -110,7 +110,7 @@ function navmeshBuilder.build(document)
     local skipped = {}
 
     for index, shape in ipairs(document.shapes) do
-        local name = shape.name or string.format("%s %d", shape.kind == "cut" and "Cut-out" or "Floor", index)
+        local name = document.names and document.names[shape] or string.format("%s %d", shape.kind == "cut" and "Cut-out" or "Floor", index)
         if shape.off then
             -- Left out on purpose.
         elseif #shape.points < 3 then
@@ -314,15 +314,10 @@ end
 
 ---Works out what an export writes for some navmesh, wherever the player is. Nothing that is loaded
 ---changes.
----@param list navmeshProjectData[] One for each project that is exported.
+---@param all navmeshProjectData Of every project that is exported.
 ---@return table? navmesh Nil when there is none.
 ---@return string[] problems What could not be exported, a line each.
-function navmeshBuilder.export(list)
-    local all = { name = "World Builder", shapes = {}, links = {} }
-    for _, from in ipairs(list) do
-        for _, shape in ipairs(from.shapes or {}) do all.shapes[#all.shapes + 1] = shape end
-        for _, link in ipairs(from.links or {}) do all.links[#all.links + 1] = link end
-    end
+function navmeshBuilder.export(all)
     if #all.shapes == 0 and #all.links == 0 then return nil, {} end
     if not navmeshBuilder.available() then
         return nil, { "The WorldBuilderNavmesh plugin is not loaded. It needs RED4ext and game version 2.5." }

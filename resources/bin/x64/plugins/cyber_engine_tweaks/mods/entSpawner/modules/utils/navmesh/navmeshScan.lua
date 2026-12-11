@@ -40,10 +40,12 @@ local FRAME_BUDGET = 0.01
 -- A suggestion this close (metres) to a rejected one of its kind is the same one.
 local SAME_SPOT = { floor = 3, cut = 1.5, door = 1 }
 
--- Where the last scan was made, and for which opening of which project.
-local centre, fileName = nil, nil
--- Which scan this is, so that an undo does not bring back another's suggestions.
-local scanId = 0
+-- Where the last scan was made.
+local centre = nil
+-- What was accepted: each suggestion, and a shape or link it was made into. Then those undone since.
+local accepted, undone = {}, {}
+-- The navmesh as those were last compared with it.
+local comparedRevision = -1
 
 local function isRejected(item)
     for _, entry in ipairs(document.rejected) do
@@ -83,11 +85,9 @@ end
 
 ---Starts a scan round the player, in place of the last one's suggestions.
 function navmeshScan.start()
-    fileName = document.opened
-
     local position = GetPlayer():GetWorldPosition()
     centre = { x = position.x, y = position.y, z = position.z }
-    scanId = scanId + 1
+    accepted, undone = {}, {}
     navmeshScan.placed = true
 
     measure.start(centre, settings.navmeshScanReach, settings.navmeshScanMinHeight)
@@ -101,7 +101,7 @@ end
 ---Stops a scan and forgets its suggestions.
 function navmeshScan.cancel()
     measure.stop()
-    centre = nil
+    centre, accepted, undone = nil, {}, {}
     navmeshScan.placed = false
     navmeshScan.running = false
     navmeshScan.suggestions = {}
@@ -127,11 +127,47 @@ function navmeshScan.ring(share)
     return points
 end
 
+---Puts a suggestion back on the list when what it was made into is gone, and takes it off again when
+---that is back.
+local function followUndo()
+    for index = #accepted, 1, -1 do
+        local entry = accepted[index]
+        local element = document.elementOf(entry.object)
+        if element and not element.parent then
+            undone[#undone + 1] = table.remove(accepted, index)
+            local listed = false
+            for _, other in ipairs(navmeshScan.suggestions) do listed = listed or other == entry.item end
+            if not listed then table.insert(navmeshScan.suggestions, entry.item) end
+            describe()
+        end
+    end
+
+    local function first(object) return object.points and object.points[1] or object.from end
+    for index = #undone, 1, -1 do
+        local entry = undone[index]
+        local was = first(entry.object)
+        for _, list in ipairs({ document.shapes, document.links }) do
+            for _, object in ipairs(list) do
+                local is = first(object)
+                if undone[index] == entry and is.x == was.x and is.y == was.y and is.z == was.z then
+                    entry.object = object
+                    accepted[#accepted + 1] = table.remove(undone, index)
+                    for place = #navmeshScan.suggestions, 1, -1 do
+                        if navmeshScan.suggestions[place] == entry.item then table.remove(navmeshScan.suggestions, place) end
+                    end
+                    navmeshScan.selected = nil
+                    describe()
+                end
+            end
+        end
+    end
+end
+
 ---Called every frame in the world.
 function navmeshScan.tick()
-    if fileName ~= document.opened then
-        navmeshScan.cancel()
-        fileName = document.opened
+    if comparedRevision ~= document.revision then
+        comparedRevision = document.revision
+        followUndo()
     end
     if not navmeshScan.running then return end
 
@@ -146,7 +182,7 @@ local function take(index)
     return item
 end
 
----Puts a suggestion into the open file.
+---Makes a suggestion into navmesh.
 ---@param index integer
 function navmeshScan.accept(index)
     if not navmeshScan.suggestions[index] then return end
@@ -155,6 +191,7 @@ function navmeshScan.accept(index)
     local function shape(kind, points, shrink, gameTile, surface)
         local at = document.addShape(kind, points, surface or 3, shrink)
         document.shapes[at].gameTile = gameTile
+        accepted[#accepted + 1] = { item = item, object = document.shapes[at] }
     end
 
     -- A suggestion's outline has a person's width in it already.
@@ -162,7 +199,7 @@ function navmeshScan.accept(index)
     for _, cut in ipairs(item.cuts or {}) do
         if item.kind == "cut" then shape("cut", cut.points, false, true) else shape("cut", cut.points, false, false) end
     end
-    if item.door then doors.add(item.door) end
+    if item.door then accepted[#accepted + 1] = { item = item, object = document.links[(doors.add(item.door))] } end
     describe()
 end
 
@@ -183,26 +220,9 @@ function navmeshScan.rejectAll()
     while #navmeshScan.suggestions > 0 do navmeshScan.reject(1) end
 end
 
----What an undo needs to put the suggestions back.
-function navmeshScan.capture()
-    local list = {}
-    for index, item in ipairs(navmeshScan.suggestions) do list[index] = item end
-    return { id = scanId, list = list }
-end
-
----Puts captured suggestions back, when they are this scan's.
-function navmeshScan.restore(captured)
-    if captured.id ~= scanId or not navmeshScan.placed or navmeshScan.running then return end
-    navmeshScan.suggestions = {}
-    for index, item in ipairs(captured.list) do navmeshScan.suggestions[index] = item end
-    navmeshScan.selected = nil
-    describe()
-end
-
----Forgets every rejection in the open file: the next scan suggests them again.
+---Forgets every rejection: the next scan suggests them again.
 function navmeshScan.forgetRejected()
-    document.rejected = {}
-    document.note()
+    document.forgetRejected()
 end
 
 ---For checks from the console.

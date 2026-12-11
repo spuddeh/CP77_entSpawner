@@ -880,11 +880,26 @@ local function collectPinnedHierarchyEntries(rootEntry)
 end
 
 local function hotkeyRunCondition()
+    if editor.isViewportToolBusy() then return false end
+
     return input.context.spawned.hovered
         or input.context.spawned.focused
         or input.context.hierarchy.hovered
         or input.context.hierarchy.focused
-        or (editor.active and not editor.hasViewportTool() and (input.context.viewport.hovered or input.context.viewport.focused))
+        or ((editor.active or editor.hasViewportTool()) and (input.context.viewport.hovered or input.context.viewport.focused))
+end
+
+---The same, for keys that change what is selected. The Navmesh tab only lists navmesh and groups, so
+---anything else that is selected is out of sight there.
+---@return boolean
+local function selectionHotkeyCondition()
+    if not hotkeyRunCondition() then return false end
+    if not editor.hasViewportTool() then return true end
+
+    for _, entry in ipairs(spawnedUI.selectedPaths) do
+        if not entry.ref.isNavmesh and not utils.isA(entry.ref, "positionableGroup") then return false end
+    end
+    return true
 end
 
 ---@return boolean
@@ -1133,7 +1148,7 @@ function spawnedUI.registerHotkeys()
         if hasActiveNameEdit() then return end
 
         for _, entry in pairs(spawnedUI.paths) do
-            if not entry.ref:isLocked() then
+            if not entry.ref:isLocked() and (entry.ref.isNavmesh or not editor.hasViewportTool()) then
                 entry.ref:setSelected(true)
             end
         end
@@ -1148,7 +1163,7 @@ function spawnedUI.registerHotkeys()
         if #spawnedUI.selectedPaths == 0 or hasActiveNameEdit() then return end
 
         spawnedUI.clipboard = spawnedUI.copy(true)
-    end, hotkeyRunCondition)
+    end, selectionHotkeyCondition)
     input.registerImGuiHotkey({ ImGuiKey.V, ImGuiKey.LeftCtrl }, function()
         if not hasValidClipboardElements(spawnedUI.clipboard) or hasActiveNameEdit() then return end
 
@@ -1164,7 +1179,7 @@ function spawnedUI.registerHotkeys()
         if #spawnedUI.selectedPaths == 0 then return end
 
         spawnedUI.cut(true)
-    end, hotkeyRunCondition)
+    end, selectionHotkeyCondition)
     input.registerImGuiHotkey({ ImGuiKey.Delete }, function()
         if #spawnedUI.selectedPaths == 0 or hasActiveNameEdit() then return end
 
@@ -1173,35 +1188,35 @@ function spawnedUI.registerHotkeys()
         for _, entry in ipairs(roots) do
             entry.ref:remove()
         end
-    end, hotkeyRunCondition)
+    end, selectionHotkeyCondition)
     input.registerImGuiHotkey({ ImGuiKey.D, ImGuiKey.LeftCtrl }, function()
         if hasActiveNameEdit() then return end
         if #spawnedUI.selectedPaths == 0 then return end
 
         local data = spawnedUI.copy(true)
         history.addAction(history.getInsert(spawnedUI.paste(data, spawnedUI.selectedPaths[1].ref)))
-    end, hotkeyRunCondition)
+    end, selectionHotkeyCondition)
     input.registerImGuiHotkey({ ImGuiKey.G, ImGuiKey.LeftCtrl }, function()
         if hasActiveNameEdit() then return end
         if #spawnedUI.selectedPaths == 0 then return end
 
         spawnedUI.moveToNewGroup(true)
-    end, hotkeyRunCondition)
+    end, selectionHotkeyCondition)
 
     -- These remain available throughout the Spawned interface, including the properties panel.
     input.registerImGuiHotkey({ ImGuiKey.Backspace }, function()
         if #spawnedUI.selectedPaths == 0 or hasActiveNameEdit() then return end
         if ImGui.IsKeyDown(ImGuiKey.LeftCtrl) or ImGui.IsKeyDown(ImGuiKey.RightCtrl) then return end
         spawnedUI.moveToParent(true)
-    end, hotkeyRunCondition)
+    end, selectionHotkeyCondition)
     input.registerImGuiHotkey({ ImGuiKey.Backspace, ImGuiKey.LeftCtrl }, function()
         if #spawnedUI.selectedPaths == 0 or hasActiveNameEdit() then return end
         spawnedUI.moveToRoot(true)
-    end, hotkeyRunCondition)
+    end, selectionHotkeyCondition)
     input.registerImGuiHotkey({ ImGuiKey.Backspace, ImGuiKey.RightCtrl }, function()
         if #spawnedUI.selectedPaths == 0 or hasActiveNameEdit() then return end
         spawnedUI.moveToRoot(true)
-    end, hotkeyRunCondition)
+    end, selectionHotkeyCondition)
     input.registerImGuiHotkey({ ImGuiKey.Escape }, function()
         if hasActiveNameEdit() then return end
         if spawnedUI.hierarchyPickRequest then
@@ -1236,7 +1251,7 @@ function spawnedUI.registerHotkeys()
                 end
             end
         })
-    end, hotkeyRunCondition)
+    end, selectionHotkeyCondition)
 
     input.registerImGuiHotkey({ ImGuiKey.E, ImGuiKey.LeftCtrl }, function ()
         if hasActiveNameEdit() then return end
@@ -1249,7 +1264,7 @@ function spawnedUI.registerHotkeys()
         else
             spawnedUI.selectedPaths[1].ref:dropToSurface(false, Vector4.new(0, 0, -1, 0))
         end
-    end, hotkeyRunCondition)
+    end, selectionHotkeyCondition)
 
     input.registerImGuiHotkey({ ImGuiKey.N, ImGuiKey.LeftCtrl }, function ()
         if hasActiveNameEdit() then return end
@@ -1278,7 +1293,7 @@ function spawnedUI.registerHotkeys()
             icon = IconGlyphs.Group
         end
         spawnedUI.spawner.baseUI.spawnUI.prefabsUI.addNewItem(spawnedUI.selectedPaths[1].ref:serialize(), spawnedUI.selectedPaths[1].ref.name, icon)
-    end, hotkeyRunCondition)
+    end, selectionHotkeyCondition)
 
     -- Open context menu for selected from editor mode
     input.registerMouseAction(ImGuiMouseButton.Right, function()
@@ -1317,7 +1332,7 @@ end
 ---@protected
 ---@param element element The element that was clicked on with range select active
 function spawnedUI.handleRangeSelect(element)
-    local paths = spawnedUI.filter ~= "" and spawnedUI.filteredPaths or spawnedUI.paths
+    local paths = spawnedUI.rangeEntries or (spawnedUI.filter ~= "" and spawnedUI.filteredPaths or spawnedUI.paths)
     local firstSelected = spawnedUI.selectedPaths[1]
     local anchor = firstSelected and firstSelected.ref or nil
 

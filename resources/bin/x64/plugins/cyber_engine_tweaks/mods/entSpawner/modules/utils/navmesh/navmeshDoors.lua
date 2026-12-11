@@ -116,9 +116,9 @@ local function linkId(nodeRef)
     return (tostring(FNV1a64(parent .. "/offMeshConnection")):gsub("ULL$", ""))
 end
 
----Adds a door's link to the open file.
+---Adds a door's link.
 ---@param layout navmeshDoorLayout
----@return integer index The link's index in the file.
+---@return integer index The link's index in the document.
 ---@return string text What was done.
 function navmeshDoors.add(layout)
     local function copy(point) return { x = point.x, y = point.y, z = point.z } end
@@ -146,7 +146,6 @@ function navmeshDoors.add(layout)
             and "Another door's link has the same id, because the two doors' NodeRefs share everything but the last part. Each would switch both links: put each door under its own name in its NodeRef."
             or "The link is tied to this door: locking the door closes it.")
     end
-    document.touch()
 
     return index, table.concat(notes, " ")
 end
