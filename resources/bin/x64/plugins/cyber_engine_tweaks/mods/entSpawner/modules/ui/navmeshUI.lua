@@ -188,7 +188,7 @@ local function drawScan()
         settings.navmeshScanReach = math.max(5, math.min(reach, 25))
         settings.save()
     end
-    style.tooltip("How far round V the scan looks.")
+    style.tooltip("How far round V the scan looks. It sees collision, and the meshes of any project loaded in World Builder whether they have collision or not.")
 
     ImGui.SameLine()
     ImGui.BeginDisabled(scan.running)

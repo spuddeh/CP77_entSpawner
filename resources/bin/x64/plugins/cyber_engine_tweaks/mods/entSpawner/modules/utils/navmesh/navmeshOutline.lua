@@ -408,6 +408,130 @@ local function simplifyLoop(loop, tolerance)
     return out
 end
 
+---The outlines of a group of cells, as grid corners. Cells that only meet at a corner are dropped.
+---@param cells table<integer, { i: integer, j: integer }>
+---@return table[] loops Each `{ points = { {i, j}, ... }, area = cells }`: the area of a hole is negative.
+function navmeshOutline.loops(cells)
+    local label, owned = {}, {}
+    for k in pairs(cells) do label[k] = 1 end
+    removePinches(cells, label)
+    for k in pairs(label) do owned[k] = cells[k] end
+
+    local loops = trace(owned, function(i, j) return label[key(i, j)] end, 1)
+    for _, loop in ipairs(loops) do loop.area = loopArea(loop.points) end
+    return loops
+end
+
+---The first two sides of a closed outline that cross, by their first corners. Nil when none do.
+local function crossing(points)
+    local function side(a, b, c) return (b[1] - a[1]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[1] - a[1]) end
+
+    local n = #points
+    for p = 1, n do
+        local a, b = points[p], points[p % n + 1]
+        for q = p + 2, n do
+            if not (p == 1 and q == n) then
+                local c, d = points[q], points[q % n + 1]
+                if side(a, b, c) * side(a, b, d) <= 0 and side(c, d, a) * side(c, d, b) <= 0 then return p, q end
+            end
+        end
+    end
+    return nil
+end
+
+---Turns a stepped outline into straight sides at whatever angle they run. The corners are found
+---first, then a line is laid along the steps of each side, and the sides meet where the lines do.
+---@param points table[] Grid corners, one step apart, closed implicitly.
+---@param tolerance number How far (in cells) a step may be off its side.
+---@return table[] points
+function navmeshOutline.fit(points, tolerance)
+    local n = #points
+    if n < 4 then return points end
+
+    -- The point furthest from the middle is sure to be a corner.
+    local mx, my = 0, 0
+    for _, point in ipairs(points) do mx, my = mx + point[1] / n, my + point[2] / n end
+    local start, best = 1, -1
+    for index, point in ipairs(points) do
+        local distance = (point[1] - mx) ^ 2 + (point[2] - my) ^ 2
+        if distance > best then start, best = index, distance end
+    end
+
+    local ring, at = {}, {}
+    for index = 0, n - 1 do
+        local point = points[(start - 1 + index) % n + 1]
+        ring[#ring + 1] = point
+        at[point] = index + 1
+    end
+    ring[n + 1] = ring[1]
+
+    local corners = simplifyRing(ring, tolerance)
+    table.remove(corners)
+    local count = #corners
+    if count < 3 then return points end
+
+    -- A line along each side: a point on it and its direction.
+    local lines = {}
+    for c, corner in ipairs(corners) do
+        local first = at[corner]
+        local last = c < count and at[corners[c + 1]] or n + 1
+        local a, b = ring[first], ring[last]
+        local line = { (a[1] + b[1]) / 2, (a[2] + b[2]) / 2, b[1] - a[1], b[2] - a[2] }
+        local steps = last - first
+        if steps >= 4 then
+            local sx, sy = 0, 0
+            for s = first, last - 1 do
+                sx = sx + (ring[s][1] + ring[s + 1][1]) / 2 / steps
+                sy = sy + (ring[s][2] + ring[s + 1][2]) / 2 / steps
+            end
+            local xx, xy, yy = 0, 0, 0
+            for s = first, last - 1 do
+                local dx = (ring[s][1] + ring[s + 1][1]) / 2 - sx
+                local dy = (ring[s][2] + ring[s + 1][2]) / 2 - sy
+                xx, xy, yy = xx + dx * dx, xy + dx * dy, yy + dy * dy
+            end
+            local angle = math.atan2(2 * xy, xx - yy) / 2
+            line = { sx, sy, math.cos(angle), math.sin(angle) }
+        end
+        local length = math.sqrt(line[3] ^ 2 + line[4] ^ 2)
+        line[3], line[4] = line[3] / length, line[4] / length
+        lines[c] = line
+    end
+
+    local out = {}
+    for c, corner in ipairs(corners) do
+        local p, q = lines[(c - 2) % count + 1], lines[c]
+        local turn = p[3] * q[4] - p[4] * q[3]
+        local point = corner
+        if math.abs(turn) > 0.26 then
+            local t = ((q[1] - p[1]) * q[4] - (q[2] - p[2]) * q[3]) / turn
+            local meet = { p[1] + p[3] * t, p[2] + p[4] * t }
+            if (meet[1] - corner[1]) ^ 2 + (meet[2] - corner[2]) ^ 2 <= (3 * tolerance) ^ 2 then point = meet end
+        end
+        out[c] = point
+    end
+
+    -- Where sides came to cross, the corners they run between go back to where they were.
+    for _ = 1, count do
+        local p, q = crossing(out)
+        if not p then break end
+        for _, c in ipairs({ p, p % count + 1, q, q % count + 1 }) do out[c] = corners[c] end
+    end
+
+    -- Sides too short to be anything but a measuring step are dropped.
+    local shut = {}
+    for c = 1, count do shut[c] = out[c] end
+    shut[count + 1] = out[1]
+    local neat = simplifyRing(shut, tolerance / 2)
+    table.remove(neat)
+
+    for _, candidate in ipairs({ neat, out }) do
+        local before, after = math.abs(loopArea(points)), math.abs(loopArea(candidate))
+        if #candidate >= 3 and after >= 0.6 * before and after <= 1.5 * before and not crossing(candidate) then return candidate end
+    end
+    return corners
+end
+
 ---@class navmeshOutlineOptions
 ---@field step number Side of a cell, metres.
 ---@field originX number
