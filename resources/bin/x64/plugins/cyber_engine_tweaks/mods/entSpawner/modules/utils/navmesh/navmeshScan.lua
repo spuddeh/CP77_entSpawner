@@ -58,6 +58,12 @@ local MOVER_REACH = { vehicle = 4, person = 1 }
 local NAV_TOP, NAV_HEIGHTS = 1.5, { 0.85, 1.2 }
 -- Navmesh lies up to this far (metres) above the floor under it.
 local NAV_LIFT = 0.4
+-- The low parts of a thing count with it from this height (metres) up, when some of it is as high
+-- as what counts and no more than this many fine cells from navmesh.
+local LOW_PART, TALL_REACH = 0.14, 2
+-- They reach no further than this many fine cells from it, and only when this many fine cells of
+-- it are there to bring them: past that it is the ground that rises.
+local LOW_REACH, TALL_CELLS = 4, 6
 -- Lower than this (metres) there is no telling a thing from the floor.
 local LEAST_HEIGHT = 0.05
 -- Two neighbouring cells of one navmesh differ in height by less than this, metres.
@@ -318,7 +324,7 @@ local function testSolid(solid)
     for i = math.max(i0, -s.radius), math.min(i1, s.radius) do
         for j = math.max(j0, -s.radius), math.min(j1, s.radius) do
             local cell = s.nav[key(i, j)]
-            if cell and z1 > cell.z + cell.low + s.minHeight and z0 < cell.z + NAV_TOP then
+            if cell and z1 > cell.z + cell.low + s.lowPart and z0 < cell.z + NAV_TOP then
                 under[#under + 1] = cell
                 low, high = math.min(low, cell.z + cell.low), math.max(high, cell.z)
             end
@@ -326,10 +332,11 @@ local function testSolid(solid)
     end
     if #under == 0 then return end
 
+    local all = solids.slice(solid, low + s.lowPart, high + NAV_TOP)
+    if not all then return end
     local hull = solids.slice(solid, low + s.minHeight, high + NAV_TOP)
-    if not hull then return end
-    s.hulls[#s.hulls + 1] = { hull = hull, x0 = x0, x1 = x1, y0 = y0, y1 = y1 }
-    for _, cell in ipairs(under) do
+    s.hulls[#s.hulls + 1] = { hull = hull, all = all, x0 = x0, x1 = x1, y0 = y0, y1 = y1 }
+    for _, cell in ipairs(hull and under or {}) do
         if solids.inside(hull, s.ox + cell.i * STEP, s.oy + cell.j * STEP, SOLID_MARGIN) then
             s.blocked[key(cell.i, cell.j)] = cell
         end
@@ -388,8 +395,11 @@ local function trimFine()
         for i = math.floor((item.x0 - s.ox) / FINE_STEP), math.ceil((item.x1 - s.ox) / FINE_STEP) do
             for j = math.floor((item.y0 - s.oy) / FINE_STEP), math.ceil((item.y1 - s.oy) / FINE_STEP) do
                 local k = key(i, j)
-                if s.fine[k] and solids.inside(item.hull, s.ox + i * FINE_STEP, s.oy + j * FINE_STEP, FINE_MARGIN) then
+                local x, y = s.ox + i * FINE_STEP, s.oy + j * FINE_STEP
+                if s.fine[k] and item.hull and solids.inside(item.hull, x, y, FINE_MARGIN) then
                     s.marks[k] = s.fine[k]
+                elseif s.fine[k] and solids.inside(item.all, x, y, FINE_MARGIN) then
+                    s.lows[k] = s.fine[k]
                 end
             end
         end
@@ -402,8 +412,9 @@ local function testFine(cell)
     local x, y = s.ox + cell.i * FINE_STEP, s.oy + cell.j * FINE_STEP
     local k = key(cell.i, cell.j)
 
-    if not s.marks[k] and cast(x, y, cell.z + NAV_TOP, x, y, cell.z + cell.low + s.minHeight) then
-        s.marks[k] = cell
+    if not s.marks[k] then
+        local hit = cast(x, y, cell.z + NAV_TOP, x, y, cell.z + cell.low + s.lowPart)
+        if hit then (hit.z > cell.z + cell.low + s.minHeight and s.marks or s.lows)[k] = cell end
     end
     for n = 1, 2 do
         local ok = key(cell.i + SIDES[n][1], cell.j + SIDES[n][2])
@@ -416,6 +427,72 @@ local function testFine(cell)
                     break
                 end
             end
+        end
+    end
+end
+
+---Splits cells into groups that touch.
+---@param diagonal boolean Cells that only touch at a corner count.
+---@return table[] groups Each a list of keys.
+local function groupsOf(cells, diagonal)
+    local seen, groups, order = {}, {}, {}
+    for k in pairs(cells) do order[#order + 1] = k end
+    table.sort(order)
+
+    for _, first in ipairs(order) do
+        if not seen[first] then
+            local group = { first }
+            seen[first] = true
+            local head = 1
+            while group[head] do
+                local cell = cells[group[head]]
+                head = head + 1
+                for di = -1, 1 do
+                    for dj = -1, 1 do
+                        local k = key(cell.i + di, cell.j + dj)
+                        if (diagonal or di == 0 or dj == 0) and cells[k] and not seen[k] then
+                            seen[k] = true
+                            group[#group + 1] = k
+                        end
+                    end
+                end
+            end
+            groups[#groups + 1] = group
+        end
+    end
+
+    return groups
+end
+
+---Adds the low parts joined to what is blocked, such as the pallet under a stack of crates.
+local function addLowParts()
+    local s = state
+    local tall = {}
+    for k, cell in pairs(s.marks) do
+        for di = -TALL_REACH, TALL_REACH do
+            for dj = -TALL_REACH, TALL_REACH do
+                local other = s.fine[key(cell.i + di, cell.j + dj)]
+                -- A wall the game's navmesh already keeps clear of brings nothing with it.
+                if other and other.nav then tall[k] = cell end
+            end
+        end
+    end
+
+    for _, group in ipairs(groupsOf(tall, true)) do
+        local edge = #group >= TALL_CELLS and group or {}
+        for _ = 1, LOW_REACH do
+            local ring = {}
+            for _, k in ipairs(edge) do
+                local cell = s.fine[k]
+                for _, side in ipairs(SIDES) do
+                    local nk = key(cell.i + side[1], cell.j + side[2])
+                    if s.lows[nk] and not s.marks[nk] then
+                        s.marks[nk] = s.lows[nk]
+                        ring[#ring + 1] = nk
+                    end
+                end
+            end
+            edge = ring
         end
     end
 end
@@ -497,45 +574,15 @@ local STAGES = {
     -- What stands on it, for the outline.
     function(s)
         local cell = s.fineList[s.fineHead]
-        if not cell then return true end
+        if not cell then
+            addLowParts()
+            return true
+        end
         s.fineHead = s.fineHead + 1
         testFine(cell)
         return false
     end
 }
-
----Splits cells into groups that touch.
----@param diagonal boolean Cells that only touch at a corner count.
----@return table[] groups Each a list of keys.
-local function groupsOf(cells, diagonal)
-    local seen, groups, order = {}, {}, {}
-    for k in pairs(cells) do order[#order + 1] = k end
-    table.sort(order)
-
-    for _, first in ipairs(order) do
-        if not seen[first] then
-            local group = { first }
-            seen[first] = true
-            local head = 1
-            while group[head] do
-                local cell = cells[group[head]]
-                head = head + 1
-                for di = -1, 1 do
-                    for dj = -1, 1 do
-                        local k = key(cell.i + di, cell.j + dj)
-                        if (diagonal or di == 0 or dj == 0) and cells[k] and not seen[k] then
-                            seen[k] = true
-                            group[#group + 1] = k
-                        end
-                    end
-                end
-            end
-            groups[#groups + 1] = group
-        end
-    end
-
-    return groups
-end
 
 ---The cell of a group nearest its middle, as a point.
 local function middleOf(cells, group, step)
@@ -815,7 +862,8 @@ function navmeshScan.start()
     state = { ox = position.x, oy = position.y, oz = position.z, radius = math.floor(reach / STEP),
         stage = 1, cells = {}, edges = {}, queue = {}, head = 1, doors = {}, movers = {},
         seed = 0, nav = {}, navQueue = {}, navHead = 1, topHead = 1, testHead = 1, blocked = {}, minHeight = math.max(settings.navmeshScanMinHeight, LEAST_HEIGHT),
-        solidHead = 1, hulls = {}, fine = {}, fineList = {}, fineHead = 1, probeHead = 1, marks = {} }
+        solidHead = 1, hulls = {}, fine = {}, fineList = {}, fineHead = 1, probeHead = 1, marks = {}, lows = {} }
+    state.lowPart = math.min(LOW_PART, state.minHeight)
     solids.ask(position.x, position.y, reach)
     state.movers = moversAround(reach + 10)
     for _, entity in ipairs(doors.around(reach + 2)) do
@@ -847,19 +895,19 @@ end
 -- Sides of the ring that shows how far a scan looks.
 local RING_SIDES = 96
 
----The ring a scan looks inside, flat at the player's feet: round the last scan, or round the
----player before the first.
----@return table middle { x, y, z }
+---A flat ring at the player's feet: round the last scan, or round the player before the first.
+---@param share number Its size, as a share of how far the scan looks.
 ---@return table[] points
-function navmeshScan.ring()
+function navmeshScan.ring(share)
     local middle = centre or GetPlayer():GetWorldPosition()
+    local radius = settings.navmeshScanReach * share
     local points = {}
     for side = 1, RING_SIDES do
         local angle = 2 * math.pi * side / RING_SIDES
-        points[side] = { x = middle.x + settings.navmeshScanReach * math.cos(angle), y = middle.y + settings.navmeshScanReach * math.sin(angle), z = middle.z }
+        points[side] = { x = middle.x + radius * math.cos(angle), y = middle.y + radius * math.sin(angle), z = middle.z }
     end
 
-    return middle, points
+    return points
 end
 
 ---Whether it is time for a scan: the player has stopped somewhere away from the last one.

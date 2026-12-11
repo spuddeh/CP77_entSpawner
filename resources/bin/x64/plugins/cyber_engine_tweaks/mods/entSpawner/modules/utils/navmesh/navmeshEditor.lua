@@ -51,8 +51,9 @@ local SHAPE_PICK_HEIGHT = 2
 
 local PENDING_COLOR = { 0, 255, 178 }
 local SELECTED_COLOR = { 255, 255, 255 }
--- The scanned area's fill goes between these strengths (0 to 255), once every this many seconds.
-local SCAN_FILL, SCAN_PULSE = { 12, 70 }, 0.9
+-- The ring that sweeps out during a scan: seconds a sweep takes, rings in its trail, and how far
+-- apart they are as a share of the scan's reach.
+local SWEEP_SECONDS, SWEEP_TRAIL, SWEEP_GAP = 1.2, 14, 0.012
 local BADGE_TEXT_COLOR = { 0, 0, 0 }
 -- A link that does nothing because an end has no navmesh in reach.
 local DEAD_LINK_COLOR = { 255, 64, 64 }
@@ -764,19 +765,17 @@ end
 local function drawScan(ctx)
     if navmeshEditor.tool ~= navmeshEditor.tools.scan then return end
 
-    -- How far the scan looks, filled and pulsing while it does.
-    local middle, ring = scan.ring()
+    -- How far the scan looks. While it does, a ring sweeps out to there with its trail fading behind.
+    overlay.lines(ctx, outline(scan.ring(1), true), PENDING_COLOR, 200, 2)
     if scan.running then
-        local fill = {}
-        for index, a in ipairs(ring) do
-            local b = ring[index % #ring + 1]
-            for _, corner in ipairs({ middle, a, b }) do
-                fill[#fill + 1], fill[#fill + 2], fill[#fill + 3] = corner.x, corner.y, corner.z + LIFT
+        local head = os.clock() / SWEEP_SECONDS % 1
+        for n = 0, SWEEP_TRAIL do
+            local share = head - n * SWEEP_GAP
+            if share > 0 then
+                overlay.lines(ctx, outline(scan.ring(share), true), PENDING_COLOR, 220 * (1 - n / (SWEEP_TRAIL + 1)) ^ 2, n == 0 and 4 or 2)
             end
         end
-        overlay.triangles(ctx, fill, PENDING_COLOR, SCAN_FILL[1] + (SCAN_FILL[2] - SCAN_FILL[1]) * (0.5 - 0.5 * math.cos(2 * math.pi * os.clock() / SCAN_PULSE)))
     end
-    overlay.lines(ctx, outline(ring, true), PENDING_COLOR, 200, scan.running and 3 or 2)
 
     for index, item in ipairs(scan.suggestions) do
         local picked = index == scan.selected or index == scan.hovered
