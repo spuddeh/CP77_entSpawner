@@ -54,6 +54,44 @@ function navmeshBuilder.onDrawnFloor(point)
     return text:find("  tool  ", 1, true) ~= nil and text:find("layer 0  ", 1, true) == nil
 end
 
+-- The surfaces people walk on, and the one a floor gets with none of them beside it.
+local WALKED, REGULAR = { [1] = true, [3] = true, [4] = true, [5] = true, [15] = true }, 3
+-- A floor's outline is looked at this often along it, and this far either side of it, in metres.
+local LOOK_STEP, LOOK_SIDES = 0.5, { -0.6, -0.3, 0.3, 0.6 }
+
+---The surface most of the navmesh along an outline has, for a floor that is to match it.
+---@param points table[]
+---@return integer area
+function navmeshBuilder.surfaceAround(points)
+    if not navmeshBuilder.available() then return REGULAR end
+
+    local counts = {}
+    for index, a in ipairs(points) do
+        local b = points[index % #points + 1]
+        local dx, dy, dz = b.x - a.x, b.y - a.y, b.z - a.z
+        local length = math.sqrt(dx * dx + dy * dy)
+        if length > 0.01 then
+            local steps = math.max(1, math.ceil(length / LOOK_STEP))
+            for step = 0, steps - 1 do
+                local t = (step + 0.5) / steps
+                for _, side in ipairs(LOOK_SIDES) do
+                    local z = a.z + dz * t
+                    local text = Game.WBNavProbe(Vector4.new(a.x + dx * t - dy / length * side, a.y + dy * t + dx / length * side, z, 1), 0)
+                    local area, height = text:match("  area (%d+)  .*  height (%-?[%d%.]+)")
+                    area = tonumber(area)
+                    if WALKED[area] and math.abs(tonumber(height) - z) <= 1 then counts[area] = (counts[area] or 0) + 1 end
+                end
+            end
+        end
+    end
+
+    local best = REGULAR
+    for area, count in pairs(counts) do
+        if count > (counts[best] or 0) then best = area end
+    end
+    return best
+end
+
 ---Whether the plugin is there to build with.
 ---@return boolean
 function navmeshBuilder.available()
@@ -73,7 +111,9 @@ function navmeshBuilder.build(document)
 
     for index, shape in ipairs(document.shapes) do
         local name = string.format("%s %d", shape.kind == "cut" and "Cut-out" or "Floor", index)
-        if #shape.points < 3 then
+        if shape.off then
+            -- Left out on purpose.
+        elseif #shape.points < 3 then
             table.insert(skipped, name .. " has fewer than three corners and was left out.")
         else
             table.insert(areas, #shape.points)
@@ -95,7 +135,9 @@ function navmeshBuilder.build(document)
     -- the others go into the tiles built from the floors.
     local gameLinks = {}
     for index, link in ipairs(document.links) do
-        if link.gameTile then
+        if link.off then
+            -- Left out on purpose.
+        elseif link.gameTile then
             table.insert(gameLinks, { index = index, link = link })
         else
             for _, value in ipairs({ link.from.x, link.from.y, link.from.z, link.to.x, link.to.y, link.to.z,
@@ -125,7 +167,7 @@ function navmeshBuilder.build(document)
     -- Cut-outs marked for it are cut out of the game's own navmesh too, before the links go in.
     local gameCuts = {}
     for _, shape in ipairs(document.shapes) do
-        if shape.kind == "cut" and shape.gameTile and #shape.points >= 3 then
+        if shape.kind == "cut" and shape.gameTile and not shape.off and #shape.points >= 3 then
             table.insert(gameCuts, #shape.points)
             table.insert(gameCuts, shape.shrink and 1 or 0)
             for _, point in ipairs(shape.points) do
@@ -213,7 +255,7 @@ function navmeshBuilder.getExportData()
     local linkData = {}
     local document = require("modules/utils/navmesh/navmeshDocument")
     for _, link in ipairs(document.links) do
-        if link.gameTile and (link.tags or link.smartObject) then
+        if link.gameTile and not link.off and (link.tags or link.smartObject) then
             linkData[navmeshBuilder.linkId(link)] = {
                 tags = link.tags or {}, smartObject = link.smartObject, linkType = link.linkType,
                 trajectory = link.trajectory, node = link.node

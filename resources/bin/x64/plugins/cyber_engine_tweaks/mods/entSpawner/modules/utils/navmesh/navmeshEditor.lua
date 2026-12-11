@@ -15,6 +15,9 @@ local viewer = require("modules/utils/navmesh/navmeshViewer")
 local walkTest = require("modules/utils/navmesh/navmeshWalkTest")
 local jumps = require("modules/utils/navmesh/navmeshJumps")
 local settings = require("modules/utils/core/settings")
+local utils = require("modules/utils/core/utils")
+local history = require("modules/utils/project/history")
+local saveState = require("modules/utils/project/saveState")
 
 local navmeshEditor = {}
 
@@ -33,15 +36,24 @@ navmeshEditor.pending = {}
 ---The first end of the link being drawn.
 ---@type table?
 navmeshEditor.linkStart = nil
----What is selected: `{ shape = index, point = index? }` or `{ link = index, endName = "from"|"to"? }`.
----@type table?
-navmeshEditor.selected = nil
+---What is selected: the object of each item (see `navmeshDocument.items`), in the order picked.
+---@type table[]
+navmeshEditor.selection = {}
+---Set when the list should scroll to what was selected in the world.
+navmeshEditor.scrollToSelected = false
+---What is being edited: its `object`, and what it was before. Nil when nothing is.
+---@type { object: table, kept: table[] }?
+navmeshEditor.editing = nil
 ---The world point under the cursor, nil off the viewport or over nothing.
 ---@type table?
 navmeshEditor.cursor = nil
 
 -- A corner or link end within this many pixels of the cursor is the one clicked.
-local HANDLE_PICK_PIXELS = 12
+local HANDLE_PICK_PIXELS = 20
+-- The same for what is being edited, where nothing else can be clicked, and for its sides.
+local EDIT_HANDLE_PIXELS, EDIT_SIDE_PIXELS = 40, 18
+-- A handle grabbed this near (metres) the cursor's point keeps its distance from it, so it does not jump.
+local GRAB_OFFSET = 1.5
 -- Shapes are drawn this far above their points, so they do not sink into the ground they follow.
 local LIFT = 0.05
 -- Seconds between rebuilds while a corner is being dragged.
@@ -98,15 +110,15 @@ end
 ---The tools in the order the Navmesh tab lists them, with what each one's clicks do.
 navmeshEditor.toolList = {
     { id = "scan", icon = "Radar", label = "Scan",
-      hint = "Looks once round V for missing floor, navmesh with something solid on it, and doors with no link, then goes to Edit." },
+      hint = "Finds missing floor, navmesh with something solid on it, and doors with no link, inside the ring round V." },
     { id = "door", icon = "DoorOpen", label = "Door",
-      hint = "Click a door. It gets the link the game gives its own doors, in the middle of the doorway, so NPCs can walk through and the door opens for them. Right click removes the last one." },
+      hint = "Click a door. It gets the link the game gives its own doors, in the middle of the doorway, so NPCs can walk through and the door opens for them." },
     { id = "ladder", icon = "Ladder", label = "Ladder",
-      hint = "Click the ground where an NPC stands to start climbing, facing the ladder, then the floor at the top where it steps off. It places the game's two ladder links: one up, one down. Right click undoes the first click, or removes the last ladder." },
+      hint = "Click the ground where an NPC stands to start climbing, facing the ladder, then the floor at the top where it steps off. It places the game's two ladder links: one up, one down. Right click undoes the first click." },
     { id = "climb", icon = "StairsUp", label = "Climb",
-      hint = "Click the ground below a ledge, then the floor on top of it. NPCs can then climb up it and drop down: up to 3.4 m up, and 6 m down. Right click undoes the first click, or removes the last climb." },
+      hint = "Click the ground below a ledge, then the floor on top of it. NPCs can then climb up it and drop down: up to 3.4 m up, and 6 m down. Right click undoes the first click." },
     { id = "vault", icon = "DebugStepOver", label = "Vault",
-      hint = "Click the ground on one side of a barrier, then the other. NPCs can then jump over it both ways. It suits barriers about 1.1 m high. Right click undoes the first click, or removes the last vault." },
+      hint = "Click the ground on one side of a barrier, then the other. NPCs can then jump over it both ways. It suits barriers about 1.1 m high. Right click undoes the first click." },
     { id = "floor", icon = "VectorPolygon", label = "Floor",
       hint = "Click the corners of a floor. Right click undoes the last corner. Enter, or a click on the first corner, finishes." },
     { id = "cut", icon = "ContentCut", label = "Cut-out",
@@ -114,14 +126,17 @@ navmeshEditor.toolList = {
     { id = "link", icon = "TransitConnectionVariant", label = "Link",
       hint = "Click where the link starts, then where it ends: either side of a doorway, the top and bottom of a ladder or a drop. Right click undoes the first click." },
     { id = "walk", icon = "Walk", label = "Test walk",
-      hint = "Click where an NPC should start, then where it should go. It is spawned, sent, watched and removed, and you are told whether it got there. A drone is sent along the Drones floor over the two clicks. Right click stops the test or clears the first click." },
-    { id = "select", icon = "CursorDefault", label = "Edit",
-      hint = "Click a shape, a corner or a link end. Drag a corner to move it. Delete removes it. Right click clears the selection. Click a suggestion of the scan, then Enter accepts it and Delete rejects it." }
+      hint = "Click where an NPC should start, then where it should go. It is spawned, sent, watched and removed, and you are told whether it got there. A drone is sent along the Drones floor over the two clicks. Right click stops the test or clears the first click." }
 }
 
-local dragging = false
--- The ImGui frame the Navmesh tab was last drawn on.
-local tabFrame = -2
+-- What the mouse is dragging: the `points` that move and how far each is from the cursor.
+local grab = nil
+-- What of the item being edited the cursor is on: `{ point = table }`, `{ side = index, at = table }` or `{ whole = true }`.
+local hover = nil
+-- The ImGui frame the Navmesh tab was last drawn on, and for how many frames it has been away.
+local tabFrame, awayFrames = -2, 0
+-- The tab has been left once it is away for this many frames with the overlay open.
+local LEFT_FRAMES = 3
 local dragRebuildAt = 0
 local builtRevision = -1
 local builtAt = nil
@@ -134,6 +149,8 @@ local opened = false
 ---Called by the Navmesh tab on each frame it is drawn.
 function navmeshEditor.tabShown()
     tabFrame = ImGui.GetFrameCount()
+    navmeshEditor.enabled = true
+    awayFrames = 0
 end
 
 ---Whether the editor takes the viewport's clicks: only while the Navmesh tab, which holds its
@@ -143,41 +160,149 @@ function navmeshEditor.isActive()
     return navmeshEditor.enabled and ImGui.GetFrameCount() - tabFrame <= 1
 end
 
----Turns the navmesh editor on or off. It works from first person and from editor mode's free
----camera alike.
+---Turns the navmesh editor on or off. Opening the Navmesh tab turns it on and going to another tab
+---turns it off; closing the overlay leaves it as it is, so the world can be walked with it on.
 ---@param state boolean
 function navmeshEditor.setEnabled(state)
     navmeshEditor.enabled = state == true
-    navmeshEditor.pending = {}
-    navmeshEditor.linkStart = nil
-    dragging = false
-    scan.cancel()
-    if navmeshEditor.tool == navmeshEditor.tools.scan then
-        navmeshEditor.tool = navmeshEditor.tools.select
-    end
+    grab, hover = nil, nil
 end
 
+---Picks a tool, or puts it down when it is the one in use.
 ---@param tool string One of `navmeshEditor.tools`.
 function navmeshEditor.setTool(tool)
+    if navmeshEditor.editing then return end
+    if tool == navmeshEditor.tool then tool = navmeshEditor.tools.select end
+
     navmeshEditor.tool = tool
     navmeshEditor.toolStatus = ""
     navmeshEditor.pending = {}
     navmeshEditor.linkStart = nil
     navmeshEditor.walkStart = nil
     navmeshEditor.firstClick = nil
-    dragging = false
-    if tool == navmeshEditor.tools.scan then
-        scan.request()
-    else
-        scan.withdraw()
-    end
+    grab, hover = nil, nil
 end
 
--- Scan looks once. What it found is then gone through with Edit.
-scan.onDone = function()
-    if navmeshEditor.tool == navmeshEditor.tools.scan then
-        navmeshEditor.setTool(navmeshEditor.tools.select)
+---@return boolean
+function navmeshEditor.isSelected(object)
+    for _, other in ipairs(navmeshEditor.selection) do
+        if other == object then return true end
     end
+    return false
+end
+
+---Selects an item.
+---@param object table? An item's object, nil for none.
+---@param add boolean? Keep what is selected, and put this item down when it is selected already.
+function navmeshEditor.select(object, add)
+    if not add then
+        navmeshEditor.selection = { object }
+        return
+    end
+    for index, other in ipairs(navmeshEditor.selection) do
+        if other == object then
+            table.remove(navmeshEditor.selection, index)
+            return
+        end
+    end
+    table.insert(navmeshEditor.selection, object)
+end
+
+---The items that are selected.
+---@return navmeshItem[]
+function navmeshEditor.selectedItems()
+    local items = {}
+    for _, item in ipairs(document.items()) do
+        if navmeshEditor.isSelected(item.object) then items[#items + 1] = item end
+    end
+    return items
+end
+
+---Deletes items.
+---@param items navmeshItem[]
+function navmeshEditor.delete(items)
+    if #items == 0 or navmeshEditor.editing then return end
+    for _, item in ipairs(items) do document.remove(item) end
+    navmeshEditor.selection = {}
+    document.touch()
+end
+
+---Shows items, or hides them when the first is shown. A hidden one is not built.
+---@param items navmeshItem[]
+function navmeshEditor.toggleHidden(items)
+    if #items == 0 or navmeshEditor.editing then return end
+    local off = not items[1].object.off or nil
+    for _, item in ipairs(items) do
+        for _, part in ipairs(item.parts) do part.off = off end
+    end
+    document.touch()
+end
+
+---Adds a copy of each item, in the same place, and selects the copies.
+---@param items navmeshItem[]
+function navmeshEditor.duplicate(items)
+    if #items == 0 or navmeshEditor.editing then return end
+    local copies = {}
+    for _, item in ipairs(items) do
+        local pair = nil
+        for index, part in ipairs(item.parts) do
+            local copy = utils.deepcopy(part)
+            if copy.pair then
+                if not pair then
+                    pair = 1
+                    for _, link in ipairs(document.links) do pair = math.max(pair, (link.pair or 0) + 1) end
+                end
+                copy.pair = pair
+            end
+            -- Two links cannot share the id a door looks for.
+            copy.id = nil
+            table.insert(item.kind == "floor" and document.shapes or item.kind == "cut" and document.shapes or document.links, copy)
+            if index == 1 then copies[#copies + 1] = copy end
+        end
+    end
+    navmeshEditor.selection = copies
+    document.touch()
+end
+
+---Starts editing one item. Until it is accepted or given up, nothing else can be touched.
+---@param item navmeshItem
+function navmeshEditor.beginEdit(item)
+    if navmeshEditor.editing then return end
+    navmeshEditor.tool = navmeshEditor.tools.scan
+    navmeshEditor.setTool(navmeshEditor.tools.select)
+
+    local kept, hidden = {}, false
+    for _, part in ipairs(item.parts) do
+        local list, index = document.find(part)
+        kept[#kept + 1] = { links = list == document.links, index = index, copy = utils.deepcopy(part) }
+        hidden = hidden or part.off == true
+        part.off = nil
+    end
+    if hidden then document.touch() end
+    navmeshEditor.editing = { object = item.object, kept = kept }
+    navmeshEditor.select(item.object)
+end
+
+---Ends editing and keeps what was changed.
+function navmeshEditor.acceptEdit()
+    navmeshEditor.editing, grab, hover = nil, nil, nil
+end
+
+---Ends editing and puts the item back as it was.
+function navmeshEditor.cancelEdit()
+    local editing = navmeshEditor.editing
+    if not editing then return end
+
+    local item = document.itemOf(editing.object)
+    if item then document.remove(item) end
+    table.sort(editing.kept, function(a, b) return a.index < b.index end)
+    for _, kept in ipairs(editing.kept) do
+        local list = kept.links and document.links or document.shapes
+        table.insert(list, math.min(kept.index, #list + 1), kept.copy)
+    end
+    navmeshEditor.acceptEdit()
+    navmeshEditor.select(editing.kept[1].copy)
+    document.touch()
 end
 
 ---The surface that is a layer in the air.
@@ -187,7 +312,7 @@ navmeshEditor.DRONES = 16
 ---air: every corner goes the set height above the first one.
 local function placed(point)
     local first = navmeshEditor.pending[1]
-    if navmeshEditor.tool ~= navmeshEditor.tools.floor or settings.navmeshNewSurface ~= navmeshEditor.DRONES then
+    if navmeshEditor.tool ~= navmeshEditor.tools.floor or settings.navmeshFloorSurface ~= navmeshEditor.DRONES then
         return point
     end
 
@@ -202,7 +327,10 @@ function navmeshEditor.commitPending()
     local points = {}
     for index, point in ipairs(navmeshEditor.pending) do points[index] = placed(point) end
 
-    local index = document.addShape(kind, points, settings.navmeshNewSurface, settings.navmeshNewShrink)
+    local surface = settings.navmeshFloorSurface
+    if surface == 0 then surface = kind == "floor" and builder.surfaceAround(points) or 3 end
+
+    local index = document.addShape(kind, points, surface, settings.navmeshNewShrink)
     -- A cut-out takes away whatever navmesh is there, the game's own included.
     if kind == "cut" then
         document.shapes[index].gameTile = true
@@ -210,28 +338,8 @@ function navmeshEditor.commitPending()
         document.shapes[index].repaint = settings.navmeshNewRepaint
     end
     navmeshEditor.pending = {}
-    navmeshEditor.selected = { shape = index }
-end
-
----Removes what is selected: one corner of a shape with more than three, else the whole shape or link.
-function navmeshEditor.deleteSelected()
-    local selected = navmeshEditor.selected
-    if not selected then return end
-
-    if selected.link then
-        document.removeLink(selected.link)
-    elseif selected.shape then
-        local shape = document.shapes[selected.shape]
-        if shape and selected.point and #shape.points > 3 then
-            table.remove(shape.points, selected.point)
-            document.touch()
-            navmeshEditor.selected = { shape = selected.shape }
-            return
-        end
-        document.removeShape(selected.shape)
-    end
-
-    navmeshEditor.selected = nil
+    navmeshEditor.select(document.shapes[index])
+    navmeshEditor.scrollToSelected = true
 end
 
 local function pixelDistance(ctx, point, mouseX, mouseY)
@@ -257,53 +365,25 @@ local function insideShape(shape, point)
     return inside and math.abs(height - point.z) <= SHAPE_PICK_HEIGHT
 end
 
----What the cursor is on: the nearest corner or link end within reach, else the shape under it.
----@return table? selection
+---The item the cursor is on: the one with the nearest corner or link end within reach, else the
+---shape under it.
+---@return table? object
 local function pick(ctx, mouseX, mouseY)
     local best, bestDistance = nil, HANDLE_PICK_PIXELS
 
-    for shapeIndex, shape in ipairs(document.shapes) do
-        for pointIndex, point in ipairs(shape.points) do
-            local distance = pixelDistance(ctx, point, mouseX, mouseY)
-            if distance < bestDistance then
-                best, bestDistance = { shape = shapeIndex, point = pointIndex }, distance
+    for _, item in ipairs(document.items()) do
+        for _, part in ipairs(item.object.off and {} or item.parts) do
+            for _, point in ipairs(part.points or { part.from, part.to }) do
+                local distance = pixelDistance(ctx, point, mouseX, mouseY)
+                if distance < bestDistance then best, bestDistance = item.object, distance end
             end
         end
     end
-
-    for linkIndex, link in ipairs(document.links) do
-        for _, endName in ipairs({ "from", "to" }) do
-            local distance = pixelDistance(ctx, link[endName], mouseX, mouseY)
-            if distance < bestDistance then
-                best, bestDistance = { link = linkIndex, endName = endName }, distance
-            end
-        end
-    end
-
     if best or not navmeshEditor.cursor then return best end
 
-    for shapeIndex, shape in ipairs(document.shapes) do
-        if insideShape(shape, navmeshEditor.cursor) then
-            return { shape = shapeIndex }
-        end
+    for _, shape in ipairs(document.shapes) do
+        if not shape.off and insideShape(shape, navmeshEditor.cursor) then return shape end
     end
-
-    return nil
-end
-
----The point the selection names, when it names one.
----@return table? point
-local function selectedPoint()
-    local selected = navmeshEditor.selected
-    if not selected then return nil end
-
-    if selected.shape and selected.point and document.shapes[selected.shape] then
-        return document.shapes[selected.shape].points[selected.point]
-    end
-    if selected.link and selected.endName and document.links[selected.link] then
-        return document.links[selected.link][selected.endName]
-    end
-
     return nil
 end
 
@@ -347,7 +427,8 @@ local function updateLinkTool(clicked, undo)
             local index = document.addLink(start, finish, settings.navmeshNewTwoWay, settings.navmeshNewLinkArea,
                 not (builder.onDrawnFloor(start) or builder.onDrawnFloor(finish)))
             navmeshEditor.linkStart = nil
-            navmeshEditor.selected = { link = index }
+            navmeshEditor.select(document.links[index])
+            navmeshEditor.scrollToSelected = true
         end
     end
 
@@ -362,18 +443,7 @@ navmeshEditor.toolStatus = ""
 -- A door further than this (metres) from the click is not the one meant.
 local DOOR_PICK = 3
 
-local function updateDoorTool(clicked, undo)
-    if undo then
-        for index = #document.links, 1, -1 do
-            if document.links[index].door then
-                document.removeLink(index)
-                navmeshEditor.selected = nil
-                navmeshEditor.toolStatus = "Removed the last door link."
-                return
-            end
-        end
-        return
-    end
+local function updateDoorTool(clicked)
     if not clicked or not navmeshEditor.cursor then return end
 
     local door = doors.near(navmeshEditor.cursor, DOOR_PICK)
@@ -393,7 +463,8 @@ local function updateDoorTool(clicked, undo)
     end
 
     local index, text = doors.add(layout)
-    navmeshEditor.selected = { link = index }
+    navmeshEditor.select(document.links[index])
+    navmeshEditor.scrollToSelected = true
     navmeshEditor.toolStatus = text
 end
 
@@ -460,7 +531,8 @@ local function addLadder(bottom, top)
         "ladder_down", bottom.z + LADDER_NODE_DOWN, { 0, 0, math.max(0.1, height - 1.85), 0, 0, 0.1 })
 
     document.touch()
-    navmeshEditor.selected = { link = last }
+    navmeshEditor.select(document.links[last - 1])
+    navmeshEditor.scrollToSelected = true
     navmeshEditor.toolStatus = string.format("Ladder added: %.1f m high, a link up and a link down. Send an NPC over it with Walk test.%s", height,
         math.abs(length - (LADDER_FOOT + LADDER_TOP)) > 0.7
             and string.format(" The game's ladders have their two ends about %.1f m apart on plan; these clicks were %.1f m apart, so the top end was put where the game would put it.", LADDER_FOOT + LADDER_TOP, length)
@@ -486,8 +558,9 @@ local function addJump(tool, first, second)
         link.tags, link.smartObject, link.linkType = made.tags, made.smartObject, made.linkType
         link.node, link.trajectory = made.node, made.trajectory
         link.pair, link.prefab = pair, tool
-        navmeshEditor.selected = { link = index }
+        if made == links[1] then navmeshEditor.select(link) end
     end
+    navmeshEditor.scrollToSelected = true
     document.touch()
 end
 
@@ -511,23 +584,7 @@ local function updateTwoClickTool(clicked, undo)
     local tool = TWO_CLICKS[navmeshEditor.tool]
 
     if undo then
-        if navmeshEditor.firstClick then
-            navmeshEditor.firstClick = nil
-            return
-        end
-        -- The last one placed: every link of the highest pair.
-        local pair = 0
-        for _, link in ipairs(document.links) do
-            if prefabOf(link) == navmeshEditor.tool then pair = math.max(pair, link.pair) end
-        end
-        if pair > 0 then
-            for index = #document.links, 1, -1 do
-                if document.links[index].pair == pair then table.remove(document.links, index) end
-            end
-            document.touch()
-            navmeshEditor.selected = nil
-            navmeshEditor.toolStatus = "Removed the last " .. tool.name .. "."
-        end
+        navmeshEditor.firstClick = nil
         return
     end
     if not clicked or not navmeshEditor.cursor then return end
@@ -628,80 +685,205 @@ end
 
 ---After an end of a ladder, climb or vault link was moved: lays the whole of it out again from
 ---that link's two ends, so its other link, its animation path and its node follow.
-local function relayPrefab()
-    local selected = navmeshEditor.selected
-    local link = selected and selected.link and document.links[selected.link]
-    local prefab = link and prefabOf(link)
-    if not prefab then return end
+---@param link table
+---@return table object The item's object, which the new layout may have replaced.
+local function relayPrefab(link)
+    local prefab = prefabOf(link)
+    if not prefab then return link end
 
     -- A way up runs bottom to top, a way down top to bottom.
     local first, second = link.from, link.to
     if prefab ~= "vault" and first.z > second.z then first, second = second, first end
     first, second = { x = first.x, y = first.y, z = first.z }, { x = second.x, y = second.y, z = second.z }
 
-    local kept = {}
+    local kept, at = {}, nil
     for index = #document.links, 1, -1 do
-        if document.links[index].pair == link.pair then table.insert(kept, 1, table.remove(document.links, index)) end
+        if document.links[index].pair == link.pair then
+            table.insert(kept, 1, table.remove(document.links, index))
+            at = index
+        end
     end
     local count = #document.links
-    navmeshEditor.selected = nil
     TWO_CLICKS[prefab].add(first, second)
-    -- It does not go there: it is left as it was, with the end where it was dragged to.
-    if #document.links == count then
-        for _, old in ipairs(kept) do table.insert(document.links, old) end
-        document.touch()
+
+    -- It goes back where it was in the file. When it does not go there, the old one does, with the
+    -- end where it was dragged to.
+    local made = {}
+    while #document.links > count do table.insert(made, 1, table.remove(document.links)) end
+    if #made == 0 then made = kept end
+    for index, part in ipairs(made) do
+        part.pair, part.name = link.pair, kept[index] and kept[index].name
+        table.insert(document.links, at + index - 1, part)
+    end
+    document.touch()
+    navmeshEditor.select(made[1])
+    return made[1]
+end
+
+---The points of the item being edited that can be dragged.
+---@return table[]
+local function editPoints()
+    local object = navmeshEditor.editing.object
+    return object.points or { object.from, object.to }
+end
+
+---What of the item being edited the cursor is on.
+local function findHover(ctx, mouseX, mouseY)
+    local object = navmeshEditor.editing.object
+    local best, bestDistance = nil, EDIT_HANDLE_PIXELS
+    for _, point in ipairs(editPoints()) do
+        local distance = pixelDistance(ctx, point, mouseX, mouseY)
+        if distance < bestDistance then best, bestDistance = { point = point }, distance end
+    end
+    if not object.points then return best end
+
+    -- A side is only reached for where no corner is as near.
+    local sideDistance = math.min(EDIT_SIDE_PIXELS, bestDistance)
+    for index, a in ipairs(object.points) do
+        local b = object.points[index % #object.points + 1]
+        local ax, ay = overlay.project(ctx, a.x, a.y, a.z)
+        local bx, by = overlay.project(ctx, b.x, b.y, b.z)
+        if ax and bx then
+            local ex, ey = bx - ax, by - ay
+            local length = ex * ex + ey * ey
+            local t = length > 0 and math.max(0, math.min(1, ((mouseX - ax) * ex + (mouseY - ay) * ey) / length)) or 0
+            local distance = math.sqrt((ax + ex * t - mouseX) ^ 2 + (ay + ey * t - mouseY) ^ 2)
+            if distance < sideDistance then
+                best, sideDistance = { side = index, at = { x = a.x + (b.x - a.x) * t, y = a.y + (b.y - a.y) * t, z = a.z + (b.z - a.z) * t } }, distance
+            end
+        end
+    end
+    if best then return best end
+
+    return navmeshEditor.cursor and insideShape(object, navmeshEditor.cursor) and { whole = true } or nil
+end
+
+---Takes hold of points with the mouse.
+local function take(points)
+    local cursor = navmeshEditor.cursor
+    if not cursor then return end
+
+    grab = { points = {} }
+    for index, point in ipairs(points) do
+        local dx, dy, dz = point.x - cursor.x, point.y - cursor.y, point.z - cursor.z
+        if #points == 1 and dx * dx + dy * dy + dz * dz > GRAB_OFFSET * GRAB_OFFSET then dx, dy, dz = 0, 0, 0 end
+        grab.points[index] = { point = point, dx = dx, dy = dy, dz = dz }
     end
 end
 
-local function updateSelectTool(ctx, clicked, undo, mouseX, mouseY)
-    if undo then
-        navmeshEditor.selected = nil
-        scan.selected = nil
-    end
+---Editing one item: its corners, sides and middle are the only things the mouse reaches.
+local function updateEdit(ctx, clicked, undo, mouseX, mouseY)
+    local object = navmeshEditor.editing.object
 
-    if clicked then
-        -- A corner under the cursor comes first, then a suggestion's number, then whole shapes.
-        local picked = pick(ctx, mouseX, mouseY)
-        scan.selected = nil
-        if not (picked and (picked.point or picked.endName)) then
-            scan.selected = suggestionMarked(ctx, mouseX, mouseY) or (not picked and suggestionUnder() or nil)
-        end
-        navmeshEditor.selected = not scan.selected and picked or nil
-        dragging = selectedPoint() ~= nil
-    end
-
-    if dragging then
-        local point = selectedPoint()
-        if not point or not ImGui.IsMouseDown(ImGuiMouseButton.Left) then
-            dragging = false
-            relayPrefab()
+    if grab then
+        if not ImGui.IsMouseDown(ImGuiMouseButton.Left) then
+            grab = nil
+            if object.from then
+                navmeshEditor.editing.object = relayPrefab(object)
+            end
             document.touch()
         elseif navmeshEditor.cursor then
-            local shape = document.shapes[navmeshEditor.selected.shape]
-            point.x, point.y = navmeshEditor.cursor.x, navmeshEditor.cursor.y
-            -- What is clicked is the ground: a floor in the air keeps its height.
-            if not shape or shape.surface ~= navmeshEditor.DRONES or shape.kind == "cut" then
-                point.z = navmeshEditor.cursor.z
+            -- What is under the cursor is the ground: a floor in the air keeps its height.
+            local flying = object.surface == navmeshEditor.DRONES and object.kind ~= "cut"
+            for _, held in ipairs(grab.points) do
+                held.point.x, held.point.y = navmeshEditor.cursor.x + held.dx, navmeshEditor.cursor.y + held.dy
+                if not flying then held.point.z = navmeshEditor.cursor.z + held.dz end
             end
             if os.clock() >= dragRebuildAt then
                 document.touch()
                 dragRebuildAt = os.clock() + DRAG_REBUILD_INTERVAL
             end
         end
+        return
     end
 
-    local suggested = not navmeshEditor.selected and scan.selected or nil
-    if ImGui.IsKeyPressed(ImGuiKey.Delete, false) then
-        if suggested then scan.reject(suggested) else navmeshEditor.deleteSelected() end
-    elseif suggested and ImGui.IsKeyPressed(ImGuiKey.Enter, false) then
-        scan.accept(suggested)
-    elseif ImGui.IsKeyPressed(ImGuiKey.Escape, false) then
-        navmeshEditor.selected = nil
+    hover = findHover(ctx, mouseX, mouseY)
+    if clicked and hover then
+        if hover.point then
+            take({ hover.point })
+        elseif hover.side then
+            table.insert(object.points, hover.side + 1, hover.at)
+            take({ hover.at })
+            document.touch()
+        else
+            take(object.points)
+        end
+    elseif undo and hover and hover.point and object.points and #object.points > 3 then
+        for index, point in ipairs(object.points) do
+            if point == hover.point then
+                table.remove(object.points, index)
+                break
+            end
+        end
+        hover = nil
+        document.touch()
+    end
+end
+
+---No tool: a click selects what it is on, as it does in the Spawned tab.
+local function updateSelect(ctx, clicked, undo, mouseX, mouseY)
+    if clicked then
+        local ctrl = ImGui.IsKeyDown(ImGuiKey.LeftCtrl) or ImGui.IsKeyDown(ImGuiKey.RightCtrl)
+        local object = pick(ctx, mouseX, mouseY)
+        if object or not ctrl then navmeshEditor.select(object, ctrl) end
+        navmeshEditor.scrollToSelected = object ~= nil
+    elseif undo then
+        navmeshEditor.select(nil)
+    end
+end
+
+---Scan: a click picks a suggestion.
+local function updateScan(ctx, clicked, undo, mouseX, mouseY)
+    if clicked then
+        scan.selected = suggestionMarked(ctx, mouseX, mouseY) or suggestionUnder()
+    elseif undo then
         scan.selected = nil
     end
 end
 
----Reads the cursor and the mouse for the current tool.
+local hotkeysReady = false
+
+---The keys of the Navmesh tab, the same as the Spawned tab's where they do the same.
+local function registerHotkeys()
+    hotkeysReady = true
+
+    local function ready() return navmeshEditor.isActive() and not input.isUIInputActive() end
+    local function idle() return ready() and not navmeshEditor.editing end
+    local function ctrl(key, run, condition)
+        input.registerImGuiHotkey({ key, ImGuiKey.LeftCtrl }, run, condition)
+        input.registerImGuiHotkey({ key, ImGuiKey.RightCtrl }, run, condition)
+    end
+    local function scanning() return navmeshEditor.tool == navmeshEditor.tools.scan and scan.selected ~= nil end
+
+    ctrl(ImGuiKey.Z, function() history.requestUndo() end, idle)
+    ctrl(ImGuiKey.Y, function() history.requestRedo() end, idle)
+    ctrl(ImGuiKey.D, function() navmeshEditor.duplicate(navmeshEditor.selectedItems()) end, idle)
+    ctrl(ImGuiKey.A, function()
+        navmeshEditor.selection = {}
+        for _, item in ipairs(document.items()) do table.insert(navmeshEditor.selection, item.object) end
+    end, idle)
+    input.registerImGuiHotkey({ ImGuiKey.Delete }, function()
+        if scanning() then scan.reject(scan.selected) else navmeshEditor.delete(navmeshEditor.selectedItems()) end
+    end, idle)
+    input.registerImGuiHotkey({ ImGuiKey.H }, function() navmeshEditor.toggleHidden(navmeshEditor.selectedItems()) end, idle)
+    input.registerImGuiHotkey({ ImGuiKey.Enter }, function()
+        if navmeshEditor.editing then
+            navmeshEditor.acceptEdit()
+        elseif scanning() then
+            scan.accept(scan.selected)
+        end
+    end, ready)
+    input.registerImGuiHotkey({ ImGuiKey.Escape }, function()
+        if navmeshEditor.editing then
+            navmeshEditor.cancelEdit()
+        else
+            navmeshEditor.select(nil)
+            scan.selected = nil
+        end
+    end, ready)
+end
+
+---Reads the cursor and the mouse for the current tool.---Reads the cursor and the mouse for the current tool.
 local function update()
     local hovered = input.context.viewport.hovered == true
     navmeshEditor.cursor = nil
@@ -722,18 +904,23 @@ local function update()
     local clicked = free and ImGui.IsMouseClicked(ImGuiMouseButton.Left)
     local undo = free and ImGui.IsMouseClicked(ImGuiMouseButton.Right)
 
-    if not hovered and not dragging then return end
+    if not hovered and not grab then
+        hover = nil
+        return
+    end
 
-    if navmeshEditor.tool == navmeshEditor.tools.link then
+    if navmeshEditor.editing then
+        updateEdit(ctx, clicked, undo, mouseX, mouseY)
+    elseif navmeshEditor.tool == navmeshEditor.tools.link then
         updateLinkTool(clicked, undo)
     elseif navmeshEditor.tool == navmeshEditor.tools.select then
-        updateSelectTool(ctx, clicked, undo, mouseX, mouseY)
+        updateSelect(ctx, clicked, undo, mouseX, mouseY)
     elseif navmeshEditor.tool == navmeshEditor.tools.scan then
-        return -- It has no clicks.
+        updateScan(ctx, clicked, undo, mouseX, mouseY)
     elseif navmeshEditor.tool == navmeshEditor.tools.walk then
         updateWalkTool(clicked, undo)
     elseif navmeshEditor.tool == navmeshEditor.tools.door then
-        updateDoorTool(clicked, undo)
+        updateDoorTool(clicked)
     elseif TWO_CLICKS[navmeshEditor.tool] then
         updateTwoClickTool(clicked, undo)
     else
@@ -755,36 +942,76 @@ local function outline(points, closed)
     return flat
 end
 
+-- New floor further than this (metres) from the player is not labelled.
+local LABEL_RANGE = 30
+
+---The middle of a list of points.
+local function middle(points)
+    local x, y, z = 0, 0, 0
+    for _, point in ipairs(points) do
+        x, y, z = x + point.x / #points, y + point.y / #points, z + point.z / #points
+    end
+    return { x = x, y = y, z = z }
+end
+
 local function drawDocument(ctx)
-    local selected = navmeshEditor.selected
+    local here = GetPlayer():GetWorldPosition()
+    local editing = navmeshEditor.editing
 
-    for shapeIndex, shape in ipairs(document.shapes) do
-        local rgb = shape.kind == "cut" and colors.get("cutOut") or colors.surface(shape.surface)
-        local isSelected = selected ~= nil and selected.shape == shapeIndex
+    for _, item in ipairs(document.items()) do
+        local object = item.object
+        local isEditing = editing ~= nil and editing.object == object
+        local isSelected = navmeshEditor.isSelected(object)
+        -- While one thing is edited the rest stands back.
+        local alpha = editing and not isEditing and 90 or 255
+        local width, radius = isSelected and 4 or 2, isEditing and 8 or isSelected and 5 or 4
+        local ring = isSelected and SELECTED_COLOR or nil
 
-        overlay.lines(ctx, outline(shape.points, true), rgb, 255, isSelected and 3 or 2)
-        for pointIndex, point in ipairs(shape.points) do
-            local ring = isSelected and (selected.point == nil or selected.point == pointIndex) and SELECTED_COLOR or nil
-            overlay.dot(ctx, point.x, point.y, point.z + LIFT, rgb, 4, ring)
+        for _, part in ipairs(object.off and {} or item.parts) do
+            local points, rgb = part.points, nil
+            if points then
+                -- New floor has the color of things added, whatever its surface: the dots carry that.
+                rgb = item.kind == "cut" and colors.get("cutOut") or colors.get("added")
+                overlay.lines(ctx, outline(points, true), rgb, alpha, width)
+                if item.kind == "floor" then
+                    local centre = middle(points)
+                    if (centre.x - here.x) ^ 2 + (centre.y - here.y) ^ 2 <= LABEL_RANGE * LABEL_RANGE then
+                        overlay.badge(ctx, centre.x, centre.y, centre.z + LIFT, "New: " .. (navmeshEditor.surfaceName(part.surface)),
+                            isSelected and SELECTED_COLOR or rgb, BADGE_TEXT_COLOR, 1)
+                    end
+                    rgb = colors.surface(part.surface)
+                end
+            else
+                points = { part.from, part.to }
+                local _, index = document.find(part)
+                rgb = navmeshEditor.linkIssues[index] and DEAD_LINK_COLOR or colors.get("link")
+                overlay.lines(ctx, outline(points, false), rgb, alpha, width)
+            end
+            for _, point in ipairs(points) do
+                local held = isEditing and hover and hover.point == point
+                overlay.dot(ctx, point.x, point.y, point.z + LIFT, held and PENDING_COLOR or rgb, held and 11 or radius, ring)
+            end
+        end
+
+        if isEditing and hover and hover.side then
+            overlay.dot(ctx, hover.at.x, hover.at.y, hover.at.z + LIFT, PENDING_COLOR, 8, SELECTED_COLOR)
         end
     end
+end
 
-    for linkIndex, link in ipairs(document.links) do
-        local rgb = navmeshEditor.linkIssues[linkIndex] and DEAD_LINK_COLOR or colors.get("link")
-        local isSelected = selected ~= nil and selected.link == linkIndex
-
-        overlay.lines(ctx, outline({ link.from, link.to }, false), rgb, 255, isSelected and 3 or 2)
-        overlay.dot(ctx, link.from.x, link.from.y, link.from.z + LIFT, rgb, 4, isSelected and SELECTED_COLOR or nil)
-        overlay.dot(ctx, link.to.x, link.to.y, link.to.z + LIFT, rgb, 4, isSelected and SELECTED_COLOR or nil)
-    end
+---The name of a navmesh surface. The Navmesh tab fills it in.
+---@param area integer
+---@return string
+function navmeshEditor.surfaceName(area)
+    return "area " .. area
 end
 
 ---What the scan suggests, numbered as the Navmesh tab lists it.
 local function drawScan(ctx)
     -- How far the scan looks. While it does, a ring sweeps out to there with its trail fading behind.
-    if scan.running or scan.showReach or navmeshEditor.tool == navmeshEditor.tools.scan then
-        overlay.lines(ctx, outline(scan.ring(1), true), PENDING_COLOR, 200, 2)
-    end
+    if navmeshEditor.tool ~= navmeshEditor.tools.scan then return end
+
+    overlay.lines(ctx, outline(scan.ring(1), true), PENDING_COLOR, 200, 2)
     if scan.running then
         local head = os.clock() / SWEEP_SECONDS % 1
         for n = 0, SWEEP_TRAIL do
@@ -871,6 +1098,65 @@ local function drawPending(ctx)
     end
 end
 
+---The file as it was when it last changed: what an undo goes back to.
+local seen = nil
+
+local function same(a, b)
+    if type(a) ~= "table" or type(b) ~= "table" then return a == b end
+    for key, value in pairs(a) do
+        if not same(value, b[key]) then return false end
+    end
+    for key in pairs(b) do
+        if a[key] == nil then return false end
+    end
+    return true
+end
+
+---Puts every change of the file on World Builder's own undo list. Something being dragged or edited
+---is one change, when it is done.
+local function recordChanges()
+    if navmeshEditor.editing or grab then return end
+
+    local function capture()
+        return { shapes = utils.deepcopy(document.shapes), links = utils.deepcopy(document.links), rejected = utils.deepcopy(document.rejected),
+            scan = scan.capture() }
+    end
+
+    if not seen or seen.opened ~= document.opened then
+        seen = { opened = document.opened, changes = document.changes, state = capture() }
+        return
+    end
+    if seen.changes == document.changes then
+        -- The suggestions come and go without the file changing.
+        local state = seen.state
+        seen.state = { shapes = state.shapes, links = state.links, rejected = state.rejected, scan = scan.capture() }
+        return
+    end
+
+    local before, after, file = seen.state, capture(), document.opened
+    seen = { opened = file, changes = document.changes, state = after }
+    if same(before.shapes, after.shapes) and same(before.links, after.links) and same(before.rejected, after.rejected) then return end
+
+    local function goTo(state)
+        return function()
+            -- The undo list outlives the file it was made in.
+            if document.opened ~= file then return end
+            if navmeshEditor.editing then navmeshEditor.acceptEdit() end
+            document.shapes, document.links = utils.deepcopy(state.shapes), utils.deepcopy(state.links)
+            document.rejected = utils.deepcopy(state.rejected)
+            scan.restore(state.scan)
+            navmeshEditor.selection = {}
+            document.touch()
+            seen = { opened = file, changes = document.changes, state = state }
+        end
+    end
+
+    -- No element changed, so no project has anything to save.
+    saveState.suppressDepth = saveState.suppressDepth + 1
+    history.addAction({ undo = goTo(before), redo = goTo(after) })
+    saveState.suppressDepth = saveState.suppressDepth - 1
+end
+
 ---Called every frame in the world. Builds a changed file into the game's navmesh, and while the
 ---editor is on draws the file and, with the CET overlay open, takes the mouse.
 ---@param overlayOpen boolean Whether the CET overlay is open.
@@ -881,8 +1167,11 @@ local function frame(overlayOpen)
         document.open(document.name)
     end
 
+    if not hotkeysReady then registerHotkeys() end
+
     document.tick()
     walkTest.tick()
+    recordChanges()
 
     -- The game's tiles come and go as the player moves, and a link can only be put in one that is
     -- loaded: a build that could not place everything is tried again, and so is one made far from here.
@@ -907,16 +1196,21 @@ local function frame(overlayOpen)
         navmeshEditor.checkLinks()
     end
 
+    -- Going to another tab turns it off.
+    if overlayOpen and ImGui.GetFrameCount() - tabFrame > 1 then
+        awayFrames = awayFrames + 1
+        if awayFrames == LEFT_FRAMES then navmeshEditor.setEnabled(false) end
+    end
+
+    scan.tick()
     viewer.forceShown = navmeshEditor.enabled and navmeshEditor.showLoaded
     if not navmeshEditor.enabled then return end
 
     if overlayOpen and navmeshEditor.isActive() then
         update()
-        scan.tick(true)
     else
         navmeshEditor.cursor = nil
-        dragging = false
-        scan.tick(false)
+        grab, hover = nil, nil
     end
 
     local ctx = overlay.begin(1e6, 2e6)

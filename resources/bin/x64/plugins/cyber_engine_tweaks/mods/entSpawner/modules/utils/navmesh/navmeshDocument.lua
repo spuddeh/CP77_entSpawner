@@ -14,6 +14,8 @@ local FOLDER = "data/navmesh/"
 ---@field repaint boolean? A floor also gives its surface to floor already there.
 ---@field points table[] Corners in order, each { x, y, z } where it was clicked.
 ---@field gameTile boolean? A cut-out that also cuts the game's own navmesh where it overlaps it.
+---@field name string? What the user called it.
+---@field off boolean? Left out of what is built and exported.
 
 ---@class navmeshLinkData
 ---@field from table { x, y, z }
@@ -32,6 +34,8 @@ local FOLDER = "data/navmesh/"
 ---@field prefab string? The tool that placed it: "climb" or "vault".
 ---@field pair integer? Links placed together, such as a ladder's way up and way down, share this number.
 ---@field gameTile boolean? The link goes into the game's own navmesh tile, as the game's links do, not into a tile built from drawn floor.
+---@field name string? What the user called it.
+---@field off boolean? Left out of what is built and exported.
 
 ---The open document.
 navmeshDocument.name = "navmesh"
@@ -44,6 +48,10 @@ navmeshDocument.links = {}
 navmeshDocument.rejected = {}
 ---Counts every change, so readers can tell the document changed without comparing it.
 navmeshDocument.revision = 0
+---Counts every change, those that build nothing included.
+navmeshDocument.changes = 0
+---Counts the files opened.
+navmeshDocument.opened = 0
 
 local saveAt = nil
 
@@ -57,6 +65,12 @@ end
 ---Marks the document changed: readers rebuild, and it is saved shortly.
 function navmeshDocument.touch()
     navmeshDocument.revision = navmeshDocument.revision + 1
+    navmeshDocument.note()
+end
+
+---Marks a change that builds nothing, such as a name: it is only saved.
+function navmeshDocument.note()
+    navmeshDocument.changes = navmeshDocument.changes + 1
     saveAt = os.clock() + SAVE_DELAY
 end
 
@@ -98,6 +112,64 @@ function navmeshDocument.open(name)
     end
 
     navmeshDocument.revision = navmeshDocument.revision + 1
+    navmeshDocument.opened = navmeshDocument.opened + 1
+end
+
+---@class navmeshItem
+---@field object table The shape, or the link: the first one, of links placed together.
+---@field parts table[] Everything it is made of.
+---@field kind string "floor", "cut", "ladder", "climb", "vault", "door" or "link".
+---@field index integer Its place in the file's list of shapes or of links.
+
+---Everything in the file as the user thinks of it: the links of one ladder are one thing.
+---@return navmeshItem[]
+function navmeshDocument.items()
+    local items, pairsSeen = {}, {}
+    for index, shape in ipairs(navmeshDocument.shapes) do
+        items[#items + 1] = { object = shape, parts = { shape }, kind = shape.kind == "cut" and "cut" or "floor", index = index }
+    end
+    for index, link in ipairs(navmeshDocument.links) do
+        local known = link.pair and pairsSeen[link.pair]
+        if known then
+            known.parts[#known.parts + 1] = link
+        else
+            local kind = link.prefab or (link.linkType == "Ladder" and "ladder") or (link.door and "door") or "link"
+            local item = { object = link, parts = { link }, kind = kind, index = index }
+            items[#items + 1] = item
+            if link.pair then pairsSeen[link.pair] = item end
+        end
+    end
+    return items
+end
+
+---The item an object is or is part of, nil when it is not in the file.
+---@return navmeshItem?
+function navmeshDocument.itemOf(object)
+    for _, item in ipairs(navmeshDocument.items()) do
+        for _, part in ipairs(item.parts) do
+            if part == object then return item end
+        end
+    end
+    return nil
+end
+
+---Where a shape or link is: the list that holds it and its place there.
+function navmeshDocument.find(part)
+    for _, list in ipairs({ navmeshDocument.shapes, navmeshDocument.links }) do
+        for index, entry in ipairs(list) do
+            if entry == part then return list, index end
+        end
+    end
+    return nil, nil
+end
+
+---Removes an item. The caller marks the document changed.
+---@param item navmeshItem
+function navmeshDocument.remove(item)
+    for _, part in ipairs(item.parts) do
+        local list, index = navmeshDocument.find(part)
+        if list then table.remove(list, index) end
+    end
 end
 
 ---Names of the documents that have a file.
@@ -143,8 +215,7 @@ end
 ---@param entry table { kind, x, y, z }
 function navmeshDocument.reject(entry)
     table.insert(navmeshDocument.rejected, entry)
-    -- Nothing drawn changed, so readers do not rebuild.
-    saveAt = os.clock() + SAVE_DELAY
+    navmeshDocument.note()
 end
 
 ---@param index integer

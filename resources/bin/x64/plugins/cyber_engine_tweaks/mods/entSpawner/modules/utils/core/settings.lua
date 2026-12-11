@@ -132,7 +132,7 @@ local config = require("modules/utils/core/config")
 ---@field public navmeshLabelScale number Navmesh tab: size of the labels.
 ---@field public navmeshDrawFlat boolean Navmesh view: draw flat on the screen even when a mod that draws in the world is installed.
 ---@field public navmeshWorldLineWidth number Navmesh view drawn in the world: outline width in metres, 0 for the thinnest line.
----@field public navmeshNewSurface integer Navmesh editor: navmesh area id drawn floors get.
+---@field public navmeshFloorSurface integer Navmesh editor: navmesh area id drawn floors get, 0 to match what is round them.
 ---@field public navmeshNewRepaint boolean Navmesh editor: drawn floors change the surface of floor already there.
 ---@field public navmeshDroneHeight number Navmesh editor: metres a drawn Drones floor is above its first corner.
 ---@field public navmeshTestDrone boolean Navmesh editor: a walk test sends a drone instead of a person.
@@ -289,7 +289,7 @@ local settingsData = {
     navmeshLabelScale = 1,
     navmeshDrawFlat = false,
     navmeshWorldLineWidth = 0.006,
-    navmeshNewSurface = 3, -- Regular
+    navmeshFloorSurface = 0, -- Match
     navmeshNewRepaint = true,
     navmeshDroneHeight = 9.5,
     navmeshTestDrone = false,

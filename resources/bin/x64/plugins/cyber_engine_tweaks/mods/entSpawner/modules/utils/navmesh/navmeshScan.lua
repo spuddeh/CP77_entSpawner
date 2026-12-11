@@ -5,6 +5,7 @@
 local document = require("modules/utils/navmesh/navmeshDocument")
 local outline = require("modules/utils/navmesh/navmeshOutline")
 local doors = require("modules/utils/navmesh/navmeshDoors")
+local builder = require("modules/utils/navmesh/navmeshBuilder")
 local solids = require("modules/utils/navmesh/navmeshSolids")
 local settings = require("modules/utils/core/settings")
 
@@ -17,7 +18,7 @@ local navmeshScan = {}
 ---@field z number
 ---@field area number Square metres, 0 for a door.
 ---@field distance number Metres from where the scan was made.
----@field floors table[]? Outlines of new floor, each { points }.
+---@field floors table[]? Outlines of new floor, each { points, surface }.
 ---@field cuts table[]? Outlines to cut out, each { points }.
 ---@field door navmeshDoorLayout?
 
@@ -27,9 +28,8 @@ navmeshScan.running = false
 navmeshScan.status = ""
 ---@type navmeshSuggestion[]
 navmeshScan.suggestions = {}
----Called when a scan has finished.
----@type function?
-navmeshScan.onDone = nil
+---Whether a scan was started and its place is fixed. Before that its ring follows the player.
+navmeshScan.placed = false
 ---Index of the suggestion picked, nil for none.
 ---@type integer?
 navmeshScan.selected = nil
@@ -92,9 +92,6 @@ local OVERLAP = 2
 -- The area of the navmesh that is a layer in the air.
 local DRONES = 16
 
--- The player has to have stood within this far (metres) for this long (seconds): the game takes
--- a moment to load the doors round a new place.
-local STILL_DISTANCE, STILL_SECONDS = 0.5, 1
 -- A suggestion this close (metres) to a rejected one of its kind is the same one.
 local SAME_SPOT = { floor = 3, cut = 1.5, door = 1 }
 
@@ -104,11 +101,8 @@ local key = outline.key
 local state = nil
 -- Where the last scan was made, and for which file.
 local centre, fileName = nil, nil
-local stillAt, stillSince = nil, 0
--- Whether a scan was asked for and has not started.
-local waiting = false
--- What was accepted and rejected, newest last, for undo.
-local history = {}
+-- Which scan this is, so that an undo does not bring back another's suggestions.
+local scanId = 0
 
 ---The first thing solid between two points. What can move and is at a vehicle or a person is not
 ---part of the place.
@@ -684,6 +678,7 @@ local function floorSuggestions(out)
                 -- A hole the navmesh already fills is not a hole.
                 if not hasNavmesh(x, y, z) then cuts[#cuts + 1] = cut end
             end
+            for _, floor in ipairs(made.floors) do floor.surface = builder.surfaceAround(floor.points) end
             if #made.floors > 0 then
                 out[#out + 1] = suggestion("floor", middleOf(s.cells, group), { area = area, floors = made.floors, cuts = cuts })
             end
@@ -827,7 +822,7 @@ end
 local function describe(fresh)
     local count = #navmeshScan.suggestions
     if count == 0 and not fresh then
-        navmeshScan.status = "That was all of them."
+        navmeshScan.status = "Nothing left on the list."
     elseif count == 0 then
         navmeshScan.status = string.format("Nothing to suggest within %.0f m of you.", settings.navmeshScanReach)
     else
@@ -852,20 +847,17 @@ local function finish()
     navmeshScan.suggestions = kept
     navmeshScan.selected = nil
     describe(true)
-    if navmeshScan.onDone then navmeshScan.onDone() end
 end
 
 ---Starts a scan round the player, in place of the last one's suggestions.
 function navmeshScan.start()
-    if fileName ~= document.name then
-        history = {}
-        fileName = document.name
-    end
+    fileName = document.name
 
     local position = GetPlayer():GetWorldPosition()
     local reach = settings.navmeshScanReach
     centre = { x = position.x, y = position.y, z = position.z }
-    waiting = false
+    scanId = scanId + 1
+    navmeshScan.placed = true
 
     state = { ox = position.x, oy = position.y, oz = position.z, radius = math.floor(reach / STEP),
         stage = 1, cells = {}, edges = {}, queue = {}, head = 1, doors = {}, movers = {},
@@ -890,22 +882,10 @@ function navmeshScan.start()
     navmeshScan.status = "Looking round you..."
 end
 
----Asks for one scan. It starts once the player has stood still.
-function navmeshScan.request()
-    navmeshScan.cancel()
-    waiting, stillAt = true, nil
-    navmeshScan.status = "Stand still for a second and it starts."
-end
-
----Takes back a request for a scan that has not started.
-function navmeshScan.withdraw()
-    if waiting then navmeshScan.cancel() end
-end
-
 ---Stops a scan and forgets its suggestions.
 function navmeshScan.cancel()
     state, centre = nil, nil
-    waiting = false
+    navmeshScan.placed = false
     navmeshScan.running = false
     navmeshScan.suggestions = {}
     navmeshScan.selected = nil
@@ -915,11 +895,11 @@ end
 -- Sides of the ring that shows how far a scan looks.
 local RING_SIDES = 96
 
----A flat ring at the player's feet: round the scan under way, or round the player.
+---A flat ring at the player's feet: round the scan, or round the player until there is one.
 ---@param share number Its size, as a share of how far the scan looks.
 ---@return table[] points
 function navmeshScan.ring(share)
-    local middle = state and centre or GetPlayer():GetWorldPosition()
+    local middle = navmeshScan.placed and centre or GetPlayer():GetWorldPosition()
     local radius = settings.navmeshScanReach * share
     local points = {}
     for side = 1, RING_SIDES do
@@ -930,30 +910,13 @@ function navmeshScan.ring(share)
     return points
 end
 
----Whether the player has stood still long enough for a scan to start.
-local function still()
-    local position = GetPlayer():GetWorldPosition()
-    local now = os.clock()
-    if not stillAt or (position.x - stillAt.x) ^ 2 + (position.y - stillAt.y) ^ 2 + (position.z - stillAt.z) ^ 2 > STILL_DISTANCE ^ 2 then
-        stillAt, stillSince = { x = position.x, y = position.y, z = position.z }, now
-    end
-    return now - stillSince >= STILL_SECONDS
-end
-
----Called every frame while the editor is on.
----@param canStart boolean Whether a scan asked for may start: the tab that shows it is on screen.
-function navmeshScan.tick(canStart)
+---Called every frame in the world.
+function navmeshScan.tick()
     if fileName ~= document.name then
-        -- A scan on its way is for the file that is open now; what an older one found is not.
-        if waiting then navmeshScan.request() else navmeshScan.cancel() end
-        history = {}
+        navmeshScan.cancel()
         fileName = document.name
     end
-
-    if not state then
-        if waiting and canStart and still() then navmeshScan.start() end
-        return
-    end
+    if not state then return end
 
     local started = os.clock()
     while os.clock() - started < FRAME_BUDGET do
@@ -979,24 +942,18 @@ end
 function navmeshScan.accept(index)
     if not navmeshScan.suggestions[index] then return end
     local item = take(index)
-    local added = {}
 
-    local function shape(kind, points, shrink, gameTile)
-        local at = document.addShape(kind, points, 3, shrink)
+    local function shape(kind, points, shrink, gameTile, surface)
+        local at = document.addShape(kind, points, surface or 3, shrink)
         document.shapes[at].gameTile = gameTile
-        added[#added + 1] = document.shapes[at]
     end
 
     -- A suggested floor's outline is where a person's centre can go, so nothing is shrunk again.
-    for _, floor in ipairs(item.floors or {}) do shape("floor", floor.points, false, nil) end
+    for _, floor in ipairs(item.floors or {}) do shape("floor", floor.points, false, nil, floor.surface) end
     for _, cut in ipairs(item.cuts or {}) do
         if item.kind == "cut" then shape("cut", cut.points, true, true) else shape("cut", cut.points, false, false) end
     end
-    if item.door then
-        added[#added + 1] = document.links[doors.add(item.door)]
-    end
-
-    history[#history + 1] = { item = item, added = added }
+    if item.door then doors.add(item.door) end
     describe()
 end
 
@@ -1005,9 +962,7 @@ end
 function navmeshScan.reject(index)
     if not navmeshScan.suggestions[index] then return end
     local item = take(index)
-    local entry = { kind = item.kind, x = item.x, y = item.y, z = item.z }
-    document.reject(entry)
-    history[#history + 1] = { item = item, rejected = entry }
+    document.reject({ kind = item.kind, x = item.x, y = item.y, z = item.z })
     describe()
 end
 
@@ -1019,47 +974,26 @@ function navmeshScan.rejectAll()
     while #navmeshScan.suggestions > 0 do navmeshScan.reject(1) end
 end
 
-local function removeFrom(list, thing)
-    for index, entry in ipairs(list) do
-        if entry == thing then
-            table.remove(list, index)
-            return
-        end
-    end
+---What an undo needs to put the suggestions back.
+function navmeshScan.capture()
+    local list = {}
+    for index, item in ipairs(navmeshScan.suggestions) do list[index] = item end
+    return { id = scanId, list = list }
 end
 
----Whether there is an accept or a reject to take back.
-function navmeshScan.canUndo()
-    return #history > 0
-end
-
----Takes back the last accept or reject, and puts the suggestion back on the list.
----@return boolean undone False when there is nothing to take back.
-function navmeshScan.undo()
-    local last = table.remove(history)
-    if not last then return false end
-
-    for _, thing in ipairs(last.added or {}) do
-        removeFrom(document.shapes, thing)
-        removeFrom(document.links, thing)
-    end
-    if last.rejected then removeFrom(document.rejected, last.rejected) end
-    document.touch()
-
-    table.insert(navmeshScan.suggestions, 1, last.item)
-    navmeshScan.selected = 1
+---Puts captured suggestions back, when they are this scan's.
+function navmeshScan.restore(captured)
+    if captured.id ~= scanId or not navmeshScan.placed or navmeshScan.running then return end
+    navmeshScan.suggestions = {}
+    for index, item in ipairs(captured.list) do navmeshScan.suggestions[index] = item end
+    navmeshScan.selected = nil
     describe()
-    return true
 end
 
----Forgets every rejection in the open file, and scans again.
+---Forgets every rejection in the open file: the next scan suggests them again.
 function navmeshScan.forgetRejected()
     document.rejected = {}
-    document.touch()
-    for index = #history, 1, -1 do
-        if history[index].rejected then table.remove(history, index) end
-    end
-    navmeshScan.start()
+    document.note()
 end
 
 return navmeshScan
