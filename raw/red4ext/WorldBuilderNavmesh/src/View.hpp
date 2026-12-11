@@ -57,4 +57,8 @@ std::vector<P3> Border(const P3 &aCenter, float aRadius, float aHeight, int aAge
 // and 1.5 m in height: its area, flags and id, or "none".
 std::string LinkNear(const P3 &aPoint, float aRadius, int aArea, int aAgent);
 
+// Every off-mesh link in the game's own tiles that comes within aRadius of a point, the nearest
+// first: "id|area|two-way|from x|y|z|to x|y|z".
+std::vector<std::string> LinksNear(const P3 &aPoint, float aRadius, int aAgent);
+
 } // namespace View

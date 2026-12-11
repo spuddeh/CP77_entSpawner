@@ -166,6 +166,8 @@ function navmeshCheck.run(linkIssues)
     for _, item in ipairs(items) do
         if item.object.points then
             take(item.object, item.element.name)
+        elseif item.kind == "removed" then
+            for _, link in ipairs(item.parts) do take(link, item.element.name) end
         else
             for _, link in ipairs(item.parts) do
                 local _, index = document.find(link)
@@ -190,8 +192,10 @@ function navmeshCheck.run(linkIssues)
         local object = item.object
         if not isNear(object.points or { object.from, object.to }, here) then
             far = far + 1
-        elseif object.points and said[object] then
+        elseif (object.points or object.removed) and said[object] then
             add(item, said[object])
+        elseif object.paint or object.removed then
+            -- Nothing more to ask of it.
         elseif item.kind == "floor" and object.surface ~= DRONES then
             local points, width, cutOut = inside(object.points, cuts)
             if #points == 0 and cutOut > 0 then

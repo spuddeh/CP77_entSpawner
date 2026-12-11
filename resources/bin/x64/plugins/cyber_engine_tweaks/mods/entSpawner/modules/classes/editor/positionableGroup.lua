@@ -415,7 +415,7 @@ function positionableGroup:load(data, silent)
 			local child = navmeshElement:new(self.sUI)
 			child.visible = made.visible
 			child:setNavmesh(utils.deepcopy(made.navmesh))
-			child.name = made.name or navmeshElement.kinds[child:kind()].name
+			child.name = made.name or navmeshElement.kinds[child:look()].name
 			child:setParent(self)
 		end
 	end

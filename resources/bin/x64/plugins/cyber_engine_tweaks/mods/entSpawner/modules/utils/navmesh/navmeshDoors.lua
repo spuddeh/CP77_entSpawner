@@ -140,7 +140,7 @@ function navmeshDoors.add(layout)
         link.id = linkId(nodeRef)
         local shared = false
         for other, existing in ipairs(document.links) do
-            shared = shared or (other ~= index and existing.id == link.id)
+            shared = shared or (other ~= index and not existing.removed and existing.id == link.id)
         end
         table.insert(notes, shared
             and "Another door's link has the same id, because the two doors' NodeRefs share everything but the last part. Each would switch both links: put each door under its own name in its NodeRef."

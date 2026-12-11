@@ -6,8 +6,10 @@
 
 #include "Engine.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <iterator>
 #include <memory>
 #include <map>
 #include <mutex>
@@ -298,6 +300,21 @@ std::string LinkVanilla(const navtile::Connection &aConnection, int aAgent) {
   return text;
 }
 
+std::string UnlinkGame(uint64_t aId, const navtile::GamePoint &aFrom, const navtile::GamePoint &aTo, int aAgent) {
+  std::lock_guard guard(s_mutex);
+  const auto cell = [](float aValue) { return static_cast<int32_t>(std::floor(aValue / kTileSize)); };
+  const auto remove = [&](const navtile::GamePoint &aAt) {
+    return EditGame(cell(aAt.x), cell(aAt.y), aAgent, [&](navtile::Tile &aTile) {
+      return navtile::RemoveConnection(aTile, aId) ? std::string() : std::string("no such link");
+    });
+  };
+  std::string why = remove(aFrom);
+  if (why == "no such link" && (cell(aFrom.x) != cell(aTo.x) || cell(aFrom.y) != cell(aTo.y))) {
+    why = remove(aTo);
+  }
+  return why.empty() ? "ok" : why;
+}
+
 std::string CutGame(const std::vector<navbuild::Area> &aCuts, int aAgent) {
   std::lock_guard guard(s_mutex);
   // Every cell a cut-out reaches, with a person's width to spare for cut-outs that grow by it.
@@ -343,7 +360,9 @@ std::string FloorGame(const std::vector<navbuild::Area> &aAreas, int aAgent, std
                       std::vector<std::string> &aIssues) {
   std::lock_guard guard(s_mutex);
   navbuild::Settings settings;
-  const auto cells = navbuild::FloorsByCell(aAreas, settings, aIssues);
+  std::vector<navbuild::Area> floors;
+  std::copy_if(aAreas.begin(), aAreas.end(), std::back_inserter(floors), [](const navbuild::Area &a) { return !a.paintOnly; });
+  const auto cells = navbuild::FloorsByCell(floors, settings, aIssues);
 
   // Floors that also change what is there, the last drawn first so that it wins. The whole outline
   // counts: a strip left at its edge is one an NPC can still walk along.
@@ -354,8 +373,7 @@ std::string FloorGame(const std::vector<navbuild::Area> &aAreas, int aAgent, std
       painting.back().shrinkEdges = it->cutOut && it->shrinkEdges;
     }
   }
-  std::vector<std::string> saidAlready;
-  const auto paint = navbuild::FloorsByCell(painting, settings, saidAlready);
+  const auto paint = navbuild::PaintsByCell(painting, settings);
 
   std::set<std::pair<int, int>> keys;
   for (const auto &entry : cells) {

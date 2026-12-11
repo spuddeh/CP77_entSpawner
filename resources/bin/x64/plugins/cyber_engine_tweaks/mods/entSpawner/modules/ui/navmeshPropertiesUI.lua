@@ -98,6 +98,11 @@ function navmeshPropertiesUI.draw(element)
         return
     end
 
+    if element:kind() == "removed" then
+        style.styledTextWrapped("One of the game's own links, taken out. Hide or delete this to put it back.", style.regularColor)
+        return
+    end
+
     ImGui.BeginDisabled(editing ~= nil or element:isLocked())
     if ImGui.Button(IconGlyphs.Pencil .. " Edit##navmeshEdit") then
         navmeshEditor.beginEdit(element)
@@ -106,8 +111,10 @@ function navmeshPropertiesUI.draw(element)
 
     local kind = element:kind()
     if kind == "floor" then
-        choice(element, element.shape, "surface", "Surface", options.surfaceLabels, options.surfaceAreaIds, "What kind of ground it is.")
-        if element.shape.surface == navmeshEditor.DRONES then
+        choice(element, element.shape, "surface", "Surface", element.shape.paint and options.paintLabels or options.surfaceLabels, options.surfaceAreaIds, "What kind of ground it is.")
+        if element.shape.paint then
+            style.mutedText("It only changes floor that is already there.")
+        elseif element.shape.surface == navmeshEditor.DRONES then
             drawHeight(element)
         else
             toggle(element, "repaint", "Change floor that is already there", navmeshPropertiesUI.REPAINT_TOOLTIP)
@@ -138,7 +145,7 @@ function navmeshPropertiesUI.drawGrouped(entries)
     local items, floors = {}, {}
     for _, element in ipairs(entries) do
         items[#items + 1] = { element = element, object = element.shape or element.links[1], kind = element:kind() }
-        if element:kind() == "floor" then floors[#floors + 1] = element end
+        if element:kind() == "floor" and not element.shape.paint then floors[#floors + 1] = element end
     end
 
     ImGui.BeginDisabled(navmeshEditor.editing ~= nil)

@@ -10,6 +10,9 @@ local navmeshSettingsUI = {}
 navmeshSettingsUI.surfaceLabels = { "Regular", "Road", "Pavement", "Stairs", "Terrain", "Crouchable", "Drones" }
 navmeshSettingsUI.surfaceAreaIds = { 3, 4, 5, 15, 1, 2, 16 }
 
+---Surfaces floor that is already there can be given: all but the last, which is in the air.
+navmeshSettingsUI.paintLabels = { "Regular", "Road", "Pavement", "Stairs", "Terrain", "Crouchable" }
+
 ---Surfaces a new floor can be told to get: 0 is whatever is round it.
 navmeshSettingsUI.newSurfaceLabels, navmeshSettingsUI.newSurfaceAreaIds = { "Match" }, { 0 }
 for index, label in ipairs(navmeshSettingsUI.surfaceLabels) do
@@ -85,6 +88,11 @@ end
 function navmeshSettingsUI.drawKeepGap()
     checkbox("Keep a person's width from what is drawn", "navmeshKeepGap",
         "On: click along the walls, and the floor is pulled in so NPCs do not walk into them.\nOff: the floor is exactly what was clicked.")
+end
+
+---How wide the Paint tool's brush is.
+function navmeshSettingsUI.drawBrush()
+    slider("Brush size", "navmeshBrush", 0.3, 5, "%.1f m", "How far the brush reaches to each side.")
 end
 
 ---What links get when they are drawn.

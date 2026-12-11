@@ -23,6 +23,10 @@ std::string CutVanilla(float aX, float aY, float aZ, float aRadius, int aAgent);
 // swaps the edited copy in. Edits to one tile add up; RemoveAll puts the game's tile back.
 std::string LinkVanilla(const navtile::Connection &aConnection, int aAgent);
 
+// Takes one of the game's own links out of its tile. aFrom and aTo are its ends: the tile is the one
+// the first is in, or else the second.
+std::string UnlinkGame(uint64_t aId, const navtile::GamePoint &aFrom, const navtile::GamePoint &aTo, int aAgent);
+
 // A game tile this tool has edited, as it is in the mesh now.
 struct GameTile {
   int agent;

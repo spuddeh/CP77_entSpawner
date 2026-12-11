@@ -17,6 +17,8 @@ local navmeshData = require("modules/utils/navmesh/navmeshData")
 local minScriptVersion = "1.0.6"
 -- 1.0.7 is the first script that reads `archivePath`; required only when it differs from the export name.
 local archivePathScriptVersion = "1.0.7"
+-- 1.0.8 is the first script that reads navmesh; required only when there is some.
+local navmeshScriptVersion = "1.0.8"
 local sectorCategory
 local ELEVATOR_FLOOR_TERMINAL_CONTROLLER_CLASS = "ElevatorFloorTerminalControllerPS"
 local SOUND_SYSTEM_CONTROLLER_CLASS = soundSystemData.SOUND_SYSTEM_CONTROLLER_CLASS
@@ -2538,7 +2540,7 @@ function exportUI.export(mode)
         projectName = exportUI.projectName,
         xlFormat = exportUI.xlFormat,
         archivePath = archivePath,
-        version = archivePath ~= "" and archivePathScriptVersion or minScriptVersion,
+        version = navmesh and navmeshScriptVersion or archivePath ~= "" and archivePathScriptVersion or minScriptVersion,
         navmesh = navmesh,
         groups = exportUI.groups,
         sectorCategory = sectorCategory,

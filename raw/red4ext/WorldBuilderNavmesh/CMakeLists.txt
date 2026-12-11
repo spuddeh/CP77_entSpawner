@@ -39,6 +39,10 @@ target_link_libraries(navbuild_test PRIVATE navtile)
 add_executable(navbuild_rect test/navbuild_rect.cpp)
 target_link_libraries(navbuild_rect PRIVATE navtile)
 
+# Paints outlines over a flat tile and checks it stays small.
+add_executable(navbuild_paint test/navbuild_paint.cpp)
+target_link_libraries(navbuild_paint PRIVATE navtile)
+
 # RED4ext.SDK is used header-only. It defaults to the checkout WorldBuilderTools builds against.
 set(RED4EXT_SDK_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../WorldBuilder/vendor/RED4ext.SDK" CACHE PATH "RED4ext.SDK checkout")
 if (NOT EXISTS "${RED4EXT_SDK_DIR}/include/RED4ext/RED4ext.hpp")

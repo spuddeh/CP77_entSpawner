@@ -37,6 +37,9 @@ local SHORTCUTS = {
         { "Remove the last corner", "RMB / BACKSPACE" },
         { "Start over", "ESC" },
         { "Snap to corners and edges", "Hold CTRL", "Magnet" } },
+    { "PAINTING",
+        { "Paint", "LMB Drag", "FormatPaint" },
+        { "Give up the stroke", "RMB / ESC" } },
     { "EDITING",
         { "Move a corner, or all of it by its middle", "LMB Drag" },
         { "Pull a new corner out of a side", "LMB Drag" },
@@ -56,7 +59,7 @@ local SHORTCUTS = {
         { "Reject it", "DEL", "Close" } }
 }
 -- The headings after this one go in the second column.
-local FIRST_COLUMN = 2
+local FIRST_COLUMN = 3
 
 ---The controls, while the mouse is on the info button.
 local function drawShortcuts()
@@ -211,12 +214,30 @@ local function drawSurfaces()
     end
 end
 
+---The surface the Paint tool gives, and its brush.
+local function drawPaint()
+    ImGui.Spacing()
+    style.mutedText("Surface to paint")
+
+    local buttons = {}
+    for index, label in ipairs(navmeshSettingsUI.paintLabels) do
+        buttons[index] = { label = label, id = "navmeshPaint" .. index, on = settings.navmeshPaintSurface == navmeshSettingsUI.surfaceAreaIds[index],
+            tooltip = SURFACE_TOOLTIPS[index + 1] }
+    end
+    local picked = toggleRow(buttons)
+    if picked then
+        settings.navmeshPaintSurface = navmeshSettingsUI.surfaceAreaIds[picked]
+        settings.save()
+    end
+    navmeshSettingsUI.drawBrush()
+end
+
 ---What the tool in use has to say about the last click.
 ---@param tool string
 local function drawToolStatus(tool)
     local tools = navmeshEditor.tools
 
-    if (tool == tools.door or tool == tools.ladder or tool == tools.climb or tool == tools.vault or tool == tools.split) and navmeshEditor.toolStatus ~= "" then
+    if (tool == tools.door or tool == tools.ladder or tool == tools.climb or tool == tools.vault or tool == tools.split or tool == tools.stairs or tool == tools.unlink) and navmeshEditor.toolStatus ~= "" then
         style.styledTextWrapped(navmeshEditor.toolStatus, style.regularColor)
     elseif tool == tools.walk then
         local picked = toggleRow({
@@ -353,7 +374,7 @@ local function drawCheck()
     for index, problem in ipairs(check.problems) do
         ImGui.PushID(index)
         if problem.element then
-            local label = navmeshElement.kinds[problem.kind].icon .. " " .. problem.element.name
+            local label = problem.element.icon .. " " .. problem.element.name
             if ImGui.Selectable(label .. "##navmeshCheckRow", problem.element.selected) then
                 navmeshDocument.selectElements({ problem.element })
                 editor.spawnedUI.spawner.baseUI.selectTab("spawned")
@@ -387,8 +408,10 @@ local function drawTools()
     if hint ~= "" then style.styledTextWrapped(hint, style.mutedColor) end
     if navmeshEditor.tool == navmeshEditor.tools.floor then
         drawSurfaces()
-    elseif navmeshEditor.tool == navmeshEditor.tools.cut then
+    elseif navmeshEditor.tool == navmeshEditor.tools.cut or navmeshEditor.tool == navmeshEditor.tools.stairs then
         navmeshSettingsUI.drawKeepGap()
+    elseif navmeshEditor.tool == navmeshEditor.tools.paint then
+        drawPaint()
     elseif navmeshEditor.tool == navmeshEditor.tools.link then
         navmeshSettingsUI.drawNewLinks()
     end
@@ -452,7 +475,7 @@ local function drawView()
     style.mutedText("What you drew")
     drawSwatches({
         { name = "Floor", rgb = colors.get("added") },
-        { name = "Cut-out", rgb = colors.get("cutOut") },
+        { name = "Cut-out, removed link", rgb = colors.get("cutOut") },
         { name = "Link", rgb = colors.get("link") }
     }, "drawn")
     if showsLoaded and #viewer.legend > 0 then
