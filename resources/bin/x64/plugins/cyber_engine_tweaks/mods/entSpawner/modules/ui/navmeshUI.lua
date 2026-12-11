@@ -139,9 +139,9 @@ local function drawSurfaces()
 
     if settings.navmeshFloorSurface == navmeshEditor.DRONES then
         ImGui.SetNextItemWidth(150 * style.viewSize)
-        local height, changed = ImGui.SliderFloat("Height above the first corner##navmeshDroneHeight", settings.navmeshDroneHeight, 1.5, 30, "%.1f m")
+        local height, changed = ImGui.SliderFloat("Height above the first corner##navmeshDroneHeight", settings.navmeshDroneHeight, 0, 30, "%.1f m")
         if changed then
-            settings.navmeshDroneHeight = math.max(1.5, math.min(height, 30))
+            settings.navmeshDroneHeight = math.max(0, math.min(height, 30))
             settings.save()
         end
         style.tooltip("How far up the floor goes. Most of the game's own are 5 to 13 m above the ground.")
