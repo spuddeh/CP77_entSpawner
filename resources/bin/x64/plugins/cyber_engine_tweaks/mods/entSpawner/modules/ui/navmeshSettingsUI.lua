@@ -2,6 +2,7 @@
 
 local settings = require("modules/utils/core/settings")
 local style = require("modules/ui/style")
+local worldDraw = require("modules/utils/navmesh/navmeshWorldDraw")
 
 local navmeshSettingsUI = {}
 
@@ -25,8 +26,7 @@ local colorByLabels = { "Area", "Layer", "Tile", "Island" }
 
 ---What the Settings tab's search matches this section on.
 navmeshSettingsUI.searchText = table.concat({
-    "Navmesh", "Show navmesh", "Draw flat on the screen", "Height", "Refresh",
-    "Outline width in the world", "Outline width when flat", "Fill opacity", "Inner edge opacity", "Label size"
+    "Navmesh", "Show through walls", "Height", "Refresh", "Outline width", "Fill opacity", "Inner edge opacity", "Label size"
 }, " ")
 
 ---@param list integer[]
@@ -122,14 +122,19 @@ end
 
 ---Draws the section's rows. The caller owns the tree node round them.
 function navmeshSettingsUI.draw()
-    checkbox("Show navmesh", "navmeshShow", "Draw the navmesh the game has loaded round the player, and what you drew. The same as the button in the Spawned tab.")
-    checkbox("Draw flat on the screen", "navmeshDrawFlat",
-        "Off: where it can be, the navmesh is drawn in the world by the game, so walls hide it.\nOn: it is always drawn flat over the picture, through walls.")
+    if worldDraw.backend() then
+        checkbox("Show through walls", "navmeshDrawFlat", "Off: walls and floors hide the navmesh behind them.\nOn: all of it shows.")
+    else
+        style.styledTextWrapped("The navmesh is drawn over the picture, so it shakes a little as the camera turns.", style.mutedColor)
+    end
     slider("Height", "navmeshHeight", 2, 60, "%.0f m", "How far above and below the player the navmesh is drawn.")
     slider("Refresh", "navmeshRefresh", 0.5, 10, "%.1f s", "Seconds between reads of the navmesh while the player stands still.")
-    slider("Outline width in the world", "navmeshWorldLineWidth", 0, 0.03, "%.3f m",
-        "Width of the mesh outline when it is drawn in the world. It is a real width, so it looks thicker up close. 0 is a hairline at any distance.")
-    slider("Outline width when flat", "navmeshLineWidth", 0.5, 5, "%.1f px", "Width of the mesh outline when it is drawn flat on the screen.")
+    if worldDraw.backend() then
+        slider("Outline width", "navmeshWorldLineWidth", 0, 0.03, "%.3f m",
+            "Width of the mesh outline. It is a real width, so it looks thicker up close. 0 is a hairline at any distance.")
+    else
+        slider("Outline width", "navmeshLineWidth", 0.5, 5, "%.1f px", "Width of the mesh outline.")
+    end
     slider("Fill opacity", "navmeshFillOpacity", 0.02, 1, "%.2f", "How solid the polygon fill is.")
     slider("Inner edge opacity", "navmeshInnerOpacity", 0.05, 1, "%.2f", "How solid the edges between polygons are.")
     slider("Label size", "navmeshLabelScale", 0.2, 3, "%.1f", "Size of the labels on tiles and links.")

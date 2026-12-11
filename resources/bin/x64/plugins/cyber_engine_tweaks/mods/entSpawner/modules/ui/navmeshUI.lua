@@ -352,16 +352,13 @@ local function drawCheck()
     for index, problem in ipairs(check.problems) do
         ImGui.PushID(index)
         if problem.element then
-            ImGui.BeginDisabled(problem.element:isLocked())
-            local isEditClicked = ImGui.Button(IconGlyphs.Pencil .. "##navmeshCheckEdit")
-            style.tooltip("Edit it")
-            ImGui.EndDisabled()
-            ImGui.SameLine()
-            ImGui.AlignTextToFramePadding()
             local label = navmeshElement.kinds[problem.kind].icon .. " " .. problem.element.name
-            if ImGui.Selectable(label .. "##navmeshCheckRow", problem.element.selected) then navmeshDocument.selectElements({ problem.element }) end
+            if ImGui.Selectable(label .. "##navmeshCheckRow", problem.element.selected) then
+                navmeshDocument.selectElements({ problem.element })
+                editor.spawnedUI.spawner.baseUI.selectTab("spawned")
+            end
+            style.tooltip("Show it in the Spawned tab.")
             if ImGui.IsItemHovered() then check.hovered = index end
-            if isEditClicked then navmeshEditor.beginEdit(problem.element) end
         end
         style.styledTextWrapped(problem.text, style.mutedColor)
         if ImGui.IsItemHovered() then check.hovered = index end

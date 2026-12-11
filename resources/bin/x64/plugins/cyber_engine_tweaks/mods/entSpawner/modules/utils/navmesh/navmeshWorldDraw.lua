@@ -1,5 +1,6 @@
----Draws the loaded navmesh through the game's own debug renderer, in the world: walls hide it and
----it needs no camera maths. The renderer is only reachable through another mod's hooks, so this
+---Draws the loaded navmesh through the game's own debug renderer, in the world: walls hide it unless it
+---is set to show through them, and it stays in place as the camera turns, which nothing drawn with ImGui
+---does. The renderer is only reachable through another mod's hooks, so this
 ---uses whichever mod has them: another mod's natives. With neither, the viewer draws flat on the screen with ImGui.
 
 local settings = require("modules/utils/core/settings")
@@ -72,7 +73,7 @@ end
 ---@param alpha number 0 to 255.
 function navmeshWorldDraw.triangles(points, rgb, alpha)
     if #points >= 3 then
-        Game[prefix .. "_Triangles"](lifted(points), color(rgb, alpha), SECONDS, false, CHANNEL, 0)
+        Game[prefix .. "_Triangles"](lifted(points), color(rgb, alpha), SECONDS, settings.navmeshDrawFlat == true, CHANNEL, 0)
     end
 end
 
@@ -85,7 +86,7 @@ function navmeshWorldDraw.lines(points, rgb, alpha, kind)
         -- Widths are metres in the world; 0 is the renderer's thinnest line, one pixel at any distance.
         local outline = settings.navmeshWorldLineWidth
         local width = kind == "inner" and 0 or kind == "link" and outline * LINK_WIDTH_RATIO or outline
-        Game[prefix .. "_Lines"](lifted(points), color(rgb, alpha), SECONDS, false, CHANNEL, width)
+        Game[prefix .. "_Lines"](lifted(points), color(rgb, alpha), SECONDS, settings.navmeshDrawFlat == true, CHANNEL, width)
     end
 end
 
@@ -118,14 +119,11 @@ function navmeshWorldDraw.clearMarks()
     pcall(function() Game[prefix .. "_Clear"](MARKS) end)
 end
 
----Something to draw one frame's marks with, the same calls as the flat ones. Nil when marks are drawn
----flat on the screen. A mark in the world does not shake as the camera turns.
+---Something to draw one frame's marks with, the same calls as the flat ones. Nil when nothing
+---can draw in the world. A mark in the world does not shake as the camera turns.
 ---@return table?
 function navmeshWorldDraw.marks()
-    if settings.navmeshDrawFlat == true or not navmeshWorldDraw.backend() then
-        navmeshWorldDraw.clearMarks()
-        return nil
-    end
+    if not navmeshWorldDraw.backend() then return nil end
 
     local pen, hash = {}, 0
     local strokes, dots, labels = {}, {}, {}

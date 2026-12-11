@@ -116,7 +116,7 @@ local config = require("modules/utils/core/config")
 ---@field public validateAssetTypes boolean Refuse to spawn an asset whose resource type the node cannot spawn.
 ---@field public savedSortMode integer Order of the Projects tab: 1 = alphabetically, 2 = last loaded first.
 ---@field public savedLoadOrder table<string, integer> Load rank per project file, higher is more recent. Only used by the "last loaded" sort mode.
----@field public navmeshShow boolean Navmesh tab: draw the navmesh that is loaded round the player.
+---@field public navmeshShow boolean Spawned tab: draw the navmesh round the player, loaded and drawn.
 ---@field public navmeshAgent integer Navmesh tab: 0 = the mesh people walk, 1 = the mesh vehicles drive.
 ---@field public navmeshRadius number Navmesh tab: metres round the player that are drawn.
 ---@field public navmeshHeight number Navmesh tab: metres above and below the player that are drawn.
@@ -130,7 +130,7 @@ local config = require("modules/utils/core/config")
 ---@field public navmeshFillOpacity number Navmesh tab: fill opacity, 0 to 1.
 ---@field public navmeshInnerOpacity number Navmesh tab: opacity of the edges between polygons, 0 to 1.
 ---@field public navmeshLabelScale number Navmesh tab: size of the labels.
----@field public navmeshDrawFlat boolean Navmesh view: draw flat on the screen even when a mod that draws in the world is installed.
+---@field public navmeshDrawFlat boolean Navmesh view: it shows through walls.
 ---@field public navmeshWorldLineWidth number Navmesh view drawn in the world: outline width in metres, 0 for the thinnest line.
 ---@field public navmeshFloorSurface integer Navmesh editor: navmesh area id drawn floors get, 0 to match what is round them.
 ---@field public navmeshNewRepaint boolean Navmesh editor: drawn floors change the surface of floor already there.
