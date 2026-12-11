@@ -19,12 +19,13 @@ local settings = require("modules/utils/core/settings")
 local utils = require("modules/utils/core/utils")
 local polygon = require("modules/utils/navmesh/navmeshPolygon")
 local objects = require("modules/utils/navmesh/navmeshObjects")
+local check = require("modules/utils/navmesh/navmeshCheck")
 local history = require("modules/utils/project/history")
 
 local navmeshEditor = {}
 
 ---Tools of the editor.
-navmeshEditor.tools = { select = "select", floor = "floor", cut = "cut", link = "link", scan = "scan", walk = "walk", door = "door", split = "split", ladder = "ladder", climb = "climb", vault = "vault" }
+navmeshEditor.tools = { select = "select", floor = "floor", cut = "cut", link = "link", scan = "scan", walk = "walk", door = "door", split = "split", ladder = "ladder", climb = "climb", vault = "vault", check = "check" }
 
 ---Whether the viewport belongs to the navmesh editor.
 navmeshEditor.enabled = false
@@ -143,7 +144,9 @@ navmeshEditor.toolList = {
     { id = "link", icon = "TransitConnectionVariant", label = "Link",
       hint = "Click where the link starts, then where it ends: either side of a doorway, the top and bottom of a ladder or a drop. Right click undoes the first click." },
     { id = "walk", icon = "Walk", label = "Test walk",
-      hint = "Click where an NPC should start, then where it should go. It is spawned, sent, watched and removed, and you are told whether it got there. A drone is sent along the Drones floor over the two clicks. Right click stops the test or clears the first click." }
+      hint = "Click where an NPC should start, then where it should go. It is spawned, sent, watched and removed, and you are told whether it got there. A drone is sent along the Drones floor over the two clicks. Right click stops the test or clears the first click." },
+    { id = "check", icon = "ClipboardCheckOutline", label = "Check",
+      hint = "Looks over everything drawn near V and lists what NPCs cannot use: floor they cannot get to, floor that did not come out, and links that end nowhere." }
 }
 
 -- What the mouse is dragging: the `points` that move and how far each is from the cursor.
@@ -208,6 +211,16 @@ function navmeshEditor.setTool(tool)
     navmeshEditor.firstClick = nil
     rectangle = nil
     grab, hover = nil, nil
+    navmeshEditor.checkAgain()
+end
+
+-- The navmesh as it was last checked.
+local checkedRevision = -1
+
+---Has the Check tool look again.
+function navmeshEditor.checkAgain()
+    checkedRevision = -1
+    check.clear()
 end
 
 ---@return boolean
@@ -1266,7 +1279,7 @@ local function update()
         updateEdit(ctx, clicked, undo, mouseX, mouseY)
     elseif navmeshEditor.tool == navmeshEditor.tools.link then
         updateLinkTool(clicked, undo)
-    elseif navmeshEditor.tool == navmeshEditor.tools.select then
+    elseif navmeshEditor.tool == navmeshEditor.tools.select or navmeshEditor.tool == navmeshEditor.tools.check then
         updateSelect(ctx, clicked, undo, mouseX, mouseY)
     elseif navmeshEditor.tool == navmeshEditor.tools.scan then
         updateScan(ctx, clicked, undo, mouseX, mouseY)
@@ -1487,6 +1500,18 @@ local function drawScan(pen)
     end
 end
 
+---What the check found wrong.
+local function drawCheck(pen)
+    if navmeshEditor.tool ~= navmeshEditor.tools.check then return end
+
+    for index, problem in ipairs(check.problems) do
+        local picked = index == check.hovered or (problem.element and problem.element.selected)
+        for _, spot in ipairs(problem.spots) do
+            pen.dot(spot.x, spot.y, spot.z + 0.2, DEAD_LINK_COLOR, picked and 6 or 4, picked and SELECTED_COLOR or nil)
+        end
+    end
+end
+
 local WALKED_COLOR = { 90, 220, 255 }
 
 ---The walk test's marks: the first click, and the way the NPC went on the last test.
@@ -1636,6 +1661,13 @@ local function frame(overlayOpen)
         navmeshEditor.checkLinks()
     end
 
+    if navmeshEditor.tool == navmeshEditor.tools.check and checkedRevision ~= document.revision
+        and (builtRevision == document.revision or not builder.available()) then
+        checkedRevision = document.revision
+        navmeshEditor.checkLinks()
+        check.run(navmeshEditor.linkIssues)
+    end
+
     if keepAt and now >= keepAt then
         keepAt = nil
         builder.keepTiles()
@@ -1674,6 +1706,7 @@ local function frame(overlayOpen)
         drawPending(ctx, pen)
         drawWalk(ctx, pen)
         drawScan(pen)
+        drawCheck(pen)
     end
     pen.finish()
     overlay.finish(ctx)

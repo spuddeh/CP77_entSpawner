@@ -7,6 +7,8 @@ local navmeshEditor = require("modules/utils/navmesh/navmeshEditor")
 local navmeshBuilder = require("modules/utils/navmesh/navmeshBuilder")
 local scan = require("modules/utils/navmesh/navmeshScan")
 local objects = require("modules/utils/navmesh/navmeshObjects")
+local check = require("modules/utils/navmesh/navmeshCheck")
+local navmeshElement = require("modules/classes/editor/navmeshElement")
 local walkTest = require("modules/utils/navmesh/navmeshWalkTest")
 local navmeshSettingsUI = require("modules/ui/navmeshSettingsUI")
 local navmeshPropertiesUI = require("modules/ui/navmeshPropertiesUI")
@@ -336,6 +338,35 @@ local function drawScan()
     style.tooltip("Reject everything on the list.")
 end
 
+---What the Check tool found.
+local function drawCheck()
+    check.hovered = nil
+    if navmeshEditor.tool ~= navmeshEditor.tools.check then return end
+
+    if ImGui.Button(IconGlyphs.Refresh .. " Check again##navmeshCheck") then navmeshEditor.checkAgain() end
+    style.tooltip("It also checks again whenever the navmesh changes.")
+    style.styledTextWrapped(check.status, #check.problems > 0 and style.warnColor or style.regularColor)
+
+    for index, problem in ipairs(check.problems) do
+        ImGui.PushID(index)
+        if problem.element then
+            ImGui.BeginDisabled(problem.element:isLocked())
+            local isEditClicked = ImGui.Button(IconGlyphs.Pencil .. "##navmeshCheckEdit")
+            style.tooltip("Edit it")
+            ImGui.EndDisabled()
+            ImGui.SameLine()
+            ImGui.AlignTextToFramePadding()
+            local label = navmeshElement.kinds[problem.kind].icon .. " " .. problem.element.name
+            if ImGui.Selectable(label .. "##navmeshCheckRow", problem.element.selected) then navmeshDocument.selectElements({ problem.element }) end
+            if ImGui.IsItemHovered() then check.hovered = index end
+            if isEditClicked then navmeshEditor.beginEdit(problem.element) end
+        end
+        style.styledTextWrapped(problem.text, style.mutedColor)
+        if ImGui.IsItemHovered() then check.hovered = index end
+        ImGui.PopID()
+    end
+end
+
 ---The tools, and what the one in use needs.
 local function drawTools()
     style.sectionHeaderStart("TOOLS", "Pick a tool, then click in the world. Click it again to put it down.")
@@ -369,6 +400,7 @@ local function drawTools()
     end
     drawToolStatus(navmeshEditor.tool)
     drawScan()
+    drawCheck()
     style.sectionHeaderEnd()
 end
 
@@ -416,6 +448,7 @@ navmeshUI.builder = navmeshBuilder
 navmeshUI.walk = walkTest
 navmeshUI.history = history
 navmeshUI.objects = objects
+navmeshUI.check = check
 navmeshUI.settings = settings
 navmeshUI.jumps = require("modules/utils/navmesh/navmeshJumps")
 

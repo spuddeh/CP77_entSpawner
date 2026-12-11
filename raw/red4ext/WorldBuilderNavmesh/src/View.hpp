@@ -45,6 +45,11 @@ std::string Probe(const P3 &aPoint, int aAgent);
 inline constexpr float kNoHeight = -100000.0F;
 std::vector<float> Heights(const std::vector<P3> &aPoints, int aAgent);
 
+// How much floor can be walked to from each point. For each point two numbers: the size in square
+// metres of all the floor joined to the navmesh nearest it, within aReach in height, and a number
+// for that floor, -1 with no navmesh there. Then one more: the size of the largest within aRadius.
+std::vector<float> Islands(const std::vector<P3> &aPoints, const P3 &aCenter, float aRadius, float aReach, int aAgent);
+
 // The edges of the navmesh near a point that nothing is across, as pairs of ends.
 std::vector<P3> Border(const P3 &aCenter, float aRadius, float aHeight, int aAgent);
 
