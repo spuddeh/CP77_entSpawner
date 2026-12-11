@@ -137,7 +137,7 @@ local config = require("modules/utils/core/config")
 ---@field public navmeshDroneHeight number Navmesh editor: metres a drawn Drones floor is above its first corner.
 ---@field public navmeshTestDrone boolean Navmesh editor: a walk test sends a drone instead of a person.
 ---@field public navmeshDroneRecord string Navmesh editor: TweakDB record of the drone a test sends.
----@field public navmeshNewShrink boolean Navmesh editor: drawn floors keep a person's width from their outline.
+---@field public navmeshKeepGap boolean Navmesh editor: what is drawn keeps a person's width from its outline.
 ---@field public navmeshNewLinkArea integer Navmesh editor: navmesh area id drawn links get.
 ---@field public navmeshNewTwoWay boolean Navmesh editor: drawn links run both ways.
 ---@field public navmeshScanReach number Navmesh editor: metres round the player a scan looks.
@@ -294,7 +294,7 @@ local settingsData = {
     navmeshDroneHeight = 9.5,
     navmeshTestDrone = false,
     navmeshDroneRecord = "Character.mq001_nomad_drone_bombus",
-    navmeshNewShrink = true,
+    navmeshKeepGap = false,
     navmeshNewLinkArea = 3, -- Join
     navmeshNewTwoWay = true,
     navmeshScanReach = 12,

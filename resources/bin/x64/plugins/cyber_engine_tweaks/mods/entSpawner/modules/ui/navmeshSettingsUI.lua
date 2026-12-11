@@ -89,7 +89,7 @@ function navmeshSettingsUI.draw()
     style.sectionHeaderStart("Drawing")
     valueCombo("New floors are", "navmeshFloorSurface", navmeshSettingsUI.newSurfaceLabels, navmeshSettingsUI.newSurfaceAreaIds,
         "The surface a floor gets when it is drawn. Match takes it from the navmesh round the floor. NPCs choose their way by it: crowds keep to pavement, and roads cost more to cross.\nChange a drawn floor by selecting it in the Navmesh tab.")
-    checkbox("Keep a person's width from what is drawn", "navmeshNewShrink",
+    checkbox("Keep a person's width from what is drawn", "navmeshKeepGap",
         "On: click along the walls, and the floor is pulled in so NPCs do not walk into them.\nOff: the floor is exactly what was clicked.")
     valueCombo("New links are", "navmeshNewLinkArea", navmeshSettingsUI.linkLabels, navmeshSettingsUI.linkAreaIds,
         "What a link stands for when it is drawn. Join is a plain connection between two pieces of navmesh.")

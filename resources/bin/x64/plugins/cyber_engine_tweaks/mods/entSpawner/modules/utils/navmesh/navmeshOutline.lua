@@ -18,6 +18,13 @@ end
 
 navmeshOutline.key = key
 
+---The cell a key is of.
+---@return integer i
+---@return integer j
+function navmeshOutline.cell(k)
+    return math.floor(k / SPAN) - SPAN / 2, k % SPAN - SPAN / 2
+end
+
 -- Neighbours across the four sides, counter-clockwise from the low-y side, with the grid corners
 -- the shared side runs between when the cell is on its left.
 local SIDES = {
@@ -530,6 +537,44 @@ function navmeshOutline.fit(points, tolerance)
         if #candidate >= 3 and after >= 0.6 * before and after <= 1.5 * before and not crossing(candidate) then return candidate end
     end
     return corners
+end
+
+---Moves every side of an outline out by a distance, keeping its corners sharp.
+---@param points table[] Counter-clockwise.
+---@param distance number In cells.
+---@return table[]? points Nil when that would fold the outline over itself.
+function navmeshOutline.grow(points, distance)
+    local count = #points
+    local sides = {}
+    for index, a in ipairs(points) do
+        local b = points[index % count + 1]
+        local dx, dy = b[1] - a[1], b[2] - a[2]
+        local length = math.sqrt(dx * dx + dy * dy)
+        if length < 1e-6 then return nil end
+        dx, dy = dx / length, dy / length
+        sides[index] = { a[1] + dy * distance, a[2] - dx * distance, dx, dy }
+    end
+
+    local out = {}
+    for index, point in ipairs(points) do
+        local p, q = sides[(index - 2) % count + 1], sides[index]
+        local turn = p[3] * q[4] - p[4] * q[3]
+        local at
+        if math.abs(turn) > 0.1 then
+            local t = ((q[1] - p[1]) * q[4] - (q[2] - p[2]) * q[3]) / turn
+            at = { p[1] + p[3] * t, p[2] + p[4] * t }
+        else
+            at = { q[1], q[2] }
+        end
+        -- A needle-sharp corner would reach far out: it stops at twice the distance.
+        local dx, dy = at[1] - point[1], at[2] - point[2]
+        local length = math.sqrt(dx * dx + dy * dy)
+        if length > 2 * distance then at = { point[1] + dx / length * 2 * distance, point[2] + dy / length * 2 * distance } end
+        out[index] = at
+    end
+
+    if loopArea(out) <= loopArea(points) or crossing(out) then return nil end
+    return out
 end
 
 ---@class navmeshOutlineOptions

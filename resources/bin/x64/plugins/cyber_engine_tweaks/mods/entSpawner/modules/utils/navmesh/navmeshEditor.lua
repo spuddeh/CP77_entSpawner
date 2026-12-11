@@ -52,8 +52,8 @@ navmeshEditor.cursor = nil
 local HANDLE_PICK_PIXELS = 20
 -- The same for what is being edited, where nothing else can be clicked, and for its sides.
 local EDIT_HANDLE_PIXELS, EDIT_SIDE_PIXELS = 40, 18
--- A handle grabbed this near (metres) the cursor's point keeps its distance from it, so it does not jump.
-local GRAB_OFFSET = 1.5
+-- The mouse moves this many pixels before what it holds does, so a click alone moves nothing.
+local DRAG_PIXELS = 4
 -- Shapes are drawn this far above their points, so they do not sink into the ground they follow.
 local LIFT = 0.05
 -- Seconds between rebuilds while a corner is being dragged.
@@ -330,7 +330,7 @@ function navmeshEditor.commitPending()
     local surface = settings.navmeshFloorSurface
     if surface == 0 then surface = kind == "floor" and builder.surfaceAround(points) or 3 end
 
-    local index = document.addShape(kind, points, surface, settings.navmeshNewShrink)
+    local index = document.addShape(kind, points, surface, settings.navmeshKeepGap)
     -- A cut-out takes away whatever navmesh is there, the game's own included.
     if kind == "cut" then
         document.shapes[index].gameTile = true
@@ -765,9 +765,9 @@ local function take(points)
 
     grab = { points = {} }
     for index, point in ipairs(points) do
-        local dx, dy, dz = point.x - cursor.x, point.y - cursor.y, point.z - cursor.z
-        if #points == 1 and dx * dx + dy * dy + dz * dz > GRAB_OFFSET * GRAB_OFFSET then dx, dy, dz = 0, 0, 0 end
-        grab.points[index] = { point = point, dx = dx, dy = dy, dz = dz }
+        -- One corner goes where the cursor is; many keep their places round it.
+        local alone = #points == 1
+        grab.points[index] = { point = point, dx = alone and 0 or point.x - cursor.x, dy = alone and 0 or point.y - cursor.y, dz = alone and 0 or point.z - cursor.z }
     end
 end
 
@@ -782,7 +782,8 @@ local function updateEdit(ctx, clicked, undo, mouseX, mouseY)
                 navmeshEditor.editing.object = relayPrefab(object)
             end
             document.touch()
-        elseif navmeshEditor.cursor then
+        elseif navmeshEditor.cursor and (grab.moving or ImGui.IsMouseDragging(ImGuiMouseButton.Left, DRAG_PIXELS)) then
+            grab.moving = true
             -- What is under the cursor is the ground: a floor in the air keeps its height.
             local flying = object.surface == navmeshEditor.DRONES and object.kind ~= "cut"
             for _, held in ipairs(grab.points) do

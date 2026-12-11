@@ -36,7 +36,10 @@ local function drawTop()
     end
     style.tooltip("Open another navmesh file. It is saved as it is drawn, and goes out with the next export.")
 
-    ImGui.SameLine()
+    -- On the same line when the window is wide enough for it.
+    local spacing = ImGui.GetStyle().ItemSpacing.x
+    local needed = 340 * style.viewSize + spacing * 2 + ImGui.CalcTextSize("Add navmesh") + ImGui.GetStyle().FramePadding.x * 2
+    if needed <= ImGui.GetContentRegionAvail() then ImGui.SameLine() end
     ImGui.SetNextItemWidth(140 * style.viewSize)
     newName = style.inputTextWithHint("##navmeshNewName", "New navmesh name...", newName, 64)
     ImGui.SameLine()
