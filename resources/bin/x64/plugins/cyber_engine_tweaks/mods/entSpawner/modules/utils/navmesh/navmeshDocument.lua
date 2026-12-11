@@ -30,6 +30,7 @@ local FOLDER = "data/navmesh/"
 ---@field trajectory table? Where the animation starts and ends in the node's own space: { sx, sy, sz, ex, ey, ez }.
 ---@field node table? The place and facing the animation is played from: { x, y, z, yaw }.
 ---@field polyFlags integer? Flags of the link's stand-in polygon when they differ from its area's usual ones.
+---@field prefab string? The tool that placed it: "climb" or "vault".
 ---@field pair integer? Links placed together, such as a ladder's way up and way down, share this number.
 ---@field gameTile boolean? The link goes into the game's own navmesh tile, as the game's links do, not into a tile built from drawn floor.
 
