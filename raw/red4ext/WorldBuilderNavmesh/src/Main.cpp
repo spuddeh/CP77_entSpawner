@@ -4,6 +4,7 @@
 #include <cstring>
 #include <RED4ext/RED4ext.hpp>
 
+#include "Draw.hpp"
 #include "Engine.hpp"
 #include "Links.hpp"
 #include "LiveTiles.hpp"
@@ -695,6 +696,9 @@ RED4EXT_C_EXPORT bool RED4EXT_CALL Main(RED4ext::v1::PluginHandle aHandle, RED4e
       return true;
     }
     AddPostRegisterCallback(&RegisterNatives);
+    if (Draw::Load(aSdk, aHandle)) {
+      AddPostRegisterCallback(&Draw::RegisterNatives);
+    }
   }
   return true;
 }
