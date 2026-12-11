@@ -179,11 +179,11 @@ function navmeshEditor.tabShown()
     awayFrames = 0
 end
 
----Whether the editor takes the viewport's clicks: only while the Navmesh tab, which holds its
----tools, is on screen. The tab draws after the editor, so last frame's draw counts.
+---Whether the editor takes the viewport's clicks: while the Navmesh tab, which holds its tools, is on
+---screen, and while something is edited. The tab draws after the editor, so last frame's draw counts.
 ---@return boolean
 function navmeshEditor.isActive()
-    return navmeshEditor.enabled and ImGui.GetFrameCount() - tabFrame <= 1
+    return navmeshEditor.editing ~= nil or (navmeshEditor.enabled and ImGui.GetFrameCount() - tabFrame <= 1)
 end
 
 ---Turns the navmesh editor on or off. Opening the Navmesh tab turns it on and going to another tab
@@ -1386,7 +1386,8 @@ local function feetOf(points)
     return feet
 end
 
-local function drawDocument(pen)
+---@param onlyMarked boolean? Leave out what is neither selected nor under the mouse in the list.
+local function drawDocument(pen, onlyMarked)
     readShownHeights()
     local here = GetPlayer():GetWorldPosition()
     local editing = navmeshEditor.editing
@@ -1394,15 +1395,17 @@ local function drawDocument(pen)
     for _, item in ipairs(document.items()) do
         local object = item.object
         local isEditing = editing ~= nil and editing.element == item.element
-        local isSelected = navmeshEditor.isSelected(object)
+        local isSelected = item.element.selected
+        -- What the mouse is on in the list is ringed, or a group it is in.
+        local isHovered, above = false, item.element
+        while above and not isHovered do isHovered, above = above.hovered, above.parent end
+        if onlyMarked and not isSelected and not isHovered then goto continue end
+
         -- While one thing is edited the rest stands back.
         local alpha = editing and not isEditing and 90 or 255
         local width, radius = isSelected and 4 or 2, isEditing and 8 or isSelected and 5 or 4
         local ring = isSelected and SELECTED_COLOR or nil
 
-        -- What the mouse is on in the list is ringed, or a group it is in.
-        local isHovered, above = false, item.element
-        while above and not isHovered do isHovered, above = above.hovered, above.parent end
         for _, part in ipairs(isHovered and item.parts or {}) do
             pen.lines(outline(part.points and (isEditing and part.points or shownPoints(part.points)) or { part.from, part.to }, part.points ~= nil), SELECTED_COLOR, 255, 6)
         end
@@ -1441,6 +1444,7 @@ local function drawDocument(pen)
         if isEditing and hover and hover.side then
             pen.dot(hover.at.x, hover.at.y, hover.at.z, PENDING_COLOR, 8, SELECTED_COLOR)
         end
+        ::continue::
     end
 end
 
@@ -1644,8 +1648,9 @@ local function frame(overlayOpen)
     end
 
     scan.tick()
-    viewer.forceShown = navmeshEditor.enabled and navmeshEditor.showLoaded
-    if not navmeshEditor.enabled then
+    local isWorking = navmeshEditor.enabled or navmeshEditor.editing ~= nil
+    viewer.forceShown = isWorking and navmeshEditor.showLoaded
+    if not isWorking and not overlayOpen then
         worldDraw.clearMarks()
         return
     end
@@ -1662,10 +1667,13 @@ local function frame(overlayOpen)
     if not ctx then return end
 
     local pen = worldDraw.marks() or flatPen(ctx)
-    drawDocument(pen)
-    drawPending(ctx, pen)
-    drawWalk(ctx, pen)
-    drawScan(pen)
+    -- Away from the tools, only what is picked or pointed at in the Spawned tab.
+    drawDocument(pen, not isWorking)
+    if isWorking then
+        drawPending(ctx, pen)
+        drawWalk(ctx, pen)
+        drawScan(pen)
+    end
     pen.finish()
     overlay.finish(ctx)
 end

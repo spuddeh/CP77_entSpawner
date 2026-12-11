@@ -12,16 +12,12 @@ local navmeshSettingsUI = require("modules/ui/navmeshSettingsUI")
 local navmeshPropertiesUI = require("modules/ui/navmeshPropertiesUI")
 local history = require("modules/utils/project/history")
 local input = require("modules/utils/core/input")
-local utils = require("modules/utils/core/utils")
 
----The Navmesh tab: the navmesh tools, the scan, and the Spawned tab's list with only navmesh in it.
----Options live in the Settings tab's Navmesh section.
+---The Navmesh tab of Spawn New: the navmesh tools and the scan. What they make is in the Spawned tab,
+---and options live in the Settings tab's Navmesh section.
 local navmeshUI = {}
 
 local surfaceLabels, surfaceAreaIds = navmeshSettingsUI.newSurfaceLabels, navmeshSettingsUI.newSurfaceAreaIds
-
--- What is searched for in the list.
-local filter = ""
 
 -- What the info button lists: a heading, then what does what.
 local SHORTCUTS = {
@@ -31,19 +27,6 @@ local SHORTCUTS = {
         { "Save all", "CTRL + S", "ContentSaveAllOutline" },
         { "Select all", "CTRL + A" },
         { "Unselect all", "ESC" } },
-    { "LIST",
-        { "Open context menu", "RMB" },
-        { "Multiselect", "Hold CTRL" },
-        { "Range select", "Hold SHIFT" },
-        { "Edit", "Pencil button", "Pencil" },
-        { "Rename", "Double click", "FormTextbox" },
-        { "Move into or out of a group", "LMB Drag" },
-        { "Move selected to new group", "CTRL + G", "FolderMultiplePlusOutline" },
-        { "Set / unset target group", "CTRL + N", "PlusBoxOutline" },
-        { "Merge selected into one", "CTRL + M", "VectorUnion" },
-        { "Duplicate selected", "CTRL + D", "ContentDuplicate" },
-        { "Toggle selected visibility", "H", "EyeOutline" },
-        { "Delete selected", "DEL", "DeleteOutline" } },
     { "DRAWING",
         { "Add a corner", "LMB" },
         { "Draw a rectangle", "LMB Drag", "VectorSquare" },
@@ -61,6 +44,7 @@ local SHORTCUTS = {
         { "Scale", "S", "Resize" },
         { "Raise or lower a Drones floor", "Hold SHIFT + LMB Drag" },
         { "Take back the last change", "CTRL + Z" },
+        { "Merge selected into one", "CTRL + M", "VectorUnion" },
         { "Keep the changes", "ENTER", "CheckBold" },
         { "Undo them all", "ESC", "CloseThick" } },
     { "SCAN",
@@ -109,14 +93,6 @@ local function drawTop()
     ImGui.BeginDisabled(editing)
     spawnedUI.spawner.baseUI.spawnUI.drawTargetGroupSelector()
     ImGui.EndDisabled()
-
-    style.pushButtonNoBG(true)
-    ImGui.BeginDisabled(editing or next(spawnedUI.root.childs) == nil)
-    if ImGui.Button(IconGlyphs.ContentSaveAllOutline .. "##navmeshSave") then spawnedUI.saveAllRootGroups() end
-    ImGui.EndDisabled()
-    style.tooltip("Save all root groups")
-    style.pushButtonNoBG(false)
-    ImGui.SameLine()
 
     local nextState, toggled = style.toggleButton(IconGlyphs.Rotate3d, editor.active)
     if toggled then editor.toggle(nextState) end
@@ -438,90 +414,11 @@ navmeshUI.jumps = require("modules/utils/navmesh/navmeshJumps")
 -- A build changes the live mesh, so the viewer reads it again.
 navmeshEditor.onBuilt = viewer.refresh
 
--- The rows of the list, and what they were made from.
-local rows, rowsKey = {}, nil
-
----The rows of the Spawned tab that have to do with navmesh: every root group, so that navmesh can be
----dragged into it, the groups inside that hold navmesh, and the navmesh.
----@return { path: string, ref: element, depth: integer }[]
-local function getRows()
-    local spawnedUI = editor.spawnedUI
-    local now = spawnedUI.cacheEpoch .. "|" .. filter
-    if now == rowsKey then return rows end
-    rows, rowsKey = {}, now
-
-    local holds = {}
-    for _, entry in ipairs(spawnedUI.paths) do
-        if entry.ref.isNavmesh then
-            local above = entry.ref.parent
-            while above and not holds[above.id] do
-                holds[above.id] = true
-                above = above.parent
-            end
-            if filter ~= "" and utils.matchSearch(entry.ref.name .. " " .. entry.ref:kind(), filter) then
-                rows[#rows + 1] = { path = entry.path, ref = entry.ref, depth = 0 }
-            end
-        end
-    end
-    if filter ~= "" then return rows end
-
-    local function add(parent, depth)
-        for _, child in ipairs(parent.childs) do
-            local isGroup = child.expandable and utils.isA(child, "positionableGroup")
-            if child.isNavmesh or (isGroup and (depth == 0 or holds[child.id])) then
-                rows[#rows + 1] = { path = child:getPath(), ref = child, depth = depth }
-                if isGroup and child.headerOpen then add(child, depth + 1) end
-            end
-        end
-    end
-    add(spawnedUI.root, 0)
-    return rows
-end
-
--- The least height of the list and the properties under it, before scaling, and the list's share.
-local LEAST_HEIGHT, LIST_SHARE = 320, 0.6
-
----The list, and what can be set on what is selected.
-local function drawList()
-    local spawnedUI = editor.spawnedUI
-
-    if style.drawSearchClearButton("##navmeshFilterClear", filter ~= "", "Search for element") then
-        filter = ""
-        style.clearSearchInput("##navmeshFilter", true)
-    end
-    ImGui.PushItemWidth(200 * style.viewSize)
-    filter = style.searchInputTextWithHint("##navmeshFilter", "Search for element...", filter, 100)
-    ImGui.PopItemWidth()
-
-    if navmeshEditor.editing then
-        style.styledTextWrapped("Drag a corner to move it, a side to pull a new corner out of it, or the middle to move it all. Right click a corner to remove it. Hold CTRL to snap a corner to others and to edges. CTRL-Z takes back the last change. The tick or ENTER keeps them all, the cross or ESC undoes them.", style.regularColor)
-    end
-
-    local selected = navmeshEditor.selectedItems()
-    if not navmeshEditor.editing and navmeshEditor.canMerge(selected) then
-        if ImGui.Button(IconGlyphs.VectorUnion .. " Merge into one##navmeshMerge") then navmeshEditor.merge(selected) end
-        style.tooltip("Make one of everything selected. They have to overlap or share a side.\nCTRL-M")
-    end
-
-    local _, space = ImGui.GetContentRegionAvail()
-    local height = math.max(space, LEAST_HEIGHT * style.viewSize)
-    if ImGui.BeginChild("##navmeshListArea", 0, height, false, ImGuiWindowFlags.NoMove) then
-        -- A range is picked from the rows that are shown.
-        spawnedUI.rangeEntries = getRows()
-        spawnedUI.drawHierarchy({ entries = spawnedUI.rangeEntries, childId = "##navmeshHierarchy", tableId = "##navmeshHierarchyTable", childHeight = height * LIST_SHARE })
-        spawnedUI.rangeEntries = nil
-        spawnedUI.drawProperties()
-    end
-    ImGui.EndChild()
-end
-
 function navmeshUI.draw()
-    local spawnedUI = editor.spawnedUI
     navmeshEditor.tabShown()
-    -- The list is the Spawned tab's, so its keys work here too.
+    -- The Spawned tab's keys work here too.
     input.updateContext("spawned")
-    spawnedUI.updateModifierState()
-    spawnedUI.ensureCache()
+    editor.spawnedUI.ensureCache()
 
     drawTop()
     ImGui.Separator()
@@ -529,11 +426,6 @@ function navmeshUI.draw()
     drawTools()
     drawIssues()
     drawLegend()
-    ImGui.Separator()
-    ImGui.Spacing()
-    spawnedUI.ensureCache()
-    spawnedUI.drawDragWindow()
-    drawList()
 end
 
 return navmeshUI

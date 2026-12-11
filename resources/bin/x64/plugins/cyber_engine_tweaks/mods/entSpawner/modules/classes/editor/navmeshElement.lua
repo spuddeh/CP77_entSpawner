@@ -50,10 +50,7 @@ function navmeshElement:new(sUI)
 	o.class = utils.combine(o.class, { "navmeshElement" })
 	o.quickOperations = {
 		[IconGlyphs.Pencil] = {
-			operation = function (instance)
-				instance.sUI.spawner.baseUI.selectTab("navmesh")
-				getEditor().beginEdit(instance)
-			end,
+			operation = function (instance) getEditor().beginEdit(instance) end,
 			condition = function (instance) return not isEditing(instance) end,
 			tooltip = "Edit"
 		},
@@ -123,6 +120,21 @@ function navmeshElement:getProperties()
 			end
 		}
 	}
+end
+
+---What can be set on several at once.
+function navmeshElement:getGroupedProperties()
+	local properties = positionable.getGroupedProperties(self)
+
+	properties.navmesh = {
+		id = "navmesh",
+		name = "Navmesh",
+		draw = function (_, entries)
+			propertiesUI = propertiesUI or require("modules/ui/navmeshPropertiesUI")
+			propertiesUI.drawGrouped(entries)
+		end
+	}
+	return properties
 end
 
 ---Every point that makes it up.
