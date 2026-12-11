@@ -12,11 +12,14 @@
 #include <RED4ext/Scripting/Natives/Generated/world/OffMeshSmartObjectUserData.hpp>
 #include <RED4ext/Scripting/Natives/Generated/world/OffMeshUserData.hpp>
 
+#include <intrin.h>
+
 #include <cmath>
 #include <map>
 #include <mutex>
 #include <tuple>
 #include <unordered_map>
+#include <utility>
 
 namespace Links {
 
@@ -29,9 +32,9 @@ namespace {
 //   +0x1F8 HashMap: polygon ref -> the link's tags
 //   +0x228, +0x280 where links with one particular tag are also filed
 //   +0x3B8 lock over the array below
-//   +0x3C0 DynArray of 16-byte handles, one per loaded navmesh resource. The object a handle
-//          points at starts with a pointer to the worldNavigationTileResource, whose tilesData
-//          array is at +0x60 (size at +0x6C).
+//   +0x3C0 DynArray of 16-byte weak handles, one per loaded navmesh resource: the object, then its
+//          counts, which start with the strong one (int32). An object starts with a handle to
+//          its worldNavigationTileResource, whose tilesData array is at +0x60 (size at +0x6C).
 // worldNavigationTileData (0xE0 bytes): +0x00 its worldOffMeshConnectionsData, +0xB4 agent size,
 //   +0xB8 the live tile's ref.
 // A HashMap: +0x00 buckets (node indices), +0x08 count, +0x0C bucket count, +0x10 nodes,
@@ -91,14 +94,56 @@ const char *FindById(const char *aSystem, uint64_t aId) {
   return nullptr;
 }
 
-// The game's table for the tile with this ref, or null when no loaded resource has one.
-const Table *GameTable(const char *aSystem, uint64_t aTileRef) {
+// Keeps what one of the engine's weak handles names alive while it is read. The handle has to be
+// read under the lock on what holds it.
+class Alive {
+public:
+  Alive() = default;
+  explicit Alive(const char *aHandle) {
+    auto strong = At<volatile long *>(aHandle, 8);
+    for (long count = strong ? *strong : 0; count > 0;) {
+      const long seen = _InterlockedCompareExchange(strong, count + 1, count);
+      if (seen == count) {
+        m_strong = strong;
+        m_object = At<const char *>(aHandle, 0);
+        return;
+      }
+      count = seen;
+    }
+  }
+  // Freeing the object is the engine's work. If every other owner let go meanwhile, it is kept:
+  // one small object lost, which only a resource unloaded during the read can cause.
+  ~Alive() {
+    for (long count = m_strong ? *m_strong : 0; count > 1;) {
+      const long seen = _InterlockedCompareExchange(m_strong, count - 1, count);
+      if (seen == count) {
+        return;
+      }
+      count = seen;
+    }
+  }
+  Alive(Alive &&aOther) noexcept : m_strong(std::exchange(aOther.m_strong, nullptr)), m_object(std::exchange(aOther.m_object, nullptr)) {}
+  Alive &operator=(Alive &&aOther) noexcept {
+    std::swap(m_strong, aOther.m_strong);
+    std::swap(m_object, aOther.m_object);
+    return *this;
+  }
+  const char *Get() const { return m_object; }
+
+private:
+  volatile long *m_strong = nullptr;
+  const char *m_object = nullptr;
+};
+
+// The game's table for the tile with this ref, or null when no loaded resource has one. The table
+// is there for as long as aOwner is.
+const Table *GameTable(const char *aSystem, uint64_t aTileRef, Alive &aOwner) {
   Engine::SystemLock lock(kResourcesLock);
   const char *entries = At<const char *>(aSystem, kResources);
   const uint32_t count = At<uint32_t>(aSystem, kResources + 0x0C);
   for (uint32_t i = 0; entries && i < count; ++i) {
-    const char *record = At<const char *>(entries, 16 * static_cast<size_t>(i));
-    const char *resource = record ? At<const char *>(record, 0) : nullptr;
+    Alive record(entries + 16 * static_cast<size_t>(i));
+    const char *resource = record.Get() ? At<const char *>(record.Get(), 0) : nullptr;
     if (!resource) {
       continue;
     }
@@ -107,6 +152,7 @@ const Table *GameTable(const char *aSystem, uint64_t aTileRef) {
     for (uint32_t j = 0; tiles && j < tileCount; ++j) {
       const char *data = tiles + kTileDataSize * static_cast<size_t>(j);
       if (At<int32_t>(data, kTileDataAgent) == Engine::kHuman && At<uint64_t>(data, kTileDataRef) == aTileRef) {
+        aOwner = std::move(record);
         return reinterpret_cast<const Table *>(data);
       }
     }
@@ -186,7 +232,8 @@ void Forget(void *aNavmesh, uint64_t aTileRef) {
   std::lock_guard guard(s_mutex);
 
   // A game tile's rows are copied before it goes, so a tile that takes its place can file them again.
-  if (const Table *table = GameTable(system, aTileRef)) {
+  Alive owner;
+  if (const Table *table = GameTable(system, aTileRef, owner)) {
     auto &rows = s_game[{header->x, header->y, header->layer}];
     rows.clear();
     const uint32_t count = table->ids.Size();
