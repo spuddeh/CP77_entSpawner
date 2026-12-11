@@ -867,15 +867,15 @@ local function hotkeyRunCondition()
         or ((editor.active or editor.hasViewportTool()) and (input.context.viewport.hovered or input.context.viewport.focused))
 end
 
----The same, for keys that change what is selected. The Navmesh tab only lists navmesh and groups, so
----anything else that is selected is out of sight there.
+---The same, for keys that change what is selected. The Navmesh tab has no list, so anything but the
+---navmesh it shows in the world may be selected out of sight.
 ---@return boolean
 local function selectionHotkeyCondition()
     if not hotkeyRunCondition() then return false end
     if not editor.hasViewportTool() then return true end
 
     for _, entry in ipairs(spawnedUI.selectedPaths) do
-        if not entry.ref.isNavmesh and not utils.isA(entry.ref, "positionableGroup") then return false end
+        if not entry.ref.isNavmesh then return false end
     end
     return true
 end
@@ -1310,7 +1310,7 @@ end
 ---@protected
 ---@param element element The element that was clicked on with range select active
 function spawnedUI.handleRangeSelect(element)
-    local paths = spawnedUI.rangeEntries or (spawnedUI.filter ~= "" and spawnedUI.filteredPaths or spawnedUI.paths)
+    local paths = spawnedUI.filter ~= "" and spawnedUI.filteredPaths or spawnedUI.paths
     local firstSelected = spawnedUI.selectedPaths[1]
     local anchor = firstSelected and firstSelected.ref or nil
 

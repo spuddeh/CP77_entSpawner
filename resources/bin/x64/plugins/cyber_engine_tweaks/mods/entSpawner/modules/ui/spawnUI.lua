@@ -3235,7 +3235,8 @@ function spawnUI.draw()
     local tabs = {
         { icon = IconGlyphs.TextBoxSearchOutline, label = "Asset Browser", id = "spawnUITabAll", draw = spawnUI.drawAll },
         { icon = IconGlyphs.Group, label = "Prefabs", id = "spawnUITabPrefabs", draw = function () spawnUI.prefabsUI.draw() end },
-        { icon = IconGlyphs.StarBoxMultipleOutline, label = "Favorites", id = "spawnUITabAssetFavorites", draw = function () spawnUI.favoritesUI.draw() end }
+        { icon = IconGlyphs.StarBoxMultipleOutline, label = "Favorites", id = "spawnUITabAssetFavorites", draw = function () spawnUI.favoritesUI.draw() end },
+        { icon = IconGlyphs.VectorPolygon, label = "Navmesh", id = "spawnUITabNavmesh", draw = function () spawnUI.spawnedUI.spawner.baseUI.navmeshUI.draw() end }
     }
 
     if ImGui.BeginTabBar("##spawnUITabbar", ImGuiTabItemFlags.NoTooltip) then

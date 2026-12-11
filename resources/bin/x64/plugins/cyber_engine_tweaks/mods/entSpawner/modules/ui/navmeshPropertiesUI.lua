@@ -62,6 +62,10 @@ local function drawHeight(element)
 end
 
 local function drawEditing(element)
+    style.styledTextWrapped(element.shape
+        and "Drag a corner to move it, a side to pull a new corner out of it, or the middle to move it all. Right click a corner to remove it. Hold CTRL to snap a corner to others and to edges. CTRL-Z takes back the last change."
+        or "Drag an end to move it.", style.regularColor)
+
     local turning = navmeshEditor.turning and navmeshEditor.turning.mode
     if ImGui.Button(IconGlyphs.CheckBold .. " Keep##navmeshKeep") then
         navmeshEditor.acceptEdit()
@@ -96,10 +100,9 @@ function navmeshPropertiesUI.draw(element)
 
     ImGui.BeginDisabled(editing ~= nil or element:isLocked())
     if ImGui.Button(IconGlyphs.Pencil .. " Edit##navmeshEdit") then
-        element.sUI.spawner.baseUI.selectTab("navmesh")
         navmeshEditor.beginEdit(element)
     end
-    style.tooltip("Move its corners in the world, in the Navmesh tab.")
+    style.tooltip("Move its corners in the world.")
 
     local kind = element:kind()
     if kind == "floor" then
@@ -127,6 +130,36 @@ function navmeshPropertiesUI.draw(element)
         local issue = index and navmeshEditor.linkIssues[index]
         if issue then style.styledTextWrapped(IconGlyphs.AlertOutline .. " " .. issue, style.warnColor) end
     end
+end
+
+---What can be set on several pieces at once.
+---@param entries navmeshElement[]
+function navmeshPropertiesUI.drawGrouped(entries)
+    local items, floors = {}, {}
+    for _, element in ipairs(entries) do
+        items[#items + 1] = { element = element, object = element.shape or element.links[1], kind = element:kind() }
+        if element:kind() == "floor" then floors[#floors + 1] = element end
+    end
+
+    ImGui.BeginDisabled(navmeshEditor.editing ~= nil)
+    ImGui.BeginDisabled(not navmeshEditor.canMerge(items))
+    if ImGui.Button(IconGlyphs.VectorUnion .. " Merge into one##navmeshMerge") then navmeshEditor.merge(items) end
+    ImGui.EndDisabled()
+    style.tooltip("Make one floor of several floors, or one cut-out of several cut-outs. They have to overlap or share a side.\nCTRL-M", ImGuiHoveredFlags.AllowWhenDisabled)
+
+    if #floors > 0 then
+        ImGui.SetNextItemWidth(150 * style.viewSize)
+        local index, changed = ImGui.Combo("Surface##navmeshSurfaces", options.indexOf(options.surfaceAreaIds, floors[1].shape.surface), options.surfaceLabels, #options.surfaceLabels)
+        if changed then
+            history.addAction(history.getMultiSelectChange(floors))
+            for _, element in ipairs(floors) do
+                element.shape.surface = options.surfaceAreaIds[index + 1]
+                element:changed()
+            end
+        end
+        style.tooltip("What kind of ground all " .. #floors .. " floors are.")
+    end
+    ImGui.EndDisabled()
 end
 
 return navmeshPropertiesUI
