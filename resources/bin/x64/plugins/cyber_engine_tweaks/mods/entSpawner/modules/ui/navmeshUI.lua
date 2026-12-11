@@ -195,9 +195,9 @@ local function drawScan()
 
     ImGui.SetNextItemWidth(150 * style.viewSize)
     local height
-    height, changed = ImGui.SliderFloat("Ignore things lower than##navmeshScanMinHeight", settings.navmeshScanMinHeight, 0.15, 1.2, "%.2f m")
+    height, changed = ImGui.SliderFloat("Ignore things lower than##navmeshScanMinHeight", settings.navmeshScanMinHeight, 0, 1.2, "%.2f m")
     if changed then
-        settings.navmeshScanMinHeight = math.max(0.15, math.min(height, 1.2))
+        settings.navmeshScanMinHeight = math.max(0, math.min(height, 1.2))
         settings.save()
     end
     released = released or ImGui.IsItemDeactivatedAfterEdit()
