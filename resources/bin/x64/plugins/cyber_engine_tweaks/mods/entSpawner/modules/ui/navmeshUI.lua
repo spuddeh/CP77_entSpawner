@@ -98,8 +98,15 @@ local function drawTop()
     if toggled then editor.toggle(nextState) end
     style.tooltip("Toggle 3D-Editor mode")
     ImGui.SameLine()
-    nextState, toggled = style.toggleButton(IconGlyphs.EyeOutline, navmeshEditor.showLoaded)
-    if toggled then navmeshEditor.showLoaded = nextState end
+    nextState, toggled = style.toggleButton(IconGlyphs.EyeOutline, navmeshEditor.showLoaded or settings.navmeshShow)
+    if toggled then
+        navmeshEditor.showLoaded = nextState
+        -- Left on, it would show the navmesh here all the same.
+        if not nextState and settings.navmeshShow then
+            settings.navmeshShow = false
+            settings.save()
+        end
+    end
     style.tooltip("Show the navmesh the game has loaded round you. What you drew is always shown.")
 
     style.pushButtonNoBG(true)
@@ -409,6 +416,7 @@ navmeshUI.builder = navmeshBuilder
 navmeshUI.walk = walkTest
 navmeshUI.history = history
 navmeshUI.objects = objects
+navmeshUI.settings = settings
 navmeshUI.jumps = require("modules/utils/navmesh/navmeshJumps")
 
 -- A build changes the live mesh, so the viewer reads it again.

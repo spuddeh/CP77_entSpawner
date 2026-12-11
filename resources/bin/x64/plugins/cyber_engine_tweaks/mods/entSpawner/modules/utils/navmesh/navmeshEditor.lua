@@ -1650,7 +1650,8 @@ local function frame(overlayOpen)
     scan.tick()
     local isWorking = navmeshEditor.enabled or navmeshEditor.editing ~= nil
     viewer.forceShown = isWorking and navmeshEditor.showLoaded
-    if not isWorking and not overlayOpen then
+    local showsAll = isWorking or settings.navmeshShow
+    if not showsAll and not overlayOpen then
         worldDraw.clearMarks()
         return
     end
@@ -1667,8 +1668,8 @@ local function frame(overlayOpen)
     if not ctx then return end
 
     local pen = worldDraw.marks() or flatPen(ctx)
-    -- Away from the tools, only what is picked or pointed at in the Spawned tab.
-    drawDocument(pen, not isWorking)
+    -- With navmesh not shown, only what is picked or pointed at in the Spawned tab.
+    drawDocument(pen, not showsAll)
     if isWorking then
         drawPending(ctx, pen)
         drawWalk(ctx, pen)

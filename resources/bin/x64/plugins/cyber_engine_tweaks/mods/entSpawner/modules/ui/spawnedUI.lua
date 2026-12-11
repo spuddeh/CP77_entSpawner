@@ -4025,6 +4025,14 @@ function spawnedUI.drawTop()
         end
     end
 
+    ImGui.SameLine()
+    local nextNavmeshState, navmeshToggled = style.toggleButton(IconGlyphs.VectorPolygon .. "##showNavmesh", settings.navmeshShow == true)
+    if navmeshToggled then
+        settings.navmeshShow = nextNavmeshState
+        settings.save()
+    end
+    style.tooltip("Show the navmesh around the player")
+
     style.pushButtonNoBG(true)
 
     local rightHierarchyActionIcons = {
