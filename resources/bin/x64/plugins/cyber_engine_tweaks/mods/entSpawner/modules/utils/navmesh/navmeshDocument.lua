@@ -14,7 +14,6 @@ local FOLDER = "data/navmesh/"
 ---@field repaint boolean? A floor also gives its surface to floor already there.
 ---@field points table[] Corners in order, each { x, y, z } where it was clicked.
 ---@field gameTile boolean? A cut-out that also cuts the game's own navmesh where it overlaps it.
----@field batch integer? Set on shapes a suggestion added, the same number for all of one suggestion.
 
 ---@class navmeshLinkData
 ---@field from table { x, y, z }
@@ -40,6 +39,9 @@ navmeshDocument.name = "navmesh"
 navmeshDocument.shapes = {}
 ---@type navmeshLinkData[]
 navmeshDocument.links = {}
+---Suggestions the user turned down, each { kind, x, y, z }.
+---@type table[]
+navmeshDocument.rejected = {}
 ---Counts every change, so readers can tell the document changed without comparing it.
 navmeshDocument.revision = 0
 
@@ -64,7 +66,8 @@ function navmeshDocument.save()
     config.saveFile(path(navmeshDocument.name), {
         version = 1,
         shapes = navmeshDocument.shapes,
-        links = navmeshDocument.links
+        links = navmeshDocument.links,
+        rejected = #navmeshDocument.rejected > 0 and navmeshDocument.rejected or nil
     })
 end
 
@@ -85,11 +88,13 @@ function navmeshDocument.open(name)
     navmeshDocument.name = name
     navmeshDocument.shapes = {}
     navmeshDocument.links = {}
+    navmeshDocument.rejected = {}
 
     if config.fileExists(path(name)) then
         local data = config.loadFile(path(name))
         navmeshDocument.shapes = type(data.shapes) == "table" and data.shapes or {}
         navmeshDocument.links = type(data.links) == "table" and data.links or {}
+        navmeshDocument.rejected = type(data.rejected) == "table" and data.rejected or {}
     end
 
     navmeshDocument.revision = navmeshDocument.revision + 1
@@ -134,43 +139,12 @@ function navmeshDocument.addLink(from, to, twoWay, area, gameTile)
     return #navmeshDocument.links
 end
 
----Adds a set of proposed floors, cut-outs and links as one batch, so it can be removed as one.
----@param proposal { floors: table[], cuts: table[], links: table[] } Each floor and cut has `points`; each link `from`, `to`, `twoWay` and `area`.
-function navmeshDocument.addBatch(proposal)
-    local batch = 1
-    for _, shape in ipairs(navmeshDocument.shapes) do batch = math.max(batch, (shape.batch or 0) + 1) end
-    for _, link in ipairs(navmeshDocument.links) do batch = math.max(batch, (link.batch or 0) + 1) end
-
-    -- The outlines are where a person's centre can go, so nothing is shrunk again.
-    for _, floor in ipairs(proposal.floors) do
-        table.insert(navmeshDocument.shapes, { kind = "floor", surface = 3, shrink = false, points = floor.points, batch = batch })
-    end
-    for _, cut in ipairs(proposal.cuts) do
-        table.insert(navmeshDocument.shapes, { kind = "cut", surface = 3, shrink = false, points = cut.points, batch = batch })
-    end
-    for _, link in ipairs(proposal.links) do
-        table.insert(navmeshDocument.links, { from = link.from, to = link.to, twoWay = link.twoWay, radius = link.radius or 0.5, area = link.area or 12, batch = batch })
-    end
-
-    navmeshDocument.touch()
-end
-
----Removes the batch added last.
----@return boolean removed False when the file holds no batch.
-function navmeshDocument.removeLastBatch()
-    local last = 0
-    for _, shape in ipairs(navmeshDocument.shapes) do last = math.max(last, shape.batch or 0) end
-    for _, link in ipairs(navmeshDocument.links) do last = math.max(last, link.batch or 0) end
-    if last == 0 then return false end
-
-    for _, list in ipairs({ navmeshDocument.shapes, navmeshDocument.links }) do
-        for index = #list, 1, -1 do
-            if list[index].batch == last then table.remove(list, index) end
-        end
-    end
-
-    navmeshDocument.touch()
-    return true
+---Keeps a suggestion from being made again.
+---@param entry table { kind, x, y, z }
+function navmeshDocument.reject(entry)
+    table.insert(navmeshDocument.rejected, entry)
+    -- Nothing drawn changed, so readers do not rebuild.
+    saveAt = os.clock() + SAVE_DELAY
 end
 
 ---@param index integer

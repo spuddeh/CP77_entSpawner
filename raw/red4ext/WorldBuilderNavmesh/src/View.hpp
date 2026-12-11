@@ -40,4 +40,8 @@ Build Make(const P3 &aCenter, float aRadius, float aHeight, int aAgent, Mode aMo
 // What is under a point: tile, layer, polygon, area, flags, type and whose tile it is. One line.
 std::string Probe(const P3 &aPoint, int aAgent);
 
+// The off-mesh link of an area (-1 for any) whose middle is nearest a point, within aRadius on plan
+// and 1.5 m in height: its area, flags and id, or "none".
+std::string LinkNear(const P3 &aPoint, float aRadius, int aArea, int aAgent);
+
 } // namespace View

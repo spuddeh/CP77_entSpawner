@@ -47,6 +47,13 @@ function navmeshBuilder.resources()
     return resourceTable
 end
 
+---Whether a point stands on floor built from the file. A game tile this tool has edited reads as
+---the tool's too, but it is still the game's floor, on layer 0; built floor is on a layer above.
+function navmeshBuilder.onDrawnFloor(point)
+    local text = Game.WBNavProbe(Vector4.new(point.x, point.y, point.z, 1), 0)
+    return text:find("  tool  ", 1, true) ~= nil and text:find("layer 0  ", 1, true) == nil
+end
+
 ---Whether the plugin is there to build with.
 ---@return boolean
 function navmeshBuilder.available()

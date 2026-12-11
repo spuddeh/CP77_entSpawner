@@ -297,6 +297,19 @@ void Native_Probe(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext:
   }
 }
 
+// native func WBNavLinkNear(point: Vector4, radius: Float, area: Int32, agent: Int32) -> String
+void Native_LinkNear(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::CString *aOut, int64_t) {
+  RED4ext::Vector4 point{};
+  float radius = 1.0F;
+  int32_t area = -1, agent = 0;
+  RED4ext::GetParameter(aFrame, &point);
+  RED4ext::GetParameter(aFrame, &radius);
+  RED4ext::GetParameter(aFrame, &area);
+  RED4ext::GetParameter(aFrame, &agent);
+  aFrame->code++;
+  Return(aOut, View::LinkNear({point.X, point.Y, point.Z}, radius, area, agent));
+}
+
 std::string Base64(const std::vector<uint8_t> &aBytes) {
   static const char kAlphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
   std::string out;
@@ -486,6 +499,7 @@ void RegisterNatives() {
   RegisterNative("WBNavViewPoints", &Native_ViewPoints, {{"Int32", "group"}, {"Int32", "kind"}}, "array:Vector4");
   RegisterNative("WBNavViewTexts", &Native_ViewTexts, {{"Int32", "kind"}}, "array:String");
   RegisterNative("WBNavProbe", &Native_Probe, {{"Vector4", "point"}, {"Int32", "agent"}});
+  RegisterNative("WBNavLinkNear", &Native_LinkNear, {{"Vector4", "point"}, {"Float", "radius"}, {"Int32", "area"}, {"Int32", "agent"}});
   RegisterNative("WBNavBuild", &Native_Build,
                  {{"array:Float", "areas"}, {"array:String", "areaNames"}, {"array:Float", "links"}, {"array:String", "linkNames"},
                   {"String", "project"}},
