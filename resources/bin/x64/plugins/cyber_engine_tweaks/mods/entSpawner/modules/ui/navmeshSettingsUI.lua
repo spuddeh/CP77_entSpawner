@@ -123,7 +123,7 @@ end
 ---Draws the section's rows. The caller owns the tree node round them.
 function navmeshSettingsUI.draw()
     if worldDraw.available() then
-        checkbox("Show through walls", "navmeshDrawFlat", "Off: walls and floors hide the navmesh behind them.\nOn: all of it shows.")
+        checkbox("Show through walls", "navmeshDrawFlat", "Off: walls and floors hide the navmesh behind them.\nOn: what is behind them shows faintly.")
     else
         style.styledTextWrapped("The navmesh is drawn over the picture, so it shakes a little as the camera turns.", style.mutedColor)
     end

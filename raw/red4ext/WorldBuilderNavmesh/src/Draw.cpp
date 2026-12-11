@@ -2,15 +2,16 @@
 //
 // The engine can draw debug shapes, but its gameplay frame never runs the step that does,
 // CRenderNode_RenderDebugFragments. That step claims the buffers it needs when it is run, so it can be
-// run inside another step: kind 0 (shapes) inside ApplyFXAA, kind 1 (text) inside
-// UpdateGlyphCacheTexture.
+// run inside another step: kind 0 (shapes) before the upscaler, which then smooths them with the rest of
+// the scene, and kind 1 (text) inside UpdateGlyphCacheTexture. Drawn after the upscaler, what is hidden
+// behind a plant flickers, because the depth it is tested against moves a little every frame.
 //
 // Every step runs twice a frame, first to claim its buffers and then to draw. The engine answers the
 // second run's requests with the first run's, in order, so a frame has to do the same in both: one
 // request more or fewer crashes the game.
 //
-// The shapes other mods want drawn are set aside while ours are, and put back, so it makes no
-// difference which of them are installed.
+// A frame is put together on several threads, and other mods may draw this way too. So the step is given
+// copies of what it reads, and a list of shapes of its own, and nothing that is shared is changed.
 #include "Draw.hpp"
 
 #include <RED4ext/Scripting/Natives/Generated/Color.hpp>
@@ -37,7 +38,8 @@ RED4ext::v1::PluginHandle s_handle = nullptr;
 // Engine functions, by RED4ext address hash.
 constexpr uint32_t kFragmentsExecute = 2431525523; // CRenderNode_RenderDebugFragments::Execute
 constexpr uint32_t kCollectExecute = 1862147922;   // CRenderNode_CollectDebug::Execute
-constexpr uint32_t kFxaaExecute = 4154727883;      // CRenderNode_ApplyFXAA::Execute
+constexpr uint32_t kUpscaleExecute = 4233240033;   // CRenderNode_ApplyDLSS::Execute, the first of the upscalers
+constexpr uint32_t kSubpixelOffset = 2472677450;   // CRenderCamera::SetSubpixelOffset
 constexpr uint32_t kGlyphExecute = 110896081;      // CRenderNode_UpdateGlyphCacheTexture::Execute
 constexpr uint32_t kCreateDrawer = 3379896304;     // makes a drawer, which holds shapes to draw
 constexpr uint32_t kSettingsCtor = 1721503656;     // how a drawer's shape looks
@@ -65,7 +67,10 @@ using RegisterStage_t = uint32_t *(*)(void *aRegistry, uint32_t *aOut, const Tex
 using ClearStage_t = void (*)(void *aCollector, uint32_t aStage, uint8_t aBucket);
 
 // Hooked: each calls the engine's own.
-Execute_t s_fxaa = nullptr, s_glyph = nullptr, s_collect = nullptr;
+Execute_t s_upscale = nullptr, s_glyph = nullptr, s_collect = nullptr;
+using SubpixelOffset_t = void (*)(void *aCamera, float aX, float aY, uint32_t aWidth, uint32_t aHeight, uint32_t aPhase);
+SubpixelOffset_t s_subpixelOffset = nullptr;
+// Not hooked.
 Execute_t s_fragments = nullptr;
 RegisterStage_t s_registerStage = nullptr;
 ClearStage_t s_clearStage = nullptr;
@@ -83,6 +88,8 @@ constexpr uint8_t kDraws = 2;
 constexpr size_t kCameraDrawer = 0x24D0, kCameraCollector = 0x2C40, kCollector = 0x40;
 // RenderStageCollector: a stage's buckets, and the size of one. GRender: its register of stages.
 constexpr size_t kBuckets = 10, kBucketSize = 0x1C0, kStageRegistry = 0x120;
+// The collector: its size, the memory it takes pages from, its camera and which of two lists it wants.
+constexpr size_t kCollectorSize = 0xDF300, kCollectorPages = kCollector + 0x49F08, kCollectorCamera = 0x18, kCollectorList = 0xDF2C0;
 // rend::FragmentBuilder: its size and its color.
 constexpr size_t kBuilderSize = 0x40550, kBuilderColor = 0x4E4;
 constexpr size_t kSettingsSize = 0x80, kSettingsFlags = 0x11;
@@ -96,9 +103,23 @@ struct Node {
   int32_t feature = 0;
 };
 
+// The debug step's kinds.
+constexpr int32_t kShapes = 0, kText = 1;
+// How bright a color is in the scene, which the game goes on to darken: of filled shapes, and of lines.
+constexpr float kFillGain = 1.2F, kLineGain = 6.0F;
+// How much more solid a filled shape is in the scene, to look as solid as it is asked to be.
+constexpr float kFillSolid = 1.7F;
+// Thick lines have a black edge this many times as wide, so that they show on bright ground.
+constexpr float kEdge = 1.8F;
+// The context's size, and where it keeps what is bound.
+constexpr size_t kContextSize = 0x48, kContextBound = 0x3A;
+// The camera data's size, and the second of its sets of features: 70, 72, 73, 74, 76 and 78 are the upscalers.
+constexpr size_t kCameraSize = 0x2C50, kCameraFeatures = 0x25B8;
+constexpr uint64_t kUpscaled = 1ULL << 6 | 1ULL << 8 | 1ULL << 9 | 1ULL << 10 | 1ULL << 12 | 1ULL << 14;
+
 struct Vertex {
   float x, y, z;
-  uint16_t color[4]; // linear half floats
+  uint16_t color[4]; // linear half floats, which may be over 1
   uint32_t uv = 0;
 };
 static_assert(sizeof(Vertex) == 24);
@@ -158,7 +179,8 @@ std::deque<Retired> s_retired;
 uint64_t s_frame = 0;
 alignas(16) uint8_t s_builder[kBuilderSize];
 
-thread_local bool t_ours = false;
+// While this thread runs the debug step, and while it runs it for shapes.
+thread_local bool t_ours = false, t_keepOffset = false;
 // A drawer is kept this many frames after its last, for the graphics card to finish with it.
 constexpr uint64_t kKeepFrames = 8;
 
@@ -175,9 +197,9 @@ uint16_t Half(float aValue) {
   return static_cast<uint16_t>((exponent << 10) | ((bits >> 13) & 0x3FF));
 }
 
-uint16_t Linear(uint8_t aValue) {
+uint16_t Linear(uint8_t aValue, float aGain) {
   const float value = static_cast<float>(aValue) / 255.0F;
-  return Half(value > 0.04045F ? std::pow((value + 0.055F) / 1.055F, 2.4F) : value / 12.92F);
+  return Half(aGain * (value > 0.04045F ? std::pow((value + 0.055F) / 1.055F, 2.4F) : value / 12.92F));
 }
 
 void Release(void *aDrawer) {
@@ -245,7 +267,8 @@ private:
 };
 
 // A line aWidth metres thick from its middle to its edges: a bar with three sides.
-void AddBar(Batch &aBatch, const RED4ext::Vector4 &aFrom, const RED4ext::Vector4 &aTo, float aWidth, const uint16_t *aColor) {
+// With aEdge only its inside shows, which is what is round a thinner bar within it.
+void AddBar(Batch &aBatch, const RED4ext::Vector4 &aFrom, const RED4ext::Vector4 &aTo, float aWidth, const uint16_t *aColor, bool aEdge) {
   float d[3] = {aTo.X - aFrom.X, aTo.Y - aFrom.Y, aTo.Z - aFrom.Z};
   const float length = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
   if (length < 1e-4F) {
@@ -273,7 +296,11 @@ void AddBar(Batch &aBatch, const RED4ext::Vector4 &aFrom, const RED4ext::Vector4
   }
   for (int side = 0; side < 3; ++side) {
     const int next = (side + 1) % 3;
-    aBatch.Index({side, next, side + 3, next, next + 3, side + 3, side, side + 3, next, next, side + 3, next + 3}, base);
+    if (aEdge) {
+      aBatch.Index({side, next, side + 3, next, next + 3, side + 3}, base);
+    } else {
+      aBatch.Index({side, side + 3, next, next, side + 3, next + 3}, base);
+    }
   }
 }
 
@@ -285,8 +312,13 @@ void *Build(const std::vector<Item> &aItems, const std::unordered_map<uint64_t, 
     if (!drawer) {
       drawer = NewDrawer();
     }
-    const float alpha = static_cast<float>(aItem.color.Alpha) / 255.0F * aStrength;
-    const uint16_t color[4] = {Linear(aItem.color.Red), Linear(aItem.color.Green), Linear(aItem.color.Blue), Half(alpha)};
+    const bool filled = aItem.shape == Shape::Triangles;
+    float alpha = static_cast<float>(aItem.color.Alpha) / 255.0F * aStrength;
+    if (filled) {
+      alpha = std::fmin(alpha * kFillSolid, 1.0F);
+    }
+    const float gain = filled ? kFillGain : kLineGain;
+    const uint16_t color[4] = {Linear(aItem.color.Red, gain), Linear(aItem.color.Green, gain), Linear(aItem.color.Blue, gain), Half(alpha)};
     const bool triangles = aItem.shape == Shape::Triangles || aItem.size > 0;
     const bool clear = alpha < 0.999F;
     const int key = (triangles ? 1 : 0) | (aThroughWalls ? 2 : 0) | (clear ? 4 : 0);
@@ -305,7 +337,9 @@ void *Build(const std::vector<Item> &aItems, const std::unordered_map<uint64_t, 
     }
     for (size_t n = 0; n + 1 < aItem.points.size(); n += 2) {
       if (aItem.size > 0) {
-        AddBar(batch, aItem.points[n], aItem.points[n + 1], aItem.size, color);
+        const uint16_t black[4] = {0, 0, 0, color[3]};
+        AddBar(batch, aItem.points[n], aItem.points[n + 1], aItem.size * kEdge, black, true);
+        AddBar(batch, aItem.points[n], aItem.points[n + 1], aItem.size, color, false);
       } else {
         const uint16_t base = batch.Room(2);
         batch.Add(&aItem.points[n].X, color);
@@ -333,14 +367,50 @@ void *Build(const std::vector<Item> &aItems, const std::unordered_map<uint64_t, 
 
 uint8_t *CameraOf(void *aContext) { return *reinterpret_cast<uint8_t **>(static_cast<uint8_t *>(aContext) + kContextCamera); }
 
-// Hands a drawer's shapes to the frame. The camera's own drawer is put straight back.
-void Collect(void *aDrawer, void *aContext, void *aJobs) {
-  auto *slot = reinterpret_cast<void **>(CameraOf(aContext) + kCameraDrawer);
-  void *was = *slot;
-  *slot = aDrawer;
+uint8_t *&PointerAt(void *aBase, size_t aOffset) {
+  return *reinterpret_cast<uint8_t **>(static_cast<uint8_t *>(aBase) + aOffset);
+}
+
+// A context to run the step with, in place of the one of the step it is in.
+class Copy {
+public:
+  // For shapes the step is told there is no upscaler, so that it draws at the size and with the depth the
+  // scene has before one.
+  Copy(void *aContext, int32_t aKind) : m_from(static_cast<uint8_t *>(aContext)) {
+    std::memcpy(m_context, aContext, sizeof(m_context));
+    uint8_t *camera = CameraOf(aContext);
+    if (!camera) {
+      return;
+    }
+    m_camera.resize(kCameraSize / sizeof(Block));
+    std::memcpy(m_camera.data(), camera, kCameraSize);
+    PointerAt(m_context, kContextCamera) = Camera();
+    if (aKind == kShapes) {
+      *reinterpret_cast<uint64_t *>(Camera() + kCameraFeatures) &= ~kUpscaled;
+    }
+  }
+  // What the step bound, for the step it is in to let go of.
+  ~Copy() { std::memcpy(m_from + kContextBound, m_context + kContextBound, kContextSize - kContextBound); }
+  Copy(const Copy &) = delete;
+  Copy &operator=(const Copy &) = delete;
+
+  void *Context() { return m_context; }
+  uint8_t *Camera() { return reinterpret_cast<uint8_t *>(m_camera.data()); }
+
+private:
+  struct alignas(16) Block {
+    uint8_t bytes[16];
+  };
+  uint8_t *m_from;
+  alignas(8) uint8_t m_context[kContextSize];
+  std::vector<Block> m_camera;
+};
+
+// Hands a drawer's shapes to the frame a copy stands for.
+void Collect(void *aDrawer, Copy &aCopy, void *aJobs) {
+  PointerAt(aCopy.Camera(), kCameraDrawer) = static_cast<uint8_t *>(aDrawer);
   Node node;
-  s_collect(&node, aContext, aJobs);
-  *slot = was;
+  s_collect(&node, aCopy.Context(), aJobs);
 }
 
 uint32_t Stage() {
@@ -354,29 +424,28 @@ uint32_t Stage() {
   return stage;
 }
 
-// While this lives, only what is collected is in the debug stage. What was there is put back after.
-class Alone {
+// A list of shapes of a copy's own. Only one is in use at a time.
+class OwnList {
 public:
-  explicit Alone(void *aContext)
-      : m_collector(*reinterpret_cast<uint8_t **>(CameraOf(aContext) + kCameraCollector) + kCollector), m_stage(Stage()),
-        m_buckets(m_collector + kBucketSize * kBuckets * m_stage) {
-    std::memcpy(m_was, m_buckets, sizeof(m_was));
-    std::memset(m_buckets, 0, sizeof(m_was));
+  explicit OwnList(Copy &aCopy) {
+    static std::vector<uint64_t> memory(kCollectorSize / sizeof(uint64_t));
+    m_list = reinterpret_cast<uint8_t *>(memory.data());
+    uint8_t *theirs = PointerAt(aCopy.Camera(), kCameraCollector);
+    PointerAt(m_list, kCollectorPages) = PointerAt(theirs, kCollectorPages);
+    PointerAt(m_list, kCollectorCamera) = PointerAt(theirs, kCollectorCamera);
+    m_list[kCollectorList] = theirs[kCollectorList];
+    PointerAt(aCopy.Camera(), kCameraCollector) = m_list;
   }
-  ~Alone() {
+  ~OwnList() {
     for (size_t bucket = 0; bucket < kBuckets; ++bucket) {
-      s_clearStage(m_collector, m_stage, static_cast<uint8_t>(bucket));
+      s_clearStage(m_list + kCollector, Stage(), static_cast<uint8_t>(bucket));
     }
-    std::memcpy(m_buckets, m_was, sizeof(m_was));
   }
-  Alone(const Alone &) = delete;
-  Alone &operator=(const Alone &) = delete;
+  OwnList(const OwnList &) = delete;
+  OwnList &operator=(const OwnList &) = delete;
 
 private:
-  uint8_t *m_collector;
-  uint32_t m_stage;
-  uint8_t *m_buckets;
-  uint8_t m_was[kBucketSize * kBuckets];
+  uint8_t *m_list;
 };
 
 // Takes in what scripts changed, and lets go of what the graphics card is done with.
@@ -405,7 +474,7 @@ void Update() {
 }
 
 // Collecting text moves its letters to where they are on the screen, so it is made again every frame.
-void CollectText(void *aContext, void *aJobs) {
+void CollectText(Copy &aCopy, void *aJobs) {
   if (s_texts.empty()) {
     return;
   }
@@ -423,19 +492,28 @@ void CollectText(void *aContext, void *aJobs) {
     s_addWorldText(s_builder, &item.points[0].X, 0, 0, &view, item.size);
   }
   s_builderDtor(s_builder);
-  Collect(drawer, aContext, aJobs);
+  Collect(drawer, aCopy, aJobs);
   s_retired.push_back({drawer, s_frame});
 }
 
 bool Draws(const void *aContext) { return (static_cast<const uint8_t *>(aContext)[kContextFlags] & kDraws) != 0; }
 
-// Runs the engine's debug step inside another step.
-void RunStep(int32_t aKind, void *aContext, void *aJobs) {
+// Runs the engine's debug step inside another step. For shapes the camera keeps its offset for the frame,
+// which the upscaler expects.
+void RunStep(int32_t aKind, Copy &aCopy, void *aJobs) {
   Node node;
   node.kind = aKind;
   t_ours = true;
-  s_fragments(&node, aContext, aJobs);
+  t_keepOffset = aKind == kShapes;
+  s_fragments(&node, aCopy.Context(), aJobs);
+  t_keepOffset = false;
   t_ours = false;
+}
+
+void OnSubpixelOffset(void *aCamera, float aX, float aY, uint32_t aWidth, uint32_t aHeight, uint32_t aPhase) {
+  if (!t_keepOffset) {
+    s_subpixelOffset(aCamera, aX, aY, aWidth, aHeight, aPhase);
+  }
 }
 
 // Other mods that draw collect their shapes in the debug step. In a run of ours they wait for their own.
@@ -475,36 +553,40 @@ Plan s_plan;
 
 // Runs the debug step where both runs of the frame do. aWanted is asked in the first.
 void RunPlanned(int32_t aKind, void *aContext, void *aJobs, bool aWanted) {
-  if (!Draws(aContext)) {
+  const bool draws = Draws(aContext);
+  if (!draws) {
     s_plan.Set(aContext, aKind, aWanted);
-    if (aWanted) {
-      RunStep(aKind, aContext, aJobs);
-    }
+  } else {
+    aWanted = s_plan.Get(aContext, aKind);
+  }
+  if (!aWanted) {
     return;
   }
-  if (!s_plan.Get(aContext, aKind)) {
+  Copy copy(aContext, aKind);
+  if (!draws) {
+    RunStep(aKind, copy, aJobs);
     return;
   }
   std::lock_guard frame(s_frameLock);
-  Alone alone(aContext);
-  if (aKind == 0) {
+  OwnList list(copy);
+  if (aKind == kText) {
+    CollectText(copy, aJobs);
+  } else {
     Update();
     if (s_drawer) {
-      Collect(s_drawer, aContext, aJobs);
+      Collect(s_drawer, copy, aJobs);
     }
-  } else {
-    CollectText(aContext, aJobs);
   }
-  RunStep(aKind, aContext, aJobs);
+  RunStep(aKind, copy, aJobs);
 }
 
-void OnFxaa(void *aNode, void *aContext, void *aJobs) {
-  s_fxaa(aNode, aContext, aJobs);
-  RunPlanned(0, aContext, aJobs, s_wanted);
+void OnUpscale(void *aNode, void *aContext, void *aJobs) {
+  RunPlanned(kShapes, aContext, aJobs, s_wanted);
+  s_upscale(aNode, aContext, aJobs);
 }
 
 void OnGlyph(void *aNode, void *aContext, void *aJobs) {
-  RunPlanned(1, aContext, aJobs, s_wanted && s_hasText);
+  RunPlanned(kText, aContext, aJobs, s_wanted && s_hasText);
   s_glyph(aNode, aContext, aJobs);
 }
 
@@ -645,10 +727,11 @@ bool Load(const RED4ext::v1::Sdk *aSdk, RED4ext::v1::PluginHandle aHandle) {
     void **original;
   };
   const Hook hooks[] = {{kCollectExecute, reinterpret_cast<void *>(&OnCollect), reinterpret_cast<void **>(&s_collect)},
-                        {kFxaaExecute, reinterpret_cast<void *>(&OnFxaa), reinterpret_cast<void **>(&s_fxaa)},
+                        {kUpscaleExecute, reinterpret_cast<void *>(&OnUpscale), reinterpret_cast<void **>(&s_upscale)},
+                        {kSubpixelOffset, reinterpret_cast<void *>(&OnSubpixelOffset), reinterpret_cast<void **>(&s_subpixelOffset)},
                         {kGlyphExecute, reinterpret_cast<void *>(&OnGlyph), reinterpret_cast<void **>(&s_glyph)}};
-  uintptr_t done[3]{};
-  for (size_t n = 0; n < 3; ++n) {
+  uintptr_t done[4]{};
+  for (size_t n = 0; n < 4; ++n) {
     const uintptr_t address = find(hooks[n].hash);
     if (!address || !aSdk->hooking->Attach(aHandle, reinterpret_cast<void *>(address), hooks[n].detour, hooks[n].original)) {
       aSdk->logger->Warn(aHandle, "a drawing step could not be hooked, so shapes are drawn flat on the screen");
