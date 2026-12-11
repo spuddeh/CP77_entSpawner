@@ -763,6 +763,53 @@ function editor.getCursorSceneHit(excludeIds, usePhysical)
     return editor.getRaySceneIntersection(editor.getScreenToWorldRay(), origin, excludeIds, usePhysical ~= false)
 end
 
+-- How far each spawnable's boxes reach from its position, and what that was worked out from.
+local boxReach = setmetatable({}, { __mode = "k" })
+local meshIntersection, entityIntersection = nil, nil
+
+---The furthest corner of a box from where its own zero is.
+local function furthestCorner(box, scale)
+    local x = math.max(math.abs(box.min.x), math.abs(box.max.x)) * (scale and math.abs(scale.x) or 1)
+    local y = math.max(math.abs(box.min.y), math.abs(box.max.y)) * (scale and math.abs(scale.y) or 1)
+    local z = math.max(math.abs(box.min.z), math.abs(box.max.z)) * (scale and math.abs(scale.z) or 1)
+    return math.sqrt(x * x + y * y + z * z)
+end
+
+---Whether a line passes near enough a spawnable to hit it. Testing its boxes takes far longer, so this
+---is asked first. Only those tested as meshes or entities are ever left out.
+---@param line { x: number, y: number, z: number, dx: number, dy: number, dz: number } Where it starts and its direction, one metre long.
+---@return boolean
+local function mayHit(spawnable, line)
+    meshIntersection = meshIntersection or require("modules/classes/spawn/mesh/mesh").calculateIntersection
+    entityIntersection = entityIntersection or require("modules/classes/spawn/entity/entity").calculateIntersection
+
+    local test = spawnable.calculateIntersection
+    local known = boxReach[spawnable]
+    if test == meshIntersection then
+        local box, scale = spawnable.bBox, spawnable.scale
+        if not known or known.box ~= box or known.x ~= scale.x or known.y ~= scale.y or known.z ~= scale.z then
+            known = { box = box, x = scale.x, y = scale.y, z = scale.z, reach = furthestCorner(box, scale) }
+            boxReach[spawnable] = known
+        end
+    elseif test == entityIntersection then
+        if not known or known.box ~= spawnable.meshes then
+            known = { box = spawnable.meshes, reach = 0 }
+            for _, mesh in pairs(spawnable.meshes) do
+                local at = mesh.position
+                known.reach = math.max(known.reach, math.sqrt(at.x * at.x + at.y * at.y + at.z * at.z) + furthestCorner(mesh.bbox))
+            end
+            boxReach[spawnable] = known
+        end
+    else
+        return true
+    end
+
+    local position, reach = spawnable.position, known.reach * 1.1 + 0.1
+    local x, y, z = position.x - line.x, position.y - line.y, position.z - line.z
+    local along = x * line.dx + y * line.dy + z * line.dz
+    return along >= -reach and x * x + y * y + z * z - along * along <= reach * reach
+end
+
 ---Finds the nearest spawned or physical ray intersection.
 ---@param ray Vector4 Normalized ray direction.
 ---@param origin Vector4 Ray origin in world space.
@@ -771,9 +818,12 @@ end
 ---@return { hit: boolean, isNode: boolean, allHits: table[], result: table? } hitData
 function editor.getRaySceneIntersection(ray, origin, excludeIds, usePhysical)
     local hits = {}
+    local length = math.max(math.sqrt(ray.x * ray.x + ray.y * ray.y + ray.z * ray.z), 1e-6)
+    local line = { x = origin.x, y = origin.y, z = origin.z, dx = ray.x / length, dy = ray.y / length, dz = ray.z / length }
 
     for _, element in pairs(editor.spawnedUI.paths) do
-        if element.ref.visible and not element.ref:isLocked() and utils.isA(element.ref, "spawnableElement") then
+        local spawnable = element.ref.spawnable
+        if spawnable and element.ref.visible and mayHit(spawnable, line) and not element.ref:isLocked() and utils.isA(element.ref, "spawnableElement") then
             local hit = element.ref.spawnable:calculateIntersection(origin, ray)
 
             if hit.hit and (not excludeIds or (excludeIds and not excludeIds[element.ref.id])) then
