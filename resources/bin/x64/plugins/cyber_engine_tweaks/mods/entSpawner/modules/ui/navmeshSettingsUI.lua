@@ -9,6 +9,13 @@ local navmeshSettingsUI = {}
 navmeshSettingsUI.surfaceLabels = { "Regular", "Road", "Pavement", "Stairs", "Terrain", "Crouchable", "Drones" }
 navmeshSettingsUI.surfaceAreaIds = { 3, 4, 5, 15, 1, 2, 16 }
 
+---Surfaces a new floor can be told to get: 0 is whatever is round it.
+navmeshSettingsUI.newSurfaceLabels, navmeshSettingsUI.newSurfaceAreaIds = { "Match" }, { 0 }
+for index, label in ipairs(navmeshSettingsUI.surfaceLabels) do
+    navmeshSettingsUI.newSurfaceLabels[index + 1] = label
+    navmeshSettingsUI.newSurfaceAreaIds[index + 1] = navmeshSettingsUI.surfaceAreaIds[index]
+end
+
 ---What a link can be, with the navmesh area id each is written as.
 navmeshSettingsUI.linkLabels = { "Join", "Door", "Ladder", "Jump", "Elevator" }
 navmeshSettingsUI.linkAreaIds = { 3, 10, 11, 12, 14 }
@@ -80,8 +87,8 @@ end
 ---Draws the section's rows. The caller owns the tree node round them.
 function navmeshSettingsUI.draw()
     style.sectionHeaderStart("Drawing")
-    valueCombo("New floors are", "navmeshNewSurface", navmeshSettingsUI.surfaceLabels, navmeshSettingsUI.surfaceAreaIds,
-        "The surface a floor gets when it is drawn. NPCs choose their way by it: crowds keep to pavement, and roads cost more to cross.\nChange a drawn floor by selecting it in the Navmesh tab.")
+    valueCombo("New floors are", "navmeshFloorSurface", navmeshSettingsUI.newSurfaceLabels, navmeshSettingsUI.newSurfaceAreaIds,
+        "The surface a floor gets when it is drawn. Match takes it from the navmesh round the floor. NPCs choose their way by it: crowds keep to pavement, and roads cost more to cross.\nChange a drawn floor by selecting it in the Navmesh tab.")
     checkbox("Keep a person's width from what is drawn", "navmeshNewShrink",
         "On: click along the walls, and the floor is pulled in so NPCs do not walk into them.\nOff: the floor is exactly what was clicked.")
     valueCombo("New links are", "navmeshNewLinkArea", navmeshSettingsUI.linkLabels, navmeshSettingsUI.linkAreaIds,
