@@ -101,7 +101,7 @@ end
 
 ---Builds tiles from a navmesh document and swaps them into the live navmesh in place of the last
 ---build's.
----@param document table The navmeshDocument module, or anything with its `name`, `shapes` and `links`.
+---@param document { shapes: navmeshShape[], links: navmeshLinkData[] }
 ---@return navmeshBuildResult
 function navmeshBuilder.build(document)
     -- The plugin reads shapes as one flat list: for each, its corner count, cut-out, surface area
@@ -110,7 +110,7 @@ function navmeshBuilder.build(document)
     local skipped = {}
 
     for index, shape in ipairs(document.shapes) do
-        local name = string.format("%s %d", shape.kind == "cut" and "Cut-out" or "Floor", index)
+        local name = shape.name or string.format("%s %d", shape.kind == "cut" and "Cut-out" or "Floor", index)
         if shape.off then
             -- Left out on purpose.
         elseif #shape.points < 3 then
@@ -151,7 +151,7 @@ function navmeshBuilder.build(document)
     -- The game's tiles are put back first, so floor, cuts and links are added once however often
     -- this runs. The build then puts floor into them where it can.
     Game.WBNavRestoreGame()
-    local lines = Game.WBNavBuild(areas, areaNames, links, linkNames, document.name or "")
+    local lines = Game.WBNavBuild(areas, areaNames, links, linkNames, "World Builder")
     local result = { ok = false, summary = lines[1] or "The plugin gave no answer.", issues = skipped }
     result.ok = result.summary:sub(1, 2) == "ok"
 
@@ -220,11 +220,10 @@ function navmeshBuilder.clear()
     navmeshBuilder.last = nil
 end
 
----The last build as an export carries it: each tile's bytes as base64. Nil when nothing is built.
+---What was last built as an export carries it: each tile's bytes as base64. Nil when that is nothing.
+---@param links navmeshLinkData[]
 ---@return table? navmesh `{ tiles = { { agent = 0, bytes = "..." }, ... } }`
-function navmeshBuilder.getExportData()
-    if not navmeshBuilder.available() then return nil end
-
+local function exportData(links)
     local tiles = {}
     for _, bytes in ipairs(Game.WBNavBuiltTiles()) do
         table.insert(tiles, { agent = 0, bytes = bytes })
@@ -253,8 +252,7 @@ function navmeshBuilder.getExportData()
     -- What the tile's bytes cannot carry about a link: its tags and the animation it plays. The
     -- import writes them into the table beside the tile, keyed by the link's id.
     local linkData = {}
-    local document = require("modules/utils/navmesh/navmeshDocument")
-    for _, link in ipairs(document.links) do
+    for _, link in ipairs(links) do
         if link.gameTile and not link.off and (link.tags or link.smartObject) then
             linkData[navmeshBuilder.linkId(link)] = {
                 tags = link.tags or {}, smartObject = link.smartObject, linkType = link.linkType,
@@ -264,6 +262,115 @@ function navmeshBuilder.getExportData()
     end
 
     return { tiles = tiles, gameTiles = gameTiles, linkData = linkData }
+end
+
+-- The game's own tiles are kept here as they were before any edit, so that a project can be exported
+-- from anywhere. Side of a tile, metres.
+local TILE_FILE, TILE_SIZE = "data/navmesh/tile_%d_%d_%d.json", 32.4
+-- A tile this near (metres, from the player to its middle) is loaded, so one that is not there does
+-- not exist.
+local SEEN = 40
+
+---Whether the game's navmesh here already has a World Builder export in it: one of an installed mod.
+navmeshBuilder.exportInstalled = false
+
+-- The tiles known to have a file.
+local kept = {}
+
+local function gameVersion()
+    return Game.GetSystemRequestsHandler():GetGameVersion()
+end
+
+---Keeps the game's own tiles that the last build put edited ones in place of, for exports.
+function navmeshBuilder.keepTiles()
+    if not navmeshBuilder.available() then return end
+
+    local function keep(agent, x, y, bytes)
+        local path = string.format(TILE_FILE, agent, x, y)
+        if kept[path] then return end
+        kept[path] = true
+        local known = config.fileExists(path) and config.loadFile(path) or nil
+        if known and known.game == gameVersion() and (known.bytes ~= "" or bytes == "") then return end
+        config.saveFile(path, { game = gameVersion(), bytes = bytes })
+    end
+
+    for index, line in ipairs(Game.WBNavOriginals()) do
+        if index == 1 then
+            navmeshBuilder.exportInstalled = line == "exported"
+        else
+            local agent, x, y, bytes = line:match("^(%d+)|(-?%d+)|(-?%d+)|(.+)$")
+            if agent then keep(tonumber(agent), tonumber(x), tonumber(y), bytes) end
+        end
+    end
+
+    local here = GetPlayer():GetWorldPosition()
+    for _, line in ipairs(Game.WBNavMissing()) do
+        local agent, x, y = line:match("^(%d+)|(-?%d+)|(-?%d+)$")
+        agent, x, y = tonumber(agent), tonumber(x), tonumber(y)
+        local dx, dy = (x + 0.5) * TILE_SIZE - here.x, (y + 0.5) * TILE_SIZE - here.y
+        if dx * dx + dy * dy <= SEEN * SEEN then keep(agent, x, y, "") end
+    end
+end
+
+---Works out what an export writes for some navmesh, wherever the player is. Nothing that is loaded
+---changes.
+---@param list navmeshProjectData[] One for each project that is exported.
+---@return table? navmesh Nil when there is none.
+---@return string[] problems What could not be exported, a line each.
+function navmeshBuilder.export(list)
+    local all = { name = "World Builder", shapes = {}, links = {} }
+    for _, from in ipairs(list) do
+        for _, shape in ipairs(from.shapes or {}) do all.shapes[#all.shapes + 1] = shape end
+        for _, link in ipairs(from.links or {}) do all.links[#all.links + 1] = link end
+    end
+    if #all.shapes == 0 and #all.links == 0 then return nil, {} end
+    if not navmeshBuilder.available() then
+        return nil, { "The WorldBuilderNavmesh plugin is not loaded. It needs RED4ext and game version 2.5." }
+    end
+
+    -- The tiles kept for the cells it is in and those beside them.
+    local asked = {}
+    local function ask(point)
+        for dx = -1, 1 do
+            for dy = -1, 1 do
+                local x, y = math.floor(point.x / TILE_SIZE) + dx, math.floor(point.y / TILE_SIZE) + dy
+                local path = string.format(TILE_FILE, 0, x, y)
+                if not asked[path] then
+                    asked[path] = true
+                    local known = config.fileExists(path) and config.loadFile(path) or nil
+                    if known and known.game == gameVersion() then Game.WBNavSaveTile(0, x, y, known.bytes or "") end
+                end
+            end
+        end
+    end
+    for _, shape in ipairs(all.shapes) do
+        for index, a in ipairs(shape.points) do
+            local b = shape.points[index % #shape.points + 1]
+            local steps = math.max(1, math.ceil(math.max(math.abs(b.x - a.x), math.abs(b.y - a.y)) / TILE_SIZE))
+            for step = 0, steps do ask({ x = a.x + (b.x - a.x) * step / steps, y = a.y + (b.y - a.y) * step / steps }) end
+        end
+    end
+    for _, link in ipairs(all.links) do ask(link.from) end
+
+    local last, navmesh, problems = navmeshBuilder.last, nil, {}
+    Game.WBNavOffline(true)
+    local ok, err = pcall(function()
+        local result = navmeshBuilder.build(all)
+        navmesh = exportData(all.links)
+        for _, issue in ipairs(result.issues) do problems[#problems + 1] = issue end
+        for _, line in ipairs(Game.WBNavMissing()) do
+            local x, y = line:match("^%d+|(-?%d+)|(-?%d+)$")
+            problems[#problems + 1] = string.format("The navmesh round %.0f, %.0f has not been seen yet. Go there once with the project loaded, then export again.",
+                (tonumber(x) + 0.5) * TILE_SIZE, (tonumber(y) + 0.5) * TILE_SIZE)
+        end
+    end)
+    Game.WBNavOffline(false)
+    navmeshBuilder.last = last
+    if not ok then
+        logger:error("Navmesh export: " .. tostring(err))
+        return nil, { "It could not be built: " .. tostring(err) }
+    end
+    return navmesh, problems
 end
 
 return navmeshBuilder

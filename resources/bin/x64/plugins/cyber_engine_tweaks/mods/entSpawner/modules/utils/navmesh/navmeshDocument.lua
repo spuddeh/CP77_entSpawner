@@ -1,11 +1,15 @@
----The navmesh a modder has drawn: floors, cut-outs and links, as plain points in the world.
----It is its own file under `data/navmesh/`, not part of the element tree.
+---What the Navmesh tab works on: the navmesh of one loaded project. It lives in the project's root
+---group (see `navmeshData`), so it is saved, loaded and unloaded with everything else in it.
 
 local config = require("modules/utils/core/config")
-
+local saveState = require("modules/utils/project/saveState")
+local navmeshData = require("modules/utils/navmesh/navmeshData")
 local navmeshDocument = {}
 
+-- Navmesh files from before projects carried it.
 local FOLDER = "data/navmesh/"
+-- The game's tiles are kept in that folder too, under this.
+local TILE_PREFIX = "tile_"
 
 ---@class navmeshShape
 ---@field kind string "floor" or "cut".
@@ -45,8 +49,9 @@ local FOLDER = "data/navmesh/"
 ---@field parent integer? Id of the group it is in, none at the top.
 ---@field closed boolean? Its rows are folded away.
 
----The open document.
-navmeshDocument.name = "navmesh"
+---The project being worked on: the root group of its tree, nil when none is loaded.
+---@type positionableGroup?
+navmeshDocument.root = nil
 ---@type navmeshShape[]
 navmeshDocument.shapes = {}
 ---@type navmeshLinkData[]
@@ -61,77 +66,149 @@ navmeshDocument.rejected = {}
 navmeshDocument.revision = 0
 ---Counts every change, those that build nothing included.
 navmeshDocument.changes = 0
----Counts the files opened.
+---Counts the times it became another project's, or was replaced under the editor.
 navmeshDocument.opened = 0
 
-local saveAt = nil
+-- The table the lists above are in, and whether the project has it yet: one with nothing in it has none.
+local data, stored = nil, false
+-- How often the project's navmesh was moved, when it was last looked at.
+local moves = 0
+-- What was loaded when it was last looked at.
+local loaded = ""
 
--- Seconds a change waits before it is written, so a drag is one write.
-local SAVE_DELAY = 0.5
-
-local function path(name)
-    return FOLDER .. name .. ".json"
+---The projects loaded.
+---@return positionableGroup[]
+function navmeshDocument.projects()
+    local list = {}
+    local spawnedUI = saveState.spawnedUI
+    for _, child in ipairs(spawnedUI and spawnedUI.root and spawnedUI.root.childs or {}) do
+        if saveState.isSavableRootGroup(child) then list[#list + 1] = child end
+    end
+    return list
 end
 
----Marks the document changed: readers rebuild, and it is saved shortly.
+local function bind(root)
+    navmeshDocument.root = root
+    data = root and root.navmesh or {}
+    stored = root ~= nil and root.navmesh ~= nil
+    moves = root and root.navmeshMoves or 0
+    for _, field in ipairs({ "shapes", "links", "groups", "rejected" }) do
+        if type(data[field]) ~= "table" then data[field] = {} end
+        navmeshDocument[field] = data[field]
+    end
+    navmeshDocument.revision = navmeshDocument.revision + 1
+    navmeshDocument.opened = navmeshDocument.opened + 1
+end
+
+---Works on another project's navmesh.
+---@param root positionableGroup?
+function navmeshDocument.select(root)
+    if root ~= navmeshDocument.root then bind(root) end
+end
+
+---Called every frame: follows the projects as they are loaded, unloaded, moved and undone.
+function navmeshDocument.sync()
+    local projects = navmeshDocument.projects()
+    local present, known = false, {}
+    for _, root in ipairs(projects) do
+        present = present or root == navmeshDocument.root
+        if root.navmesh and root.visible ~= false then
+            known[#known + 1] = tostring(root.id) .. tostring(root.navmesh) .. (root.navmeshMoves or 0)
+        end
+    end
+
+    if not present then
+        local first = projects[1]
+        for _, root in ipairs(projects) do
+            if root.navmesh then
+                first = root
+                break
+            end
+        end
+        if first or navmeshDocument.root then bind(first) end
+    elseif (stored and navmeshDocument.root.navmesh ~= data) or (not stored and navmeshDocument.root.navmesh ~= nil)
+        or (navmeshDocument.root.navmeshMoves or 0) ~= moves then
+        bind(navmeshDocument.root)
+    end
+
+    local now = table.concat(known, "|")
+    if now ~= loaded then
+        loaded = now
+        navmeshDocument.revision = navmeshDocument.revision + 1
+    end
+end
+
+---Everything that is loaded and not hidden, as one navmesh to build.
+---@return { shapes: navmeshShape[], links: navmeshLinkData[] }
+function navmeshDocument.live()
+    local all = { shapes = {}, links = {} }
+    local function add(from)
+        for _, shape in ipairs(from.shapes or {}) do all.shapes[#all.shapes + 1] = shape end
+        for _, link in ipairs(from.links or {}) do all.links[#all.links + 1] = link end
+    end
+
+    local here = navmeshDocument.root
+    if here and here.visible ~= false then add(navmeshDocument) end
+    for _, root in ipairs(navmeshDocument.projects()) do
+        if root ~= here and root.navmesh and root.visible ~= false then add(root.navmesh) end
+    end
+    return all
+end
+
+---Writes the lists into the project, which then has something to save.
+local function store()
+    local root = navmeshDocument.root
+    if not root then return end
+
+    data.shapes, data.links, data.groups, data.rejected = navmeshDocument.shapes, navmeshDocument.links, navmeshDocument.groups, navmeshDocument.rejected
+    stored = #data.shapes + #data.links + #data.groups + #data.rejected > 0
+    root.navmesh = stored and data or nil
+    saveState.markDirty(root)
+end
+
+---Marks the navmesh changed: it is built again.
 function navmeshDocument.touch()
     navmeshDocument.revision = navmeshDocument.revision + 1
     navmeshDocument.note()
 end
 
----Marks a change that builds nothing, such as a name: it is only saved.
+---Marks a change that builds nothing, such as a name.
 function navmeshDocument.note()
     navmeshDocument.changes = navmeshDocument.changes + 1
-    saveAt = os.clock() + SAVE_DELAY
+    store()
 end
 
----Marks a change that is no step of its own to undo, such as a group folded away: it is only saved.
+---Marks a change that is no step of its own to undo, such as a group folded away.
 function navmeshDocument.keep()
-    saveAt = os.clock() + SAVE_DELAY
+    store()
 end
 
----Writes the document now.
-function navmeshDocument.save()
-    saveAt = nil
-    config.saveFile(path(navmeshDocument.name), {
-        version = 1,
-        shapes = navmeshDocument.shapes,
-        links = navmeshDocument.links,
-        groups = #navmeshDocument.groups > 0 and navmeshDocument.groups or nil,
-        rejected = #navmeshDocument.rejected > 0 and navmeshDocument.rejected or nil
-    })
-end
-
----Called every frame: writes a changed document once it has settled.
-function navmeshDocument.tick()
-    if saveAt and os.clock() >= saveAt then
-        navmeshDocument.save()
+---Names of the navmesh files from before projects carried their navmesh.
+---@return string[]
+function navmeshDocument.files()
+    local names = {}
+    for _, file in pairs(dir(FOLDER)) do
+        local name = type(file.name) == "string" and file.name:match("^(.+)%.json$")
+        if name and name:sub(1, #TILE_PREFIX) ~= TILE_PREFIX then names[#names + 1] = name end
     end
+    table.sort(names)
+    return names
 end
 
----Opens a document by name, empty when it has no file yet.
+---Adds one of those files to the project. The file stays.
 ---@param name string
-function navmeshDocument.open(name)
-    if saveAt then
-        navmeshDocument.save()
-    end
+function navmeshDocument.addFile(name)
+    local root = navmeshDocument.root
+    local from = config.loadFile(FOLDER .. name .. ".json")
+    if not root or type(from) ~= "table" then return end
 
-    navmeshDocument.name = name
-    navmeshDocument.shapes = {}
-    navmeshDocument.links = {}
-    navmeshDocument.groups = {}
-    navmeshDocument.rejected = {}
-
-    if config.fileExists(path(name)) then
-        local data = config.loadFile(path(name))
-        navmeshDocument.shapes = type(data.shapes) == "table" and data.shapes or {}
-        navmeshDocument.links = type(data.links) == "table" and data.links or {}
-        navmeshDocument.groups = type(data.groups) == "table" and data.groups or {}
-        navmeshDocument.rejected = type(data.rejected) == "table" and data.rejected or {}
-    end
-
-    navmeshDocument.revision = navmeshDocument.revision + 1
-    navmeshDocument.opened = navmeshDocument.opened + 1
+    store()
+    navmeshData.merge(root, from)
+    data, stored = root.navmesh, true
+    moves = root.navmeshMoves or 0
+    navmeshDocument.shapes, navmeshDocument.links = data.shapes, data.links
+    navmeshDocument.groups, navmeshDocument.rejected = data.groups, data.rejected
+    navmeshDocument.touch()
 end
 
 ---@class navmeshItem
@@ -270,22 +347,6 @@ function navmeshDocument.removeGroup(group)
         if not navmeshDocument.isWithin(other.id, group.id) then kept[#kept + 1] = other end
     end
     navmeshDocument.groups = kept
-end
-
----Names of the documents that have a file.
----@return string[]
-function navmeshDocument.list()
-    local names = {}
-
-    for _, file in pairs(dir(FOLDER)) do
-        local name = type(file.name) == "string" and file.name:match("^(.+)%.json$")
-        if name then
-            table.insert(names, name)
-        end
-    end
-
-    table.sort(names)
-    return names
 end
 
 ---@param kind string "floor" or "cut".

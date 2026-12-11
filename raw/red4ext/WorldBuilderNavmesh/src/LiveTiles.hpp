@@ -43,6 +43,21 @@ std::string FloorGame(const std::vector<navbuild::Area> &aAreas, int aAgent, std
 // Puts the game's own tile back wherever this tool has an edited copy of it in the mesh.
 std::string RestoreGame();
 
+// While on, floors, cuts and links are put into copies of the game's tiles and the live mesh is left
+// alone. EditedGameTiles and BuiltBytes then give the copies: what an export writes.
+void SetOffline(bool aOn);
+
+// Hands over one of the game's tiles as read in another session, for a place that is not loaded.
+// No bytes: the game has no tile there.
+void Save(const GameTile &aTile);
+
+// The game's tiles that edited ones stand in for, as they were first read. aExported: at least one
+// of them came from a mod World Builder exported, and is left out.
+std::vector<GameTile> Originals(bool &aExported);
+
+// The cells the last build found no tile of the game's in.
+std::vector<GameTile> Missing();
+
 // Every game tile that stands edited, for the export.
 std::vector<GameTile> EditedGameTiles();
 

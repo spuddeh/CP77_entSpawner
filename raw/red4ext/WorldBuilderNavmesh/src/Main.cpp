@@ -479,6 +479,82 @@ void Native_EditedGameTiles(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame
   ReturnTexts(aOut, tiles);
 }
 
+// What Base64 writes, read back.
+std::vector<uint8_t> FromBase64(const std::string &aText) {
+  std::vector<uint8_t> out;
+  out.reserve(aText.size() / 4 * 3);
+  uint32_t bits = 0;
+  int count = 0;
+  for (const char c : aText) {
+    const int value = c >= 'A' && c <= 'Z'   ? c - 'A'
+                      : c >= 'a' && c <= 'z' ? c - 'a' + 26
+                      : c >= '0' && c <= '9' ? c - '0' + 52
+                      : c == '+'             ? 62
+                      : c == '/'             ? 63
+                                             : -1;
+    if (value < 0) {
+      continue;
+    }
+    bits = (bits << 6) | static_cast<uint32_t>(value);
+    count += 6;
+    if (count >= 8) {
+      count -= 8;
+      out.push_back(static_cast<uint8_t>(bits >> count));
+    }
+  }
+  return out;
+}
+
+// native func WBNavOffline(on: Bool) -> String
+// On: builds go into copies of the game's tiles and leave the live mesh alone, for an export.
+void Native_Offline(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::CString *aOut, int64_t) {
+  bool on = false;
+  RED4ext::GetParameter(aFrame, &on);
+  aFrame->code++;
+  LiveTiles::SetOffline(on);
+  Return(aOut, on ? "export build on" : "export build off");
+}
+
+// native func WBNavSaveTile(agent: Int32, x: Int32, y: Int32, bytes: String) -> String
+// Hands over a game tile saved in another session. Empty bytes: the game has none there.
+void Native_SaveTile(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::CString *aOut, int64_t) {
+  int32_t agent = 0, x = 0, y = 0;
+  RED4ext::CString text;
+  RED4ext::GetParameter(aFrame, &agent);
+  RED4ext::GetParameter(aFrame, &x);
+  RED4ext::GetParameter(aFrame, &y);
+  RED4ext::GetParameter(aFrame, &text);
+  aFrame->code++;
+  LiveTiles::Save({agent, x, y, FromBase64(text.c_str())});
+  if (aOut) {
+    *aOut = RED4ext::CString("ok");
+  }
+}
+
+// native func WBNavOriginals() -> array<String>, each "agent|x|y|base64" of a game tile that stands
+// edited, as it was. The first entry is "exported" when one of them came from an exported mod, else "".
+void Native_Originals(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::DynArray<RED4ext::CString> *aOut, int64_t) {
+  aFrame->code++;
+  bool exported = false;
+  const std::vector<LiveTiles::GameTile> tiles = LiveTiles::Originals(exported);
+  std::vector<std::string> lines = {exported ? "exported" : ""};
+  for (const LiveTiles::GameTile &tile : tiles) {
+    lines.push_back(std::to_string(tile.agent) + "|" + std::to_string(tile.x) + "|" + std::to_string(tile.y) + "|" + Base64(tile.bytes));
+  }
+  ReturnTexts(aOut, lines);
+}
+
+// native func WBNavMissing() -> array<String>, each "agent|x|y" of a cell the last build needed a
+// game tile in and found none.
+void Native_Missing(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::DynArray<RED4ext::CString> *aOut, int64_t) {
+  aFrame->code++;
+  std::vector<std::string> lines;
+  for (const LiveTiles::GameTile &tile : LiveTiles::Missing()) {
+    lines.push_back(std::to_string(tile.agent) + "|" + std::to_string(tile.x) + "|" + std::to_string(tile.y));
+  }
+  ReturnTexts(aOut, lines);
+}
+
 // native func WBNavCutGame(shapes: array<Float>) -> String
 // Each shape: its corner count, then 1 to keep a person's width from it or 0, then x, y, z per corner.
 void Native_CutGame(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::CString *aOut, int64_t) {
@@ -554,6 +630,10 @@ void RegisterNatives() {
                  "array:String");
   RegisterNative("WBNavBuiltTiles", &Native_BuiltTiles, {}, "array:String");
   RegisterNative("WBNavEditedGameTiles", &Native_EditedGameTiles, {}, "array:String");
+  RegisterNative("WBNavOffline", &Native_Offline, {{"Bool", "on"}});
+  RegisterNative("WBNavSaveTile", &Native_SaveTile, {{"Int32", "agent"}, {"Int32", "x"}, {"Int32", "y"}, {"String", "bytes"}});
+  RegisterNative("WBNavOriginals", &Native_Originals, {}, "array:String");
+  RegisterNative("WBNavMissing", &Native_Missing, {}, "array:String");
   RegisterNative("WBNavCutGame", &Native_CutGame, {{"array:Float", "shapes"}});
   RegisterNative("WBNavRestoreGame", &Native_RestoreGame, {});
   RegisterNative("WBNavRemoveBuilt", &Native_RemoveBuilt, {});
