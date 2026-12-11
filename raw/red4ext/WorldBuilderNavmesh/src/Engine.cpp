@@ -15,40 +15,34 @@ namespace {
 constexpr uint32_t kAddTile = 429329681;
 // unsigned dtNavMesh::removeTile(dtTileRef ref, unsigned char** data, int* dataSize)
 constexpr uint32_t kRemoveTile = 1400639066;
-// const dtMeshTile* dtNavMesh::getTileAt(int x, int y, int layer) const
-constexpr uint32_t kGetTileAt = 2426736695;
-// dtTileRef dtNavMesh::getTileRef(const dtMeshTile* tile) const
-constexpr uint32_t kGetTileRef = 2468155505;
-// red::ScopedLock<red::old::RWSpinLock&>: an 8-byte object holding the lock pointer.
-constexpr uint32_t kScopedLock_ctor = 2588612770;
+// Detour's tile lookups and the scoped locks' constructors are inlined out of some builds, so the
+// lookups are done here and the locks are taken with the lock's own functions.
+// void red::old::RWSpinLock::Acquire() and AcquireShared()
+constexpr uint32_t kAcquire = 4056026290;
+constexpr uint32_t kAcquireShared = 1301483273;
+// The destructors of red::ScopedLock and red::ScopedSharedLock over that lock: 8-byte objects that
+// hold the lock's address.
 constexpr uint32_t kScopedLock_dtor = 3673821602;
-// red::ScopedSharedLock<red::old::RWSpinLock&>, the read side.
-constexpr uint32_t kScopedSharedLock_ctor = 1248140025;
 constexpr uint32_t kScopedSharedLock_dtor = 1509364729;
-// int dtNavMesh::getTilesAt(int x, int y, const dtMeshTile** tiles, int maxTiles) const
-constexpr uint32_t kGetTilesAt = 3827700168;
 
 using AddTile_t = uint32_t (*)(void *, uint8_t *, int32_t, int32_t, uint64_t, uint64_t *);
 using RemoveTile_t = uint32_t (*)(void *, uint64_t, uint8_t **, int32_t *);
-using GetTileAt_t = const void *(*)(const void *, int32_t, int32_t, int32_t);
-using GetTileRef_t = uint64_t (*)(const void *, const void *);
-using LockCtor_t = void *(*)(void *aStorage, void *aLock);
+using Acquire_t = void (*)(void *aLock);
 using LockDtor_t = void (*)(void *aStorage);
 
 AddTile_t s_addTile = nullptr;
 RemoveTile_t s_removeTile = nullptr;
-GetTileAt_t s_getTileAt = nullptr;
-GetTileRef_t s_getTileRef = nullptr;
-using GetTilesAt_t = int (*)(const void *, int32_t, int32_t, const void **, int32_t);
-LockCtor_t s_lockCtor = nullptr;
+Acquire_t s_acquire = nullptr;
 LockDtor_t s_lockDtor = nullptr;
-LockCtor_t s_sharedCtor = nullptr;
+Acquire_t s_acquireShared = nullptr;
 LockDtor_t s_sharedDtor = nullptr;
-GetTilesAt_t s_getTilesAt = nullptr;
 
 constexpr size_t kNavmeshMaxTiles = 0x30;
+constexpr size_t kNavmeshBucketMask = 0x38;
+constexpr size_t kNavmeshBuckets = 0x40;
 constexpr size_t kNavmeshTiles = 0x50;
 constexpr size_t kTileSize = 0x68;
+constexpr size_t kTileNext = 0x60;
 
 template <typename T> T At(const char *aBase, size_t aOffset) { return *reinterpret_cast<const T *>(aBase + aOffset); }
 
@@ -64,6 +58,31 @@ constexpr size_t kTileDataSize = 0x58;
 
 template <typename T> T Resolve(uint32_t aHash) {
   return reinterpret_cast<T>(RED4ext::UniversalRelocBase::Resolve(aHash));
+}
+
+// The tiles of a cell, one after another, as Detour's own lookups find them: the cell's bucket
+// holds a tile, and each tile the next in its bucket. Pass null for the first.
+const char *NextTileIn(const void *aNavmesh, int32_t aX, int32_t aY, const char *aAfter) {
+  auto navmesh = reinterpret_cast<const char *>(aNavmesh);
+  const char *tile;
+  const char *last = aAfter;
+  if (aAfter) {
+    tile = At<const char *>(aAfter, kTileNext);
+  } else {
+    const uint32_t hash = static_cast<uint32_t>(aX) * 0x8da6b343U - static_cast<uint32_t>(aY) * 0x27e9c7bfU;
+    const uint32_t bucket = hash & At<uint32_t>(navmesh, kNavmeshBucketMask);
+    tile = At<const char *const *>(navmesh, kNavmeshBuckets)[bucket];
+  }
+  // A tile that is its own next ends the bucket, as in the engine.
+  while (tile && tile != last) {
+    auto header = At<const navtile::Header *>(tile, 0x08);
+    if (header && header->x == aX && header->y == aY) {
+      return tile;
+    }
+    last = tile;
+    tile = At<const char *>(tile, kTileNext);
+  }
+  return nullptr;
 }
 
 char *NavigationSystem() {
@@ -95,16 +114,12 @@ char *NavigationSystem() {
 bool Load() {
   s_addTile = Resolve<AddTile_t>(kAddTile);
   s_removeTile = Resolve<RemoveTile_t>(kRemoveTile);
-  s_getTileAt = Resolve<GetTileAt_t>(kGetTileAt);
-  s_getTileRef = Resolve<GetTileRef_t>(kGetTileRef);
-  s_lockCtor = Resolve<LockCtor_t>(kScopedLock_ctor);
+  s_acquire = Resolve<Acquire_t>(kAcquire);
   s_lockDtor = Resolve<LockDtor_t>(kScopedLock_dtor);
-  s_sharedCtor = Resolve<LockCtor_t>(kScopedSharedLock_ctor);
+  s_acquireShared = Resolve<Acquire_t>(kAcquireShared);
   s_sharedDtor = Resolve<LockDtor_t>(kScopedSharedLock_dtor);
-  s_getTilesAt = Resolve<GetTilesAt_t>(kGetTilesAt);
   Links::Load();
-  return s_addTile && s_removeTile && s_getTileAt && s_getTileRef && s_lockCtor && s_lockDtor && s_sharedCtor &&
-         s_sharedDtor && s_getTilesAt;
+  return s_addTile && s_removeTile && s_acquire && s_lockDtor && s_acquireShared && s_sharedDtor;
 }
 
 void *Navmesh(int aAgent) {
@@ -119,8 +134,9 @@ char *System() { return NavigationSystem(); }
 
 SystemLock::SystemLock(size_t aOffset) {
   auto system = NavigationSystem();
-  if (system && s_lockCtor) {
-    s_lockCtor(&m_lock, system + aOffset);
+  if (system && s_acquire) {
+    s_acquire(system + aOffset);
+    m_lock = system + aOffset;
   }
 }
 
@@ -132,8 +148,9 @@ SystemLock::~SystemLock() {
 
 ExclusiveLock::ExclusiveLock() {
   auto system = NavigationSystem();
-  if (system && s_lockCtor) {
-    s_lockCtor(&m_lock, system + kNavigationLock);
+  if (system && s_acquire) {
+    s_acquire(system + kNavigationLock);
+    m_lock = system + kNavigationLock;
   }
 }
 
@@ -145,8 +162,9 @@ ExclusiveLock::~ExclusiveLock() {
 
 SharedLock::SharedLock() {
   auto system = NavigationSystem();
-  if (system && s_sharedCtor) {
-    s_sharedCtor(&m_lock, system + kNavigationLock);
+  if (system && s_acquireShared) {
+    s_acquireShared(system + kNavigationLock);
+    m_lock = system + kNavigationLock;
   }
 }
 
@@ -165,10 +183,9 @@ const uint8_t *LiveTile::Data() const { return At<const uint8_t *>(tile, kTileDa
 uint32_t LiveTile::Salt() const { return At<uint32_t>(tile, 0x00); }
 
 int TilesAt(const void *aNavmesh, int32_t aX, int32_t aY, LiveTile *aOut, int aMax) {
-  const void *found[32];
-  const int n = s_getTilesAt(aNavmesh, aX, aY, found, aMax < 32 ? aMax : 32);
-  for (int i = 0; i < n; ++i) {
-    aOut[i].tile = reinterpret_cast<const char *>(found[i]);
+  int n = 0;
+  for (const char *tile = NextTileIn(aNavmesh, aX, aY, nullptr); tile && n < aMax; tile = NextTileIn(aNavmesh, aX, aY, tile)) {
+    aOut[n++].tile = tile;
   }
   return n;
 }
@@ -210,10 +227,23 @@ uint32_t RemoveTile(void *aNavmesh, uint64_t aRef) {
 }
 
 const void *TileAt(const void *aNavmesh, int32_t aX, int32_t aY, int32_t aLayer) {
-  return s_getTileAt(aNavmesh, aX, aY, aLayer);
+  for (const char *tile = NextTileIn(aNavmesh, aX, aY, nullptr); tile; tile = NextTileIn(aNavmesh, aX, aY, tile)) {
+    if (At<const navtile::Header *>(tile, 0x08)->layer == aLayer) {
+      return tile;
+    }
+  }
+  return nullptr;
 }
 
-uint64_t TileRef(const void *aNavmesh, const void *aTile) { return s_getTileRef(aNavmesh, aTile); }
+uint64_t TileRef(const void *aNavmesh, const void *aTile) {
+  if (!aTile) {
+    return 0;
+  }
+  auto tile = reinterpret_cast<const char *>(aTile);
+  const char *first = At<const char *>(reinterpret_cast<const char *>(aNavmesh), kNavmeshTiles);
+  const uint64_t index = static_cast<uint64_t>(tile - first) / kTileSize;
+  return static_cast<uint64_t>(At<uint32_t>(tile, 0x00)) << 48 | index << 20;
+}
 
 const uint8_t *TileData(const void *aTile) {
   return *reinterpret_cast<const uint8_t *const *>(reinterpret_cast<const char *>(aTile) + kTileData);
