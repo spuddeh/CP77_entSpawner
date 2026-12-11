@@ -58,6 +58,8 @@ local MOVER_REACH = { vehicle = 4, person = 1 }
 local NAV_TOP, NAV_HEIGHTS = 1.5, { 0.85, 1.2 }
 -- Navmesh lies up to this far (metres) above the floor under it.
 local NAV_LIFT = 0.4
+-- Lower than this (metres) there is no telling a thing from the floor.
+local LEAST_HEIGHT = 0.05
 -- Two neighbouring cells of one navmesh differ in height by less than this, metres.
 local NAV_STEP = 0.5
 -- What stands on the navmesh is measured again on cells this many times finer, for its outline,
@@ -812,7 +814,7 @@ function navmeshScan.start()
 
     state = { ox = position.x, oy = position.y, oz = position.z, radius = math.floor(reach / STEP),
         stage = 1, cells = {}, edges = {}, queue = {}, head = 1, doors = {}, movers = {},
-        seed = 0, nav = {}, navQueue = {}, navHead = 1, topHead = 1, testHead = 1, blocked = {}, minHeight = settings.navmeshScanMinHeight,
+        seed = 0, nav = {}, navQueue = {}, navHead = 1, topHead = 1, testHead = 1, blocked = {}, minHeight = math.max(settings.navmeshScanMinHeight, LEAST_HEIGHT),
         solidHead = 1, hulls = {}, fine = {}, fineList = {}, fineHead = 1, probeHead = 1, marks = {} }
     solids.ask(position.x, position.y, reach)
     state.movers = moversAround(reach + 10)
@@ -842,36 +844,22 @@ function navmeshScan.cancel()
     navmeshScan.status = ""
 end
 
--- Sides of the ring that shows how far a scan looks, and how far (metres) up or down from its
--- middle it follows the ground.
-local RING_SIDES, RING_FOLLOW = 72, 2
-local ringAt, ringPoints = nil, {}
+-- Sides of the ring that shows how far a scan looks.
+local RING_SIDES = 96
 
----The ring a scan looks inside: round the last one, or round the player before the first.
+---The ring a scan looks inside, flat at the player's feet: round the last scan, or round the
+---player before the first.
 ---@return table middle { x, y, z }
 ---@return table[] points
 function navmeshScan.ring()
-    local middle = centre
-    if not middle then
-        local position = GetPlayer():GetWorldPosition()
-        middle = { x = position.x, y = position.y, z = position.z }
+    local middle = centre or GetPlayer():GetWorldPosition()
+    local points = {}
+    for side = 1, RING_SIDES do
+        local angle = 2 * math.pi * side / RING_SIDES
+        points[side] = { x = middle.x + settings.navmeshScanReach * math.cos(angle), y = middle.y + settings.navmeshScanReach * math.sin(angle), z = middle.z }
     end
 
-    local reach = settings.navmeshScanReach
-    local name = string.format("%.1f|%.1f|%.1f|%.1f", middle.x, middle.y, middle.z, reach)
-    if name ~= ringAt then
-        ringAt, ringPoints = name, {}
-        local queries = Game.GetSpatialQueriesSystem()
-        for side = 1, RING_SIDES do
-            local angle = 2 * math.pi * side / RING_SIDES
-            local x, y = middle.x + reach * math.cos(angle), middle.y + reach * math.sin(angle)
-            local ok, hit = queries:SyncRaycastByCollisionGroup(Vector4.new(x, y, middle.z + RING_FOLLOW, 1),
-                Vector4.new(x, y, middle.z - RING_FOLLOW, 1), COLLISION_GROUP, true, false)
-            ringPoints[side] = { x = x, y = y, z = ok and hit.position.z or middle.z }
-        end
-    end
-
-    return middle, ringPoints
+    return middle, points
 end
 
 ---Whether it is time for a scan: the player has stopped somewhere away from the last one.
