@@ -412,7 +412,7 @@ uint64_t Fnv1a64(const std::string &aText) {
 //                        linkNames: array<String>, project: String) -> array<String>
 // Builds the project's navmesh and puts it in the live mesh in place of the last build.
 // areas: for each area its corner count, cut-out (0 or 1), surface area id, options (1 shrink its
-//   edges, 2 change the surface of floor already there),
+//   edges, 2 change the surface of floor already there, 4 only that),
 //   then x, y, z for each corner. links: nine numbers each: from x, y, z, to x, y, z, two-way
 //   (0 or 1), radius, area id. The names are in the same order.
 // Returns the summary line (starts "ok" when every tile went in), then one line per issue.
@@ -442,6 +442,7 @@ void Native_Build(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext:
     const int options = static_cast<int>(areas[at + 3]);
     area.shrinkEdges = (options & 1) != 0;
     area.repaint = (options & 2) != 0;
+    area.paintOnly = (options & 4) != 0;
     for (uint32_t c = 0; c < corners; ++c) {
       area.corners.push_back({areas[at + 4 + c * 3], areas[at + 5 + c * 3], areas[at + 6 + c * 3]});
     }
@@ -467,6 +468,7 @@ void Native_Build(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext:
   std::set<std::pair<int, int>> merged;
   std::vector<std::string> mergeIssues;
   const std::string joined = LiveTiles::FloorGame(areaList, Engine::kHuman, merged, mergeIssues);
+  std::erase_if(areaList, [](const navbuild::Area &area) { return area.paintOnly; });
   navbuild::Result result = navbuild::Build(areaList, linkList, navbuild::Settings{}, &merged);
   if (!merged.empty()) {
     lines.push_back(joined);
@@ -572,6 +574,36 @@ void Native_Originals(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4
   ReturnTexts(aOut, lines);
 }
 
+// native func WBNavLinksNear(point: Vector4, radius: Float, agent: Int32) -> array<String>
+// See View::LinksNear.
+void Native_LinksNear(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::DynArray<RED4ext::CString> *aOut, int64_t) {
+  RED4ext::Vector4 point{};
+  float radius = 1.0F;
+  int32_t agent = 0;
+  RED4ext::GetParameter(aFrame, &point);
+  RED4ext::GetParameter(aFrame, &radius);
+  RED4ext::GetParameter(aFrame, &agent);
+  aFrame->code++;
+  ReturnTexts(aOut, View::LinksNear({point.X, point.Y, point.Z}, radius, agent));
+}
+
+// native func WBNavUnlinkGame(id: String, from: Vector4, to: Vector4) -> String
+// Takes one of the game's own links, by its id in decimal, out of the navmesh people use and out of
+// the one large NPCs use, which has most links too. "ok" when people's had it.
+void Native_UnlinkGame(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::CString *aOut, int64_t) {
+  RED4ext::CString id;
+  RED4ext::Vector4 from{}, to{};
+  RED4ext::GetParameter(aFrame, &id);
+  RED4ext::GetParameter(aFrame, &from);
+  RED4ext::GetParameter(aFrame, &to);
+  aFrame->code++;
+  const uint64_t number = std::strtoull(id.c_str(), nullptr, 10);
+  const navtile::GamePoint a{from.X, from.Y, from.Z}, b{to.X, to.Y, to.Z};
+  const std::string people = LiveTiles::UnlinkGame(number, a, b, Engine::kHuman);
+  LiveTiles::UnlinkGame(number, a, b, Engine::kVehicle);
+  Return(aOut, people);
+}
+
 // native func WBNavMissing() -> array<String>, each "agent|x|y" of a cell the last build needed a
 // game tile in and found none.
 void Native_Missing(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::DynArray<RED4ext::CString> *aOut, int64_t) {
@@ -662,6 +694,8 @@ void RegisterNatives() {
   RegisterNative("WBNavOffline", &Native_Offline, {{"Bool", "on"}});
   RegisterNative("WBNavSaveTile", &Native_SaveTile, {{"Int32", "agent"}, {"Int32", "x"}, {"Int32", "y"}, {"String", "bytes"}});
   RegisterNative("WBNavOriginals", &Native_Originals, {}, "array:String");
+  RegisterNative("WBNavLinksNear", &Native_LinksNear, {{"Vector4", "point"}, {"Float", "radius"}, {"Int32", "agent"}}, "array:String");
+  RegisterNative("WBNavUnlinkGame", &Native_UnlinkGame, {{"String", "id"}, {"Vector4", "from"}, {"Vector4", "to"}});
   RegisterNative("WBNavMissing", &Native_Missing, {}, "array:String");
   RegisterNative("WBNavCutGame", &Native_CutGame, {{"array:Float", "shapes"}});
   RegisterNative("WBNavRestoreGame", &Native_RestoreGame, {});

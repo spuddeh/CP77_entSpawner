@@ -19,6 +19,7 @@ local LOOK_SECONDS = 0.2
 ---@field surface integer Navmesh area id of a floor: 3 regular, 4 road, 5 pavement, 15 stairs, 1 terrain, 2 crouchable, 16 drones.
 ---@field shrink boolean Pull a floor's outline in by the width of a person.
 ---@field repaint boolean? A floor also gives its surface to floor already there.
+---@field paint boolean? A floor that adds nothing: it only gives its surface to floor already there.
 ---@field points table[] Corners in order, each { x, y, z } where it was clicked.
 ---@field gameTile boolean? A cut-out that also cuts the game's own navmesh where it overlaps it.
 
@@ -30,6 +31,7 @@ local LOOK_SECONDS = 0.2
 ---@field area integer Navmesh area id of the link: 3 join, 10 door, 11 ladder, 12 jump, 14 elevator.
 ---@field id string? The link's 64-bit id in decimal. A door switches its link on and off by this number; without one the link gets an id from where it is and is always on.
 ---@field door boolean? Placed by the Door tool.
+---@field removed boolean? One of the game's own links, by its `id`, to take out.
 ---@field tags string[]? The link's tags, as the game writes them beside the tile: who may not take it and what it is.
 ---@field smartObject string? The animation an NPC plays on the link: a file name under base\gameplay\smart_objects, without its extension.
 ---@field linkType string? The game's name for the kind of link, such as "Ladder".
@@ -81,9 +83,9 @@ function navmeshDocument.make(navmesh, name, parent, index)
     local element = navmeshElement:new(saveState.spawnedUI)
     element:setNavmesh(navmesh)
     if not name then
-        local kind, count = element:kind(), 1
+        local kind, count = element:look(), 1
         for _, other in ipairs(navmeshDocument.elements) do
-            if other:kind() == kind then count = count + 1 end
+            if other:look() == kind then count = count + 1 end
         end
         name = navmeshElement.kinds[kind].name .. " " .. count
         for _, other in ipairs(parent.childs) do

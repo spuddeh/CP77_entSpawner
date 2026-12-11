@@ -547,6 +547,56 @@ std::string LinkNear(const P3 &aPoint, float aRadius, int aArea, int aAgent) {
   return out;
 }
 
+std::vector<std::string> LinksNear(const P3 &aPoint, float aRadius, int aAgent) {
+  Engine::SharedLock lock;
+  const void *navmesh = lock.Held() ? Engine::Navmesh(aAgent) : nullptr;
+  if (!navmesh) {
+    return {};
+  }
+  std::vector<std::pair<float, std::string>> found;
+  // A link is kept in the tile it starts in, and may reach into the next one.
+  const int cx = static_cast<int>(std::floor(aPoint.x / kTileSize)), cy = static_cast<int>(std::floor(aPoint.y / kTileSize));
+  for (int ty = cy - 1; ty <= cy + 1; ++ty) {
+    for (int tx = cx - 1; tx <= cx + 1; ++tx) {
+      Engine::LiveTile tiles[kMaxLayers];
+      const int n = Engine::TilesAt(navmesh, tx, ty, tiles, kMaxLayers);
+      for (int t = 0; t < n; ++t) {
+        const Engine::LiveTile &tile = tiles[t];
+        if (!tile || !tile.Polys() || !tile.OffMeshCons() || tile.Header()->layer != 0) {
+          continue;
+        }
+        const navtile::Header &h = *tile.Header();
+        for (int32_t i = 0; i < h.offMeshConCount; ++i) {
+          const navtile::OffMeshCon &c = tile.OffMeshCons()[i];
+          if (c.poly >= h.polyCount) {
+            continue;
+          }
+          const P3 from{c.pos[0], c.pos[2], c.pos[1]}, to{c.pos[3], c.pos[5], c.pos[4]};
+          const float ex = to.x - from.x, ey = to.y - from.y, ez = to.z - from.z;
+          const float length = ex * ex + ey * ey + ez * ez;
+          const float along = length > 0 ? ((aPoint.x - from.x) * ex + (aPoint.y - from.y) * ey + (aPoint.z - from.z) * ez) / length : 0.0F;
+          const float at = std::clamp(along, 0.0F, 1.0F);
+          const float dx = from.x + ex * at - aPoint.x, dy = from.y + ey * at - aPoint.y, dz = from.z + ez * at - aPoint.z;
+          const float off = std::sqrt(dx * dx + dy * dy + dz * dz);
+          if (off > aRadius) {
+            continue;
+          }
+          char text[200];
+          snprintf(text, sizeof(text), "%llu|%d|%d|%.3f|%.3f|%.3f|%.3f|%.3f|%.3f", static_cast<unsigned long long>(c.id),
+                   tile.Polys()[c.poly].Area(), c.flags & 1, from.x, from.y, from.z, to.x, to.y, to.z);
+          found.emplace_back(off, text);
+        }
+      }
+    }
+  }
+  std::sort(found.begin(), found.end());
+  std::vector<std::string> out;
+  for (auto &entry : found) {
+    out.push_back(std::move(entry.second));
+  }
+  return out;
+}
+
 std::string Probe(const P3 &aPoint, int aAgent) {
   const std::set<const uint8_t *> owned = LiveTiles::OwnedBuffers();
   Engine::SharedLock lock;

@@ -1537,6 +1537,212 @@ std::string MergeFloor(navtile::Tile &aTile, const std::vector<FloorTri> &aFloor
   return FinishEdited(aTile, cell, aSettings);
 }
 
+namespace {
+
+// A triangle cut up along lines, into as few triangles as the lines allow.
+struct Cutter {
+  static constexpr double kSame = 1e-3; // metres: points this near are one, and lie on an edge
+  std::vector<P2> points;
+  std::vector<std::array<int, 3>> tris; // counter-clockwise
+  std::set<std::pair<int, int>> kept;   // edges that are part of a line, lowest index first
+
+  static std::pair<int, int> Key(int aA, int aB) { return {std::min(aA, aB), std::max(aA, aB)}; }
+
+  // How far along aA to aB a point is (0 to 1), and how far off it.
+  double Along(const P2 &aP, int aA, int aB, double &aOff) const {
+    const P2 &a = points[static_cast<size_t>(aA)], &b = points[static_cast<size_t>(aB)];
+    const double ex = b.x - a.x, ey = b.y - a.y, length = ex * ex + ey * ey;
+    const double t = length > 0 ? ((aP.x - a.x) * ex + (aP.y - a.y) * ey) / length : 0;
+    aOff = length > 0 ? std::fabs((aP.x - a.x) * ey - (aP.y - a.y) * ex) / std::sqrt(length) : 1e9;
+    return t;
+  }
+
+  // The vertex at a point, made when there is none. -1 when the point is outside.
+  int Insert(const P2 &aP) {
+    for (size_t i = 0; i < points.size(); ++i) {
+      if (std::hypot(points[i].x - aP.x, points[i].y - aP.y) <= kSame) {
+        return static_cast<int>(i);
+      }
+    }
+    int a = -1, b = -1, inside = -1;
+    double nearest = 5 * kSame;
+    for (size_t t = 0; t < tris.size(); ++t) {
+      const auto &v = tris[t];
+      bool in = true;
+      for (size_t j = 0; j < 3; ++j) {
+        double off = 0;
+        const double along = Along(aP, v[j], v[(j + 1) % 3], off);
+        const bool left = Cross(points[static_cast<size_t>(v[j])], points[static_cast<size_t>(v[(j + 1) % 3])], aP) > 0;
+        in = in && left;
+        if (along > 0 && along < 1 && off < nearest) {
+          nearest = off, a = v[j], b = v[(j + 1) % 3];
+        }
+      }
+      if (in) {
+        inside = static_cast<int>(t);
+      }
+    }
+    if (a >= 0 && (nearest <= kSame || inside < 0)) {
+      const int made = static_cast<int>(points.size());
+      points.push_back(aP);
+      for (size_t t = 0, count = tris.size(); t < count; ++t) {
+        for (size_t j = 0; j < 3; ++j) {
+          const int p = tris[t][j], q = tris[t][(j + 1) % 3], r = tris[t][(j + 2) % 3];
+          if (Key(p, q) == Key(a, b)) {
+            tris[t] = {p, made, r};
+            tris.push_back({made, q, r});
+            break;
+          }
+        }
+      }
+      if (kept.erase(Key(a, b))) {
+        kept.insert(Key(a, made));
+        kept.insert(Key(made, b));
+      }
+      return made;
+    }
+    if (inside < 0) {
+      return -1;
+    }
+    const int made = static_cast<int>(points.size());
+    points.push_back(aP);
+    const std::array<int, 3> v = tris[static_cast<size_t>(inside)];
+    tris[static_cast<size_t>(inside)] = {v[0], v[1], made};
+    tris.push_back({v[1], v[2], made});
+    tris.push_back({v[2], v[0], made});
+    return made;
+  }
+
+  // Makes the straight way between two vertices an edge.
+  void Line(int aA, int aB, int aDepth = 0) {
+    if (aA < 0 || aB < 0 || aA == aB || aDepth > 60) {
+      return;
+    }
+    // A vertex on the way splits it.
+    int on = -1;
+    double first = 1;
+    for (size_t i = 0; i < points.size(); ++i) {
+      double off = 0;
+      const double along = static_cast<int>(i) == aA || static_cast<int>(i) == aB ? 2 : Along(points[i], aA, aB, off);
+      if (along > 0 && along < first && off <= kSame) {
+        on = static_cast<int>(i), first = along;
+      }
+    }
+    if (on >= 0) {
+      Line(aA, on, aDepth + 1);
+      Line(on, aB, aDepth + 1);
+      return;
+    }
+
+    const P2 a = points[static_cast<size_t>(aA)], b = points[static_cast<size_t>(aB)];
+    const auto at = [&](int aV) -> const P2 & { return points[static_cast<size_t>(aV)]; };
+    const auto across = [&](int aP, int aQ) {
+      return aP != aA && aP != aB && aQ != aA && aQ != aB && SegmentsCross(a, b, at(aP), at(aQ));
+    };
+    // The triangle with an edge, that way round: its place and its third corner.
+    const auto find = [&](int aP, int aQ, size_t &aTri, int &aThird) {
+      for (aTri = 0; aTri < tris.size(); ++aTri) {
+        for (size_t j = 0; j < 3; ++j) {
+          if (tris[aTri][j] == aP && tris[aTri][(j + 1) % 3] == aQ) {
+            aThird = tris[aTri][(j + 2) % 3];
+            return true;
+          }
+        }
+      }
+      return false;
+    };
+    std::vector<std::pair<int, int>> crossing;
+    for (const auto &v : tris) {
+      for (size_t j = 0; j < 3; ++j) {
+        if (v[j] < v[(j + 1) % 3] && across(v[j], v[(j + 1) % 3])) {
+          crossing.push_back({v[j], v[(j + 1) % 3]});
+        }
+      }
+    }
+    for (const auto &[p, q] : crossing) {
+      if (kept.count(Key(p, q))) {
+        // Two lines cross: there is a corner where they do.
+        const double dp = Cross(a, b, at(p)), dq = Cross(a, b, at(q)), s = dp / (dp - dq);
+        const int middle = Insert({at(p).x + (at(q).x - at(p).x) * s, at(p).y + (at(q).y - at(p).y) * s});
+        if (middle >= 0 && middle != aA && middle != aB && middle != p && middle != q) {
+          Line(aA, middle, aDepth + 1);
+          Line(middle, aB, aDepth + 1);
+        }
+        return;
+      }
+    }
+    // Each edge that crosses the way is turned, as often as it takes.
+    for (size_t next = 0, most = crossing.size() * 20 + 20; next < crossing.size() && next < most; ++next) {
+      const auto [p, q] = crossing[next];
+      size_t t = 0, o = 0;
+      int r = -1, d = -1;
+      if (!find(p, q, t, r) || !find(q, p, o, d)) {
+        continue;
+      }
+      if (Cross(at(p), at(d), at(r)) > 1e-12 && Cross(at(d), at(q), at(r)) > 1e-12) {
+        tris[t] = {p, d, r};
+        tris[o] = {d, q, r};
+        if (across(d, r)) {
+          crossing.push_back({d, r});
+        }
+      } else {
+        crossing.push_back({p, q});
+      }
+    }
+    kept.insert(Key(aA, aB));
+  }
+};
+
+} // namespace
+
+std::map<std::pair<int, int>, std::vector<FloorTri>> PaintsByCell(const std::vector<Area> &aAreas, const Settings &aSettings) {
+  std::map<std::pair<int, int>, std::vector<FloorTri>> out;
+  for (const bool cuts : {true, false}) {
+    for (const Area &area : aAreas) {
+      if (area.cutOut != cuts || area.corners.size() < 3) {
+        continue;
+      }
+      Poly poly;
+      std::map<std::pair<double, double>, double> heights;
+      for (const GamePoint &p : area.corners) {
+        poly.push_back({p.x, p.y});
+        heights[{p.x, p.y}] = p.z;
+      }
+      if (SignedArea(poly) < 0) {
+        std::reverse(poly.begin(), poly.end());
+      }
+      if (SignedArea(poly) < kMinArea || !IsSimple(poly)) {
+        continue;
+      }
+      const Plane plane = FitPlane(area.corners);
+      Poly moved;
+      if (cuts && area.shrinkEdges && Offset(poly, -aSettings.agentRadius, moved)) {
+        poly = moved;
+      }
+      std::vector<std::array<P2, 3>> tris;
+      if (!EarClip(poly, tris)) {
+        continue;
+      }
+      for (const auto &t : tris) {
+        FloorTri tri{};
+        double minX = t[0].x, maxX = minX, minY = t[0].y, maxY = minY;
+        for (size_t j = 0; j < 3; ++j) {
+          const auto own = heights.find({t[j].x, t[j].y});
+          tri.x[j] = t[j].x, tri.y[j] = t[j].y, tri.z[j] = own != heights.end() ? own->second : plane.Z(t[j]);
+          minX = std::min(minX, t[j].x), maxX = std::max(maxX, t[j].x), minY = std::min(minY, t[j].y), maxY = std::max(maxY, t[j].y);
+        }
+        tri.areaId = cuts ? kNoPaint : area.areaId;
+        for (int y = static_cast<int>(std::floor(minY / kCellSize)); y <= static_cast<int>(std::floor(maxY / kCellSize)); ++y) {
+          for (int x = static_cast<int>(std::floor(minX / kCellSize)); x <= static_cast<int>(std::floor(maxX / kCellSize)); ++x) {
+            out[{x, y}].push_back(tri);
+          }
+        }
+      }
+    }
+  }
+  return out;
+}
+
 std::string PaintTile(navtile::Tile &aTile, const std::vector<FloorTri> &aPaint, const Settings &aSettings, double &aPainted) {
   struct Paint {
     P2 p[3];
@@ -1545,7 +1751,6 @@ std::string PaintTile(navtile::Tile &aTile, const std::vector<FloorTri> &aPaint,
     double minX, maxX, minY, maxY;
   };
   std::vector<Paint> paints;
-  bool mixed = false;
   for (const FloorTri &f : aPaint) {
     Paint paint{{{f.x[0], f.y[0]}, {f.x[1], f.y[1]}, {f.x[2], f.y[2]}}, {}, f.areaId, 0, 0, 0, 0};
     double z[3] = {f.z[0], f.z[1], f.z[2]};
@@ -1563,7 +1768,6 @@ std::string PaintTile(navtile::Tile &aTile, const std::vector<FloorTri> &aPaint,
     paint.plane.c = z[0] - paint.plane.a * paint.p[0].x - paint.plane.b * paint.p[0].y;
     paint.minX = std::min({paint.p[0].x, paint.p[1].x, paint.p[2].x}), paint.maxX = std::max({paint.p[0].x, paint.p[1].x, paint.p[2].x});
     paint.minY = std::min({paint.p[0].y, paint.p[1].y, paint.p[2].y}), paint.maxY = std::max({paint.p[0].y, paint.p[1].y, paint.p[2].y});
-    mixed = mixed || (!paints.empty() && paints[0].areaId != paint.areaId);
     paints.push_back(paint);
   }
 
@@ -1616,41 +1820,77 @@ std::string PaintTile(navtile::Tile &aTile, const std::vector<FloorTri> &aPaint,
 
     const double minX = std::min({tri.p[0].x, tri.p[1].x, tri.p[2].x}), maxX = std::max({tri.p[0].x, tri.p[1].x, tri.p[2].x});
     const double minY = std::min({tri.p[0].y, tri.p[1].y, tri.p[2].y}), maxY = std::max({tri.p[0].y, tri.p[1].y, tri.p[2].y});
-    std::vector<Tri> bare{tri};
+    std::vector<const Paint *> here;
+    bool changes = false;
     for (const Paint &paint : paints) {
       if (paint.maxX < minX || paint.minX > maxX || paint.maxY < minY || paint.minY > maxY) {
         continue;
       }
-      // Floor that already has this surface is left whole, unless another paint could take it.
-      if (!mixed && paint.areaId == p.Area()) {
+      Poly overlap = {tri.p[0], tri.p[1], tri.p[2]};
+      for (int k = 0; k < 3 && overlap.size() >= 3; ++k) {
+        overlap = ClipHalf(overlap, paint.p[k], paint.p[(k + 1) % 3], true);
+      }
+      if (overlap.size() >= 3 && std::fabs(plane.Z(Centroid(overlap)) - paint.plane.Z(Centroid(overlap))) < kSameFloorHeight) {
+        here.push_back(&paint);
+        changes = changes || (paint.areaId != kNoPaint && paint.areaId != p.Area());
+      }
+    }
+    if (!changes) {
+      put(tri, p.areaAndType);
+      continue;
+    }
+
+    // The sides of the outlines that cross it: those two triangles of the paint do not share.
+    Cutter cutter;
+    cutter.points = {tri.p[0], tri.p[1], tri.p[2]};
+    cutter.tris = {{0, 1, 2}};
+    using Corner = std::pair<double, double>;
+    std::map<std::pair<Corner, Corner>, uint8_t> sides;
+    for (const Paint *paint : here) {
+      for (int k = 0; k < 3; ++k) {
+        const P2 &a = paint->p[k], &b = paint->p[(k + 1) % 3];
+        sides[{{a.x, a.y}, {b.x, b.y}}] = paint->areaId;
+      }
+    }
+    for (const auto &[side, areaId] : sides) {
+      const auto twin = sides.find({side.second, side.first});
+      if (twin != sides.end() && twin->second == areaId) {
         continue;
       }
-      std::vector<Tri> next;
-      for (const Tri &t : bare) {
-        Poly overlap = {t.p[0], t.p[1], t.p[2]};
-        for (int k = 0; k < 3 && overlap.size() >= 3; ++k) {
-          overlap = ClipHalf(overlap, paint.p[k], paint.p[(k + 1) % 3], true);
+      P2 a{side.first.first, side.first.second}, b{side.second.first, side.second.second};
+      bool outside = false;
+      for (int k = 0; k < 3 && !outside; ++k) {
+        const double da = Cross(tri.p[k], tri.p[(k + 1) % 3], a), db = Cross(tri.p[k], tri.p[(k + 1) % 3], b);
+        if (da < 0 && db < 0) {
+          outside = true;
+        } else if (da < 0 || db < 0) {
+          const double t = da / (da - db);
+          (da < 0 ? a : b) = {a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t};
         }
-        std::vector<Tri> inside;
-        if (overlap.size() >= 3 && std::fabs(plane.Z(Centroid(overlap)) - paint.plane.Z(Centroid(overlap))) < kSameFloorHeight) {
-          Fan(overlap, 0, inside);
-        }
-        if (inside.empty()) {
-          next.push_back(t);
-          continue;
-        }
-        for (const Tri &piece : inside) {
-          put(piece, static_cast<uint8_t>((p.areaAndType & 0xC0) | (paint.areaId & 0x3F)));
-          if (paint.areaId != p.Area()) {
-            aPainted += std::fabs(Cross(piece.p[0], piece.p[1], piece.p[2])) / 2;
-          }
-        }
-        Subtract(t, paint.p, plane, paint.plane, next);
       }
-      bare = std::move(next);
+      if (!outside && std::hypot(b.x - a.x, b.y - a.y) > Cutter::kSame) {
+        const int from = cutter.Insert(a), to = cutter.Insert(b);
+        cutter.Line(from, to);
+      }
     }
-    for (const Tri &piece : bare) {
-      put(piece, p.areaAndType);
+    for (const auto &piece : cutter.tris) {
+      const Tri part{{cutter.points[static_cast<size_t>(piece[0])], cutter.points[static_cast<size_t>(piece[1])], cutter.points[static_cast<size_t>(piece[2])]}, 0};
+      const double size = Cross(part.p[0], part.p[1], part.p[2]) / 2;
+      if (size <= kMinArea) {
+        continue;
+      }
+      const P2 middle = Centroid({part.p[0], part.p[1], part.p[2]});
+      uint8_t area = p.Area();
+      for (const Paint *paint : here) {
+        if (PointInTri(middle, paint->p[0], paint->p[1], paint->p[2]) && std::fabs(plane.Z(middle) - paint->plane.Z(middle)) < kSameFloorHeight) {
+          area = paint->areaId == kNoPaint ? area : paint->areaId;
+          break;
+        }
+      }
+      if (area != p.Area()) {
+        aPainted += size;
+      }
+      put(part, static_cast<uint8_t>((p.areaAndType & 0xC0) | (area & 0x3F)));
     }
   }
   if (aPainted < kMinArea) {

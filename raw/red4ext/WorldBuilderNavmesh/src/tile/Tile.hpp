@@ -157,6 +157,10 @@ struct Connection {
 // in the tile's own cell. Call BuildDerived after.
 void AddConnection(Tile &aTile, const Connection &aConnection);
 
+// Takes the off-mesh connection with an id out of a tile, with its stand-in polygon. Vertices stay.
+// False when the tile has none. Call BuildDerived after.
+bool RemoveConnection(Tile &aTile, uint64_t aId);
+
 // What MakeSlab builds.
 struct SlabSpec {
   GamePoint center;       // the square's middle, at its height

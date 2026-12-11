@@ -227,6 +227,75 @@ function navmeshPolygon.union(list)
     end)
 end
 
+-- Corners of the round end of a stroke.
+local ROUND = 12
+
+---The points of a path that matter: the rest are within a distance of the straight way between them.
+local function thinned(points, tolerance, first, last, out)
+    local a, b = points[first], points[last]
+    local ex, ey = b.x - a.x, b.y - a.y
+    local length = math.sqrt(ex * ex + ey * ey)
+    local worst, at = tolerance, nil
+    for index = first + 1, last - 1 do
+        local p = points[index]
+        local off = length > 1e-6 and math.abs((p.x - a.x) * ey - (p.y - a.y) * ex) / length or math.sqrt((p.x - a.x) ^ 2 + (p.y - a.y) ^ 2)
+        local t = (index - first) / (last - first)
+        off = math.max(off, math.abs(p.z - a.z - (b.z - a.z) * t))
+        if off > worst then worst, at = off, index end
+    end
+    if at then
+        thinned(points, tolerance, first, at, out)
+        thinned(points, tolerance, at, last, out)
+    else
+        out[#out + 1] = b
+    end
+    return out
+end
+
+---The outlines of what a round brush covers along a path.
+---@param path table[] Where its middle went, at least one point.
+---@param radius number
+---@return table[] outlines
+function navmeshPolygon.stroke(path, radius)
+    local points = #path > 1 and thinned(path, math.max(0.1, radius * 0.15), 1, #path, { path[1] }) or path
+
+    -- An arc round a point, from one angle to another.
+    local function arc(point, from, to, corners, out)
+        for step = 0, corners do
+            local angle = from + (to - from) * step / corners
+            out[#out + 1] = { x = point.x + math.cos(angle) * radius, y = point.y + math.sin(angle) * radius, z = point.z }
+        end
+        return out
+    end
+
+    local pieces = {}
+    if #points == 1 then
+        local circle = arc(points[1], 0, math.pi * 2, ROUND, {})
+        table.remove(circle)
+        return { circle }
+    end
+    for index = 1, #points - 1 do
+        local a, b = points[index], points[index + 1]
+        local way = math.atan2(b.y - a.y, b.x - a.x)
+        local piece = arc(b, way - math.pi / 2, way + math.pi / 2, ROUND / 2, {})
+        pieces[#pieces + 1] = arc(a, way + math.pi / 2, way + math.pi * 1.5, ROUND / 2, piece)
+    end
+    if #pieces == 1 then return pieces end
+
+    local outlines, holes = navmeshPolygon.union(pieces)
+    if #outlines > 0 and #holes == 0 then return outlines end
+
+    -- A path that closes on itself leaves a hole, which no outline can have: it is made of two.
+    local half = math.ceil(#points / 2)
+    local list = {}
+    for _, part in ipairs({ { 1, half }, { half, #points } }) do
+        local own = {}
+        for index = part[1], part[2] do own[#own + 1] = points[index] end
+        for _, made in ipairs(#own < #points and navmeshPolygon.stroke(own, radius) or {}) do list[#list + 1] = made end
+    end
+    return list
+end
+
 ---An outline cut along the straight line through two points.
 ---@return table[] pieces The outline alone when the line does not cross it.
 function navmeshPolygon.split(points, p, q)

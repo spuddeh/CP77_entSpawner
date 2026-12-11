@@ -19,7 +19,10 @@ navmeshElement.kinds = {
 	ladder = { name = "Ladder", icon = IconGlyphs.Ladder },
 	climb = { name = "Climb", icon = IconGlyphs.StairsUp },
 	vault = { name = "Vault", icon = IconGlyphs.DebugStepOver },
-	link = { name = "Link", icon = IconGlyphs.TransitConnectionVariant }
+	link = { name = "Link", icon = IconGlyphs.TransitConnectionVariant },
+	stairs = { name = "Stairs", icon = IconGlyphs.Stairs },
+	paint = { name = "Paint", icon = IconGlyphs.FormatPaint },
+	removed = { name = "Removed link", icon = IconGlyphs.LinkVariantOff }
 }
 
 -- Loaded on first use, because they need this file themselves. Looking a module up is slow.
@@ -51,7 +54,7 @@ function navmeshElement:new(sUI)
 	o.quickOperations = {
 		[IconGlyphs.Pencil] = {
 			operation = function (instance) getEditor().beginEdit(instance) end,
-			condition = function (instance) return not isEditing(instance) end,
+			condition = function (instance) return not isEditing(instance) and instance:kind() ~= "removed" end,
 			tooltip = "Edit"
 		},
 		[IconGlyphs.CheckBold] = {
@@ -76,14 +79,21 @@ function navmeshElement:kind()
 	if self.shape then return self.shape.kind == "cut" and "cut" or "floor" end
 
 	local link = self.links and self.links[1] or {}
-	return link.prefab or (link.linkType == "Ladder" and "ladder") or (link.door and "door") or "link"
+	return (link.removed and "removed") or link.prefab or (link.linkType == "Ladder" and "ladder") or (link.door and "door") or "link"
+end
+
+---What it is called and shown as, by its part in `navmeshElement.kinds`: a floor can be stairs or paint.
+---@return string
+function navmeshElement:look()
+	local shape = self.shape
+	if shape and shape.kind ~= "cut" then return shape.paint and "paint" or shape.surface == 15 and "stairs" or "floor" end
+	return self:kind()
 end
 
 ---Takes a shape or links. They are kept, not copied.
 ---@param data { shape: navmeshShape?, links: navmeshLinkData[]? }
 function navmeshElement:setNavmesh(data)
 	self.shape, self.links = data.shape, data.links
-	self.icon = navmeshElement.kinds[self:kind()].icon
 	-- Links that belong together are told by a number they share.
 	for _, link in ipairs(self.links or {}) do link.pair = #self.links > 1 and self.id or nil end
 	self:changed()
@@ -92,6 +102,7 @@ end
 ---Says that the shape or links changed.
 function navmeshElement:changed()
 	self.revision = self.revision + 1
+	self.icon = navmeshElement.kinds[self:look()].icon
 	saveState.markDirty(self)
 	if self.parent and self.parent.invalidateAutoCenterCache then self.parent:invalidateAutoCenterCache(true) end
 end
@@ -200,7 +211,8 @@ function navmeshElement:setPosition(position)
 end
 
 function navmeshElement:setPositionDelta(delta)
-	if delta.x == 0 and delta.y == 0 and delta.z == 0 then return end
+	-- One of the game's own links is where the game has it.
+	if (delta.x == 0 and delta.y == 0 and delta.z == 0) or self:kind() == "removed" then return end
 
 	local function shift(point)
 		point.x, point.y, point.z = point.x + delta.x, point.y + delta.y, point.z + delta.z
@@ -218,7 +230,7 @@ end
 
 ---Navmesh only turns about the vertical.
 function navmeshElement:setRotation(rotation)
-	if self.rotationLocked then return end
+	if self.rotationLocked or self:kind() == "removed" then return end
 
 	local yaw = rotation.yaw - self.rotation.yaw
 	self.rotation = EulerAngles.new(0, 0, rotation.yaw)

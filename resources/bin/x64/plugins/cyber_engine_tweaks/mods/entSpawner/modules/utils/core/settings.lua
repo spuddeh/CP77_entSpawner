@@ -134,6 +134,8 @@ local config = require("modules/utils/core/config")
 ---@field public navmeshWorldLineWidth number Navmesh view drawn in the world: outline width in metres, 0 for the thinnest line.
 ---@field public navmeshFloorSurface integer Navmesh editor: navmesh area id drawn floors get, 0 to match what is round them.
 ---@field public navmeshNewRepaint boolean Navmesh editor: drawn floors change the surface of floor already there.
+---@field public navmeshPaintSurface integer Navmesh editor: navmesh area id the Paint tool gives.
+---@field public navmeshBrush number Navmesh editor: radius of the Paint tool's brush, metres.
 ---@field public navmeshDroneHeight number Navmesh editor: metres a drawn Drones floor is above its first corner.
 ---@field public navmeshTestDrone boolean Navmesh editor: a walk test sends a drone instead of a person.
 ---@field public navmeshDroneRecord string Navmesh editor: TweakDB record of the drone a test sends.
@@ -290,6 +292,8 @@ local settingsData = {
     navmeshWorldLineWidth = 0.006,
     navmeshFloorSurface = 0, -- Match
     navmeshNewRepaint = true,
+    navmeshPaintSurface = 5, -- Pavement
+    navmeshBrush = 1,
     navmeshDroneHeight = 3,
     navmeshTestDrone = false,
     navmeshDroneRecord = "Character.mq001_nomad_drone_bombus",

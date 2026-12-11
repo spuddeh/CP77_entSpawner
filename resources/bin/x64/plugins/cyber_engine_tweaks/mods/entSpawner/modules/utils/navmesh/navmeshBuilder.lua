@@ -105,7 +105,7 @@ end
 ---@return navmeshBuildResult
 function navmeshBuilder.build(document)
     -- The plugin reads shapes as one flat list: for each, its corner count, cut-out, surface area
-    -- id and options (1 shrink edges, 2 change floor already there), then x, y, z for each corner. Links are nine numbers each.
+    -- id and options (1 shrink edges, 2 change floor already there, 4 only that), then x, y, z for each corner. Links are nine numbers each.
     local areas, areaNames, links, linkNames = {}, {}, {}, {}
     local skipped = {}
 
@@ -121,7 +121,7 @@ function navmeshBuilder.build(document)
             table.insert(areas, shape.surface or 3)
             -- A Drones floor is in the air: it never takes floor people walk on.
             local repaint = shape.repaint and shape.kind ~= "cut" and shape.surface ~= 16
-            table.insert(areas, (shape.shrink and 1 or 0) + (repaint and 2 or 0))
+            table.insert(areas, (shape.shrink and 1 or 0) + (repaint and 2 or 0) + (shape.paint and 4 or 0))
             for _, point in ipairs(shape.points) do
                 table.insert(areas, point.x)
                 table.insert(areas, point.y)
@@ -133,10 +133,12 @@ function navmeshBuilder.build(document)
 
     -- A link marked for the game's navmesh goes into the game's own tile, as the game's links do;
     -- the others go into the tiles built from the floors.
-    local gameLinks = {}
+    local gameLinks, removedLinks = {}, {}
     for index, link in ipairs(document.links) do
         if link.off then
             -- Left out on purpose.
+        elseif link.removed then
+            table.insert(removedLinks, link)
         elseif link.gameTile then
             table.insert(gameLinks, { index = index, link = link })
         else
@@ -188,6 +190,17 @@ function navmeshBuilder.build(document)
         navmeshBuilder.lastGameCut = nil
     end
 
+    for _, link in ipairs(removedLinks) do
+        local answer = Game.WBNavUnlinkGame(link.id, Vector4.new(link.from.x, link.from.y, link.from.z, 1), Vector4.new(link.to.x, link.to.y, link.to.z, 1))
+        local name = document.names and document.names[link] or "A removed link"
+        if answer == "no such link" then
+            table.insert(result.issues, name .. " is no longer in the game's navmesh.")
+        elseif answer ~= "ok" and not answer:find("no layer-0 tile", 1, true) then
+            result.ok = false
+            table.insert(result.issues, name .. " could not be taken out: " .. answer)
+        end
+    end
+
     for _, entry in ipairs(gameLinks) do
         local link = entry.link
         local area = link.area or 3
@@ -224,6 +237,11 @@ end
 ---@param links navmeshLinkData[]
 ---@return table? navmesh `{ tiles = { { agent = 0, bytes = "..." }, ... } }`
 local function exportData(links)
+    local removedIds = {}
+    for _, link in ipairs(links) do
+        if link.removed and not link.off then removedIds[#removedIds + 1] = link.id end
+    end
+
     local tiles = {}
     for _, bytes in ipairs(Game.WBNavBuiltTiles()) do
         table.insert(tiles, { agent = 0, bytes = bytes })
@@ -240,7 +258,7 @@ local function exportData(links)
         if source then
             table.insert(gameTiles, {
                 agent = agent, x = x, y = y, bytes = bytes, resource = key,
-                sector = source[1], row = source[2], expectedNodes = source[3]
+                sector = source[1], row = source[2], expectedNodes = source[3], removedIds = removedIds
             })
         else
             logger:warn("Navmesh: the game tile at cell " .. x .. ", " .. y .. " belongs to no known resource and was left out of the export.")
@@ -325,15 +343,15 @@ function navmeshBuilder.export(all)
 
     -- The tiles kept for the cells it is in and those beside them.
     local asked = {}
-    local function ask(point)
+    local function ask(point, agent)
         for dx = -1, 1 do
             for dy = -1, 1 do
                 local x, y = math.floor(point.x / TILE_SIZE) + dx, math.floor(point.y / TILE_SIZE) + dy
-                local path = string.format(TILE_FILE, 0, x, y)
+                local path = string.format(TILE_FILE, agent, x, y)
                 if not asked[path] then
                     asked[path] = true
                     local known = config.fileExists(path) and config.loadFile(path) or nil
-                    if known and known.game == gameVersion() then Game.WBNavSaveTile(0, x, y, known.bytes or "") end
+                    if known and known.game == gameVersion() then Game.WBNavSaveTile(agent, x, y, known.bytes or "") end
                 end
             end
         end
@@ -342,10 +360,13 @@ function navmeshBuilder.export(all)
         for index, a in ipairs(shape.points) do
             local b = shape.points[index % #shape.points + 1]
             local steps = math.max(1, math.ceil(math.max(math.abs(b.x - a.x), math.abs(b.y - a.y)) / TILE_SIZE))
-            for step = 0, steps do ask({ x = a.x + (b.x - a.x) * step / steps, y = a.y + (b.y - a.y) * step / steps }) end
+            for step = 0, steps do ask({ x = a.x + (b.x - a.x) * step / steps, y = a.y + (b.y - a.y) * step / steps }, 0) end
         end
     end
-    for _, link in ipairs(all.links) do ask(link.from) end
+    for _, link in ipairs(all.links) do
+        ask(link.from, 0)
+        if link.removed then ask(link.from, 1) end
+    end
 
     local last, navmesh, problems = navmeshBuilder.last, nil, {}
     Game.WBNavOffline(true)
@@ -353,10 +374,13 @@ function navmeshBuilder.export(all)
         local result = navmeshBuilder.build(all)
         navmesh = exportData(all.links)
         for _, issue in ipairs(result.issues) do problems[#problems + 1] = issue end
+        local told = {}
         for _, line in ipairs(Game.WBNavMissing()) do
             local x, y = line:match("^%d+|(-?%d+)|(-?%d+)$")
-            problems[#problems + 1] = string.format("The navmesh round %.0f, %.0f has not been seen yet. Go there once with the project loaded, then export again.",
-                (tonumber(x) + 0.5) * TILE_SIZE, (tonumber(y) + 0.5) * TILE_SIZE)
+            local isNew = not told[x .. "|" .. y]
+            told[x .. "|" .. y] = true
+            if isNew then problems[#problems + 1] = string.format("The navmesh round %.0f, %.0f has not been seen yet. Go there once with the project loaded, then export again.",
+                (tonumber(x) + 0.5) * TILE_SIZE, (tonumber(y) + 0.5) * TILE_SIZE) end
         end
     end)
     Game.WBNavOffline(false)

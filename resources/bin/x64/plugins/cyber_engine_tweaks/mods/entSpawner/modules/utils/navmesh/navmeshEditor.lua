@@ -18,6 +18,7 @@ local jumps = require("modules/utils/navmesh/navmeshJumps")
 local settings = require("modules/utils/core/settings")
 local utils = require("modules/utils/core/utils")
 local polygon = require("modules/utils/navmesh/navmeshPolygon")
+local gameLinks = require("modules/utils/navmesh/navmeshLinks")
 local objects = require("modules/utils/navmesh/navmeshObjects")
 local check = require("modules/utils/navmesh/navmeshCheck")
 local history = require("modules/utils/project/history")
@@ -25,7 +26,7 @@ local history = require("modules/utils/project/history")
 local navmeshEditor = {}
 
 ---Tools of the editor.
-navmeshEditor.tools = { select = "select", floor = "floor", cut = "cut", link = "link", scan = "scan", walk = "walk", door = "door", split = "split", ladder = "ladder", climb = "climb", vault = "vault", check = "check" }
+navmeshEditor.tools = { select = "select", floor = "floor", cut = "cut", link = "link", scan = "scan", walk = "walk", door = "door", split = "split", stairs = "stairs", paint = "paint", unlink = "unlink", ladder = "ladder", climb = "climb", vault = "vault", check = "check" }
 
 ---Whether the viewport belongs to the navmesh editor.
 navmeshEditor.enabled = false
@@ -111,7 +112,7 @@ function navmeshEditor.checkLinks()
         -- Navmesh is only loaded near the player: a link further off cannot be judged from here.
         local near = math.sqrt((link.from.x - here.x) ^ 2 + (link.from.y - here.y) ^ 2) <= LINK_CHECK_RANGE
         local from, to = endLands(link.from, radius), endLands(link.to, radius)
-        if not near then
+        if not near or link.removed then
             issues[index] = nil
         elseif not from and not to then
             issues[index] = string.format("Neither end has navmesh within %.1f m, so this link does nothing.", radius)
@@ -137,12 +138,18 @@ navmeshEditor.toolList = {
       hint = "Click the ground on one side of a barrier, then the other. NPCs can then jump over it both ways. It suits barriers about 1.1 m high. Right click undoes the first click." },
     { id = "floor", icon = "VectorPolygon", label = "Floor",
       hint = "Click the corners of a floor, or drag a rectangle. Right click undoes the last corner. Enter, or a click on the first corner, finishes. Hold CTRL to snap to corners and edges." },
+    { id = "stairs", icon = "Stairs", label = "Stairs",
+      hint = "Click the two ends of the bottom step, then the top step. It places a ramp over the steps, as the game's own stairs are. Draw one for each flight and a floor for each landing. Right click undoes the last click. Hold CTRL to snap to corners and edges." },
+    { id = "paint", icon = "FormatPaint", label = "Paint",
+      hint = "Click or drag over floor to change its surface. Where there is no floor, none is added. Right click gives up the stroke." },
     { id = "cut", icon = "ContentCut", label = "Cut-out",
       hint = "Click the corners of an area NPCs should not walk, or drag a rectangle: it is cut out of the game's navmesh and out of floor you drew. Right click undoes the last corner. Enter, or a click on the first corner, finishes. Hold CTRL to snap to corners and edges." },
     { id = "split", icon = "BoxCutter", label = "Split",
       hint = "Click two spots: floors and cut-outs the line between them crosses are cut in two along it. With something selected, only that is cut, all the way across. Right click undoes the first click. Hold CTRL to snap to corners and edges." },
     { id = "link", icon = "TransitConnectionVariant", label = "Link",
       hint = "Click where the link starts, then where it ends: either side of a doorway, the top and bottom of a ladder or a drop. Right click undoes the first click." },
+    { id = "unlink", icon = "LinkVariantOff", label = "Remove link",
+      hint = "Click one of the game's own links, such as a door, a ladder or a jump, to take it out. A ladder's way up and way down go together. NPCs can no longer go that way." },
     { id = "walk", icon = "Walk", label = "Test walk",
       hint = "Click where an NPC should start, then where it should go. It is spawned, sent, watched and removed, and you are told whether it got there. A drone is sent along the Drones floor over the two clicks. Right click stops the test or clears the first click." },
     { id = "check", icon = "ClipboardCheckOutline", label = "Check",
@@ -209,6 +216,8 @@ function navmeshEditor.setTool(tool)
     navmeshEditor.linkStart = nil
     navmeshEditor.walkStart = nil
     navmeshEditor.firstClick = nil
+    navmeshEditor.stairClicks = {}
+    navmeshEditor.stroke = nil
     rectangle = nil
     grab, hover = nil, nil
     navmeshEditor.checkAgain()
@@ -255,7 +264,7 @@ end
 ---Whether the keys of the Spawned tab are to be left alone.
 ---@return boolean
 function navmeshEditor.isBusy()
-    return navmeshEditor.editing ~= nil or #navmeshEditor.pending > 0 or rectangle ~= nil
+    return navmeshEditor.editing ~= nil or #navmeshEditor.pending > 0 or rectangle ~= nil or navmeshEditor.stroke ~= nil
         or (navmeshEditor.tool == navmeshEditor.tools.scan and scan.selected ~= nil)
 end
 
@@ -271,6 +280,7 @@ function navmeshEditor.canMerge(items)
     if #items < 2 then return false end
     for _, item in ipairs(items) do
         if not item.object.points or item.kind ~= items[1].kind then return false end
+        if (item.object.paint == true) ~= (items[1].object.paint == true) then return false end
         -- A floor in the air and one on the ground are never one.
         if (item.object.surface == navmeshEditor.DRONES) ~= (items[1].object.surface == navmeshEditor.DRONES) then return false end
     end
@@ -355,7 +365,7 @@ end
 ---Starts editing an element. Until it is accepted or given up, nothing else can be touched.
 ---@param element navmeshElement
 function navmeshEditor.beginEdit(element)
-    if navmeshEditor.editing or element:isLocked() then return end
+    if navmeshEditor.editing or element:isLocked() or element:kind() == "removed" then return end
     navmeshEditor.tool = navmeshEditor.tools.scan
     navmeshEditor.setTool(navmeshEditor.tools.select)
     if not element.visible then element:setVisible(true) end
@@ -751,6 +761,125 @@ local function updateSplitTool(clicked, undo)
         end
     end
 end
+
+---The clicks so far of the Stairs tool.
+---@type table[]
+navmeshEditor.stairClicks = {}
+
+-- Nearly all of the game's own stairs are flatter than this, degrees.
+local STEEP = 36
+-- How far (metres) stairs stay off the walls at their sides: the width of a person.
+local STAIR_GAP = 0.3
+
+---The corners of stairs: the two ends of the bottom step, then the top ones, straight up from them.
+---@param a table
+---@param b table
+---@param top table Anywhere on the top step.
+---@return table[]? corners Nil when they have no length or no width.
+---@return number run Metres on plan.
+---@return number width
+local function stairCorners(a, b, top)
+    local ex, ey = b.x - a.x, b.y - a.y
+    local width = math.sqrt(ex * ex + ey * ey)
+    if width < 0.3 then return nil, 0, width end
+
+    ex, ey = ex / width, ey / width
+    local run = (top.y - a.y) * ex - (top.x - a.x) * ey
+    if math.abs(run) < 0.3 then return nil, 0, width end
+
+    local gap = settings.navmeshKeepGap and width > STAIR_GAP * 3 and STAIR_GAP or 0
+    local p = { x = a.x + ex * gap, y = a.y + ey * gap, z = a.z }
+    local q = { x = b.x - ex * gap, y = b.y - ey * gap, z = b.z }
+    return { p, q, { x = q.x - ey * run, y = q.y + ex * run, z = top.z }, { x = p.x - ey * run, y = p.y + ex * run, z = top.z } }, math.abs(run), width - gap * 2
+end
+
+local STAIRS = 15
+
+---Places stairs.
+---@param a table One end of the bottom step.
+---@param b table Its other end.
+---@param top table Anywhere on the top step.
+function navmeshEditor.addStairs(a, b, top)
+    local corners, run, width = stairCorners(a, b, top)
+    if not corners then
+        navmeshEditor.toolStatus = "Those three clicks make no stairs. Click the two ends of the bottom step, then the top step."
+        return
+    end
+
+    local shape = document.shapes[document.addShape("floor", corners, STAIRS, false)]
+    shape.repaint = true
+    local rise = math.abs(top.z - (a.z + b.z) / 2)
+    local slope = math.deg(math.atan2(rise, run))
+    navmeshEditor.toolStatus = string.format("Stairs added: %.1f m high, %.1f m wide, %.0f degrees steep.%s", rise, width, slope,
+        slope > STEEP and " That is steeper than nearly all of the game's own stairs, so check the clicks and send an NPC up with Test walk." or "")
+end
+
+local function updateStairsTool(clicked, undo)
+    local clicks = navmeshEditor.stairClicks
+    if undo then
+        table.remove(clicks)
+    elseif clicked and navmeshEditor.cursor then
+        if #clicks == 2 then
+            navmeshEditor.stairClicks = {}
+            navmeshEditor.addStairs(clicks[1], clicks[2], navmeshEditor.cursor)
+            return
+        end
+        table.insert(clicks, navmeshEditor.cursor)
+        navmeshEditor.toolStatus = #clicks == 1 and "Now click the other end of the bottom step." or "Now click the top step."
+    end
+end
+
+---Where the Paint tool's brush has gone since the button went down, nil while it is up.
+---@type table[]?
+navmeshEditor.stroke = nil
+
+-- A jump of the cursor further up or down than this (metres) is onto something else.
+local STROKE_STEP = 1
+
+---Changes the surface of the floor along a path.
+---@param path table[]
+function navmeshEditor.paint(path)
+    for _, points in ipairs(polygon.stroke(path, settings.navmeshBrush)) do
+        -- The floor under the brush's edge is not at the height of its middle where the ground slopes.
+        local flat = {}
+        for _, point in ipairs(points) do
+            local n = #flat
+            flat[n + 1], flat[n + 2], flat[n + 3] = point.x, point.y, point.z
+        end
+        local heights = Game.WBNavHeights(flat, 0)
+        for index, point in ipairs(points) do
+            local height = heights[index * 2 - 1]
+            if height and math.abs(height - point.z) <= settings.navmeshBrush + 0.5 then point.z = height end
+        end
+        local shape = document.shapes[document.addShape("floor", points, settings.navmeshPaintSurface, false)]
+        shape.repaint, shape.paint = true, true
+    end
+end
+
+local function updatePaintTool(clicked, undo)
+    local stroke, cursor = navmeshEditor.stroke, navmeshEditor.cursor
+    if undo or ImGui.IsKeyPressed(ImGuiKey.Escape, false) then
+        navmeshEditor.stroke = nil
+    elseif clicked and cursor then
+        navmeshEditor.stroke = { cursor }
+    elseif stroke and not ImGui.IsMouseDown(ImGuiMouseButton.Left) then
+        navmeshEditor.stroke = nil
+        navmeshEditor.paint(stroke)
+    elseif stroke and cursor then
+        local last = stroke[#stroke]
+        local far = math.sqrt((cursor.x - last.x) ^ 2 + (cursor.y - last.y) ^ 2)
+        if far >= math.max(0.2, settings.navmeshBrush * 0.3) and math.abs(cursor.z - last.z) <= STROKE_STEP + far then stroke[#stroke + 1] = cursor end
+    end
+end
+
+---Takes out the game's link at a place, as a click of the Remove link tool does.
+---@param point table
+function navmeshEditor.removeLink(point)
+    navmeshEditor.toolStatus = gameLinks.remove(point, nextPair())
+end
+
+-- The link under the cursor of the Remove link tool, and when it was looked for.
+local linkUnder, linkUnderAt = {}, 0
 
 ---The first click of a walk test.
 ---@type table?
@@ -1219,7 +1348,7 @@ end
 local function updateSnap(ctx, hovered, mouseX, mouseY)
     navmeshEditor.snapped = nil
     local tool, tools = navmeshEditor.tool, navmeshEditor.tools
-    local drawing = not navmeshEditor.editing and (tool == tools.floor or tool == tools.cut or tool == tools.split or tool == tools.link)
+    local drawing = not navmeshEditor.editing and (tool == tools.floor or tool == tools.cut or tool == tools.split or tool == tools.stairs or tool == tools.link)
     local dragging = grab ~= nil and #grab.points == 1
     if not hovered or not (drawing or dragging) then return end
     if not (ImGui.IsKeyDown(ImGuiKey.LeftCtrl) or ImGui.IsKeyDown(ImGuiKey.RightCtrl)) then return end
@@ -1296,7 +1425,7 @@ local function update()
     local clicked = free and ImGui.IsMouseClicked(ImGuiMouseButton.Left)
     local undo = free and ImGui.IsMouseClicked(ImGuiMouseButton.Right)
 
-    if not hovered and not grab and not rectangle and not navmeshEditor.turning then
+    if not hovered and not grab and not rectangle and not navmeshEditor.turning and not navmeshEditor.stroke then
         hover = nil
         return
     end
@@ -1315,6 +1444,12 @@ local function update()
         updateDoorTool(clicked)
     elseif navmeshEditor.tool == navmeshEditor.tools.split then
         updateSplitTool(clicked, undo)
+    elseif navmeshEditor.tool == navmeshEditor.tools.stairs then
+        updateStairsTool(clicked, undo)
+    elseif navmeshEditor.tool == navmeshEditor.tools.paint then
+        updatePaintTool(clicked, undo)
+    elseif navmeshEditor.tool == navmeshEditor.tools.unlink then
+        if clicked and navmeshEditor.cursor then navmeshEditor.removeLink(navmeshEditor.cursor) end
     elseif TWO_CLICKS[navmeshEditor.tool] then
         updateTwoClickTool(clicked, undo)
     else
@@ -1464,14 +1599,17 @@ local function drawDocument(pen, onlyMarked)
                 if item.kind == "floor" then
                     local centre = middle(points)
                     if (centre.x - here.x) ^ 2 + (centre.y - here.y) ^ 2 <= LABEL_RANGE * LABEL_RANGE then
-                        pen.label(centre.x, centre.y, centre.z, "New: " .. (navmeshEditor.surfaceName(part.surface)), isSelected and SELECTED_COLOR or rgb)
+                        pen.label(centre.x, centre.y, centre.z, (part.paint and "Paint: " or "New: ") .. (navmeshEditor.surfaceName(part.surface)), isSelected and SELECTED_COLOR or rgb)
                     end
                     rgb = colors.surface(part.surface)
                 end
             else
                 points = { part.from, part.to }
                 local _, index = document.find(part)
-                rgb = navmeshEditor.linkIssues[index] and DEAD_LINK_COLOR or colors.get("link")
+                rgb = part.removed and colors.get("cutOut") or navmeshEditor.linkIssues[index] and DEAD_LINK_COLOR or colors.get("link")
+                if part.removed and part == item.object then
+                    pen.label((points[1].x + points[2].x) / 2, (points[1].y + points[2].y) / 2, (points[1].z + points[2].z) / 2, "Removed", isSelected and SELECTED_COLOR or rgb)
+                end
                 pen.lines(outline(points, false), rgb, alpha, width)
             end
             for index, point in ipairs(points) do
@@ -1575,10 +1713,45 @@ local function drawPosts(pen, ground, corners)
     end
 end
 
+---What the Stairs, Paint and Remove link tools are about to do.
+local function drawToolPreview(ctx, pen)
+    local cursor, tool, tools = navmeshEditor.cursor, navmeshEditor.tool, navmeshEditor.tools
+
+    if tool == tools.stairs then
+        local clicks = navmeshEditor.stairClicks
+        for _, point in ipairs(clicks) do pen.dot(point.x, point.y, point.z, PENDING_COLOR, 5, SELECTED_COLOR) end
+        if not cursor or not clicks[1] then return end
+        local corners, run = nil, 0
+        if clicks[2] then corners, run = stairCorners(clicks[1], clicks[2], cursor) end
+        overlay.lines(ctx, outline(corners or { clicks[1], clicks[2] or cursor }, corners ~= nil), PENDING_COLOR, 255, 2)
+        if corners then
+            local rise = math.abs(corners[3].z - (corners[1].z + corners[2].z) / 2)
+            overlay.badge(ctx, cursor.x, cursor.y, cursor.z, string.format("%.1f m up, %.0f deg", rise, math.deg(math.atan2(rise, run))), PENDING_COLOR, BADGE_TEXT_COLOR, 1)
+        end
+    elseif tool == tools.paint then
+        local rgb = colors.surface(settings.navmeshPaintSurface)
+        local function ring(point, alpha, width)
+            local points = polygon.stroke({ point }, settings.navmeshBrush)[1]
+            overlay.lines(ctx, outline(points, true), rgb, alpha, width)
+        end
+        for _, point in ipairs(navmeshEditor.stroke or {}) do ring(point, 110, 1) end
+        if cursor then ring(cursor, 255, 2) end
+    elseif tool == tools.unlink then
+        local now = os.clock()
+        if not cursor then
+            linkUnder = {}
+        elseif now - linkUnderAt >= 0.1 and builder.available() then
+            linkUnder, linkUnderAt = gameLinks.at(cursor), now
+        end
+        for _, link in ipairs(linkUnder) do overlay.lines(ctx, outline({ link.from, link.to }, false), DEAD_LINK_COLOR, 255, 5) end
+    end
+end
+
 -- What follows the cursor is drawn flat, so that it is exactly on it.
 local function drawPending(ctx, pen)
     local cursor = navmeshEditor.cursor
     local pending = navmeshEditor.pending
+    drawToolPreview(ctx, pen)
 
     if #pending > 0 then
         local points = {}
@@ -1718,7 +1891,7 @@ local function frame(overlayOpen)
         update()
     else
         navmeshEditor.cursor, navmeshEditor.snapped = nil, nil
-        grab, hover, rectangle = nil, nil, nil
+        grab, hover, rectangle, navmeshEditor.stroke = nil, nil, nil, nil
         if navmeshEditor.turning then navmeshEditor.endTurn(false) end
     end
 

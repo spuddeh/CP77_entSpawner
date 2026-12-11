@@ -429,6 +429,25 @@ void BuildDerived(Tile &aTile) {
 }
 
 
+bool RemoveConnection(Tile &aTile, uint64_t aId) {
+  for (size_t i = 0; i < aTile.offMeshCons.size(); ++i) {
+    if (aTile.offMeshCons[i].id != aId) {
+      continue;
+    }
+    const uint16_t poly = aTile.offMeshCons[i].poly;
+    if (poly >= aTile.polys.size()) {
+      return false;
+    }
+    aTile.polys.erase(aTile.polys.begin() + poly);
+    aTile.offMeshCons.erase(aTile.offMeshCons.begin() + static_cast<std::ptrdiff_t>(i));
+    for (OffMeshCon &con : aTile.offMeshCons) {
+      con.poly = static_cast<uint16_t>(con.poly > poly ? con.poly - 1 : con.poly);
+    }
+    return true;
+  }
+  return false;
+}
+
 void AddConnection(Tile &aTile, const Connection &aConnection) {
   const uint16_t at = static_cast<uint16_t>(aTile.verts.size());
   aTile.verts.push_back({aConnection.from.x, aConnection.from.z, aConnection.from.y});
