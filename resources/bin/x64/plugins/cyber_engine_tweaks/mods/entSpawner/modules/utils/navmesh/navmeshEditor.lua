@@ -8,7 +8,6 @@ local editor = require("modules/utils/editor/editor")
 local overlay = require("modules/utils/navmesh/navmeshOverlay")
 local colors = require("modules/utils/navmesh/navmeshColors")
 local document = require("modules/utils/navmesh/navmeshDocument")
-local navmeshData = require("modules/utils/navmesh/navmeshData")
 local builder = require("modules/utils/navmesh/navmeshBuilder")
 local scan = require("modules/utils/navmesh/navmeshScan")
 local doors = require("modules/utils/navmesh/navmeshDoors")
@@ -21,7 +20,6 @@ local utils = require("modules/utils/core/utils")
 local polygon = require("modules/utils/navmesh/navmeshPolygon")
 local objects = require("modules/utils/navmesh/navmeshObjects")
 local history = require("modules/utils/project/history")
-local saveState = require("modules/utils/project/saveState")
 
 local navmeshEditor = {}
 
@@ -40,26 +38,13 @@ navmeshEditor.pending = {}
 ---The first end of the link being drawn.
 ---@type table?
 navmeshEditor.linkStart = nil
----What is selected: the object of each item (see `navmeshDocument.items`), in the order picked.
----@type table[]
-navmeshEditor.selection = {}
----Set when the list should scroll to what was selected in the world.
-navmeshEditor.scrollToSelected = false
----What is being edited: its `object`, and what it was before. Nil when nothing is.
----@type { object: table, kept: table[] }?
+---What is being edited: the element, its shape or first link, what it was before, and the step on the
+---undo list that goes back to it. Nil when nothing is.
+---@type { element: navmeshElement, object: table, before: table, undo: table, changed: boolean? }?
 navmeshEditor.editing = nil
----The objects of the items whose row, or whose group's row, the mouse is on. Set by the list on each
----frame.
----@type table<table, boolean>
-navmeshEditor.hoveredRows = {}
 ---The outline being edited is being turned or sized with the mouse. Nil when it is not.
 ---@type table?
 navmeshEditor.turning = nil
----Set when the tab should ask which project the navmesh goes in.
-navmeshEditor.askProject = false
----Set when the list should start naming a group.
----@type navmeshGroup?
-navmeshEditor.renameGroup = nil
 ---What CTRL has snapped the cursor to, nil for nothing.
 ---@type { x: number, y: number, z: number, edge: table? }?
 navmeshEditor.snapped = nil
@@ -100,7 +85,7 @@ local BADGE_TEXT_COLOR = { 0, 0, 0 }
 -- A link that does nothing because an end has no navmesh in reach.
 local DEAD_LINK_COLOR = { 255, 64, 64 }
 
----What is wrong with each link, by its index in the file: an end with no navmesh in reach does
+---What is wrong with each link, by its index in `navmeshDocument.links`: an end with no navmesh in reach does
 ---nothing in game and gives no error. Checked after every build.
 ---@type table<integer, string>
 navmeshEditor.linkIssues = {}
@@ -180,9 +165,9 @@ local retryAt = 0
 -- Seconds between checks of whether the file needs building again, and how far (metres) the
 -- player moves before it is.
 local RETRY_SECONDS, REBUILD_DISTANCE = 3, 25
--- Which opening of which project the editor is in, how many links were last built, and when the tiles
--- of the last build are kept for exports: once it has been left alone this long (seconds).
-local opened, builtLinks, keepAt = -1, 0, nil
+-- How many links were last built, and when the tiles of the last build are kept for exports: once it
+-- has been left alone this long (seconds).
+local builtLinks, keepAt = 0, nil
 local KEEP_DELAY = 2
 -- Seconds between builds while something changes on every frame.
 local BUILD_INTERVAL, builtTime = 0.15, 0
@@ -227,27 +212,21 @@ end
 
 ---@return boolean
 function navmeshEditor.isSelected(object)
-    for _, other in ipairs(navmeshEditor.selection) do
-        if other == object then return true end
-    end
-    return false
+    local element = document.elementOf(object)
+    return element ~= nil and element.selected
 end
 
----Selects an item.
----@param object table? An item's object, nil for none.
----@param add boolean? Keep what is selected, and put this item down when it is selected already.
+---Selects what a shape or link is in.
+---@param object table? Nil for nothing.
+---@param add boolean? Keep what is selected, and put this down when it is selected already.
 function navmeshEditor.select(object, add)
-    if not add then
-        navmeshEditor.selection = { object }
+    local element = object and document.elementOf(object)
+    if not add or not element then
+        -- What is new is selected once it is in the tree.
+        if element or not object then document.selectElements({ element }) end
         return
     end
-    for index, other in ipairs(navmeshEditor.selection) do
-        if other == object then
-            table.remove(navmeshEditor.selection, index)
-            return
-        end
-    end
-    table.insert(navmeshEditor.selection, object)
+    element:setSelected(not element.selected)
 end
 
 ---The items that are selected.
@@ -255,55 +234,16 @@ end
 function navmeshEditor.selectedItems()
     local items = {}
     for _, item in ipairs(document.items()) do
-        if navmeshEditor.isSelected(item.object) then items[#items + 1] = item end
+        if item.element.selected then items[#items + 1] = item end
     end
     return items
 end
 
----Deletes items.
----@param items navmeshItem[]
-function navmeshEditor.delete(items)
-    if #items == 0 or navmeshEditor.editing then return end
-    for _, item in ipairs(items) do document.remove(item) end
-    navmeshEditor.selection = {}
-    document.touch()
-end
-
----Shows items, or hides them when the first is shown. A hidden one is not built.
----@param items navmeshItem[]
-function navmeshEditor.toggleHidden(items)
-    if #items == 0 or navmeshEditor.editing then return end
-    local off = not items[1].object.off or nil
-    for _, item in ipairs(items) do
-        for _, part in ipairs(item.parts) do part.off = off end
-    end
-    document.touch()
-end
-
----Adds a copy of each item, in the same place, and selects the copies.
----@param items navmeshItem[]
-function navmeshEditor.duplicate(items)
-    if #items == 0 or navmeshEditor.editing then return end
-    local copies = {}
-    for _, item in ipairs(items) do
-        local pair = nil
-        for index, part in ipairs(item.parts) do
-            local copy = utils.deepcopy(part)
-            if copy.pair then
-                if not pair then
-                    pair = 1
-                    for _, link in ipairs(document.links) do pair = math.max(pair, (link.pair or 0) + 1) end
-                end
-                copy.pair = pair
-            end
-            -- Two links cannot share the id a door looks for.
-            copy.id = nil
-            table.insert(item.kind == "floor" and document.shapes or item.kind == "cut" and document.shapes or document.links, copy)
-            if index == 1 then copies[#copies + 1] = copy end
-        end
-    end
-    navmeshEditor.selection = copies
-    document.touch()
+---Whether the keys of the Spawned tab are to be left alone.
+---@return boolean
+function navmeshEditor.isBusy()
+    return navmeshEditor.editing ~= nil or #navmeshEditor.pending > 0 or rectangle ~= nil
+        or (navmeshEditor.tool == navmeshEditor.tools.scan and scan.selected ~= nil)
 end
 
 ---Says something in the corner of the screen.
@@ -340,11 +280,15 @@ function navmeshEditor.merge(items)
         return
     end
 
-    local object = items[1].object
-    for index = 2, #items do document.remove(items[index]) end
-    object.points = outlines[1]
-    navmeshEditor.select(object)
-    document.touch()
+    local rest = {}
+    for index = 2, #items do rest[#rest + 1] = items[index].element end
+    local first = items[1].element
+    local steps = { history.getElementChange(first), history.getRemove(rest) }
+    first.shape.points = outlines[1]
+    first:changed()
+    for _, element in ipairs(rest) do element:remove() end
+    history.addAction(history.getComposite(steps))
+    document.selectElements({ first })
 end
 
 ---Cuts floors and cut-outs in two along a line: what is selected, or what the line runs across.
@@ -365,97 +309,73 @@ function navmeshEditor.splitAlong(from, to)
                 b = a
             end
             local level = math.abs(polygon.middle(shape.points).z - (from.z + to.z) / 2) <= SPLIT_HEIGHT or shape.surface == navmeshEditor.DRONES
-            if not shape.off and crossed >= 2 and level then targets[#targets + 1] = shape end
+            if crossed >= 2 and level then targets[#targets + 1] = shape end
         end
     end
 
-    local count = 0
+    local steps, made = {}, {}
     for _, shape in ipairs(targets) do
         local pieces = polygon.split(shape.points, from, to)
-        if #pieces > 1 then
-            count = count + 1
-            local _, index = document.find(shape)
+        local element = document.elementOf(shape)
+        if #pieces > 1 and element and not element:isLocked() then
+            steps[#steps + 1] = history.getElementChange(element)
+            local index = utils.indexValue(element.parent.childs, element)
             for n = 2, #pieces do
                 local copy = utils.deepcopy(shape)
-                copy.points, copy.name = pieces[n], nil
-                table.insert(document.shapes, index + n - 1, copy)
+                copy.points = pieces[n]
+                made[#made + 1] = document.make({ shape = copy }, element.name, element.parent, index + n - 1)
             end
             shape.points = pieces[1]
+            element:changed()
         end
     end
-    if count > 0 then
-        navmeshEditor.selection = {}
+    if #steps > 0 then
+        steps[#steps + 1] = history.getInsert(made)
+        history.addAction(history.getComposite(steps))
+        document.selectElements({})
         navmeshEditor.toolStatus = ""
-        document.touch()
     else
         navmeshEditor.toolStatus = #targets > 0 and "That line does not cross what is selected." or "That line does not run all the way across a floor or a cut-out."
     end
 end
 
----Puts items in a new group, inside the group they are all in, and starts naming it.
----@param items navmeshItem[]
-function navmeshEditor.moveToNewGroup(items)
-    if #items == 0 or navmeshEditor.editing then return end
-    local parent = items[1].object.group
-    for _, item in ipairs(items) do
-        if item.object.group ~= parent then parent = nil end
-    end
-    local group = document.addGroup("New Group", document.group(parent) and parent)
-    document.setGroup(items, group.id)
-    document.note()
-    navmeshEditor.renameGroup = group
-end
-
----Deletes a group and everything in it.
----@param group navmeshGroup
-function navmeshEditor.deleteGroup(group)
-    if navmeshEditor.editing then return end
-    local items = document.itemsIn(group.id)
-    document.removeGroup(group)
-    document.note()
-    navmeshEditor.delete(items)
-end
-
----Starts editing one item. Until it is accepted or given up, nothing else can be touched.
----@param item navmeshItem
-function navmeshEditor.beginEdit(item)
-    if navmeshEditor.editing then return end
+---Starts editing an element. Until it is accepted or given up, nothing else can be touched.
+---@param element navmeshElement
+function navmeshEditor.beginEdit(element)
+    if navmeshEditor.editing or element:isLocked() then return end
     navmeshEditor.tool = navmeshEditor.tools.scan
     navmeshEditor.setTool(navmeshEditor.tools.select)
+    if not element.visible then element:setVisible(true) end
 
-    local kept, hidden = {}, false
-    for _, part in ipairs(item.parts) do
-        local list, index = document.find(part)
-        kept[#kept + 1] = { links = list == document.links, index = index, copy = utils.deepcopy(part) }
-        hidden = hidden or part.off == true
-        part.off = nil
-    end
-    if hidden then document.touch() end
-    navmeshEditor.editing = { object = item.object, kept = kept }
-    navmeshEditor.select(item.object)
+    navmeshEditor.editing = {
+        element = element, object = element.shape or element.links[1],
+        before = utils.deepcopy({ shape = element.shape, links = element.links }), undo = history.getElementChange(element)
+    }
+    document.selectElements({ element })
 end
 
 ---Ends editing and keeps what was changed.
 function navmeshEditor.acceptEdit()
+    local editing = navmeshEditor.editing
     navmeshEditor.turning = nil
     navmeshEditor.editing, grab, hover = nil, nil, nil
+    if editing and editing.changed then history.addAction(editing.undo) end
 end
 
----Ends editing and puts the item back as it was.
+---Ends editing and puts the element back as it was.
 function navmeshEditor.cancelEdit()
     local editing = navmeshEditor.editing
     if not editing then return end
 
-    local item = document.itemOf(editing.object)
-    if item then document.remove(item) end
-    table.sort(editing.kept, function(a, b) return a.index < b.index end)
-    for _, kept in ipairs(editing.kept) do
-        local list = kept.links and document.links or document.shapes
-        table.insert(list, math.min(kept.index, #list + 1), kept.copy)
-    end
+    editing.changed = nil
     navmeshEditor.acceptEdit()
-    navmeshEditor.select(editing.kept[1].copy)
-    document.touch()
+    editing.element:setNavmesh(editing.before)
+end
+
+---Says that what is being edited changed.
+local function edited()
+    navmeshEditor.editing.changed = true
+    navmeshEditor.editing.element:changed()
 end
 
 ---The surface that is a layer in the air.
@@ -491,8 +411,6 @@ function navmeshEditor.commitPending()
         document.shapes[index].repaint = settings.navmeshNewRepaint
     end
     navmeshEditor.pending = {}
-    navmeshEditor.select(document.shapes[index])
-    navmeshEditor.scrollToSelected = true
 end
 
 local function pixelDistance(ctx, point, mouseX, mouseY)
@@ -536,7 +454,7 @@ local function pick(ctx, mouseX, mouseY)
     local best, bestDistance = nil, HANDLE_PICK_PIXELS
 
     for _, item in ipairs(document.items()) do
-        for _, part in ipairs(item.object.off and {} or item.parts) do
+        for _, part in ipairs(item.element:isLocked() and {} or item.parts) do
             for _, point in ipairs(part.points or { part.from, part.to }) do
                 local shown = { x = point.x, y = point.y, z = point.z + (shownHeights[point] or 0) }
                 local distance = pixelDistance(ctx, shown, mouseX, mouseY)
@@ -549,7 +467,8 @@ local function pick(ctx, mouseX, mouseY)
     -- What is on the ground comes before what flies over it.
     for _, flying in ipairs({ false, true }) do
         for _, shape in ipairs(document.shapes) do
-            if not shape.off and isFlying(shape) == flying and insideShape(shape, navmeshEditor.cursor) then return shape end
+            local element = document.elementOf(shape)
+            if element and not element:isLocked() and isFlying(shape) == flying and insideShape(shape, navmeshEditor.cursor) then return shape end
         end
     end
     return nil
@@ -644,11 +563,9 @@ local function updateLinkTool(clicked, undo)
             -- A link with neither end on drawn floor has no tile of this file to live in: it goes
             -- into the game's own, as the game's links do.
             local start, finish = navmeshEditor.linkStart, navmeshEditor.cursor
-            local index = document.addLink(start, finish, settings.navmeshNewTwoWay, settings.navmeshNewLinkArea,
+            document.addLink(start, finish, settings.navmeshNewTwoWay, settings.navmeshNewLinkArea,
                 not (builder.onDrawnFloor(start) or builder.onDrawnFloor(finish)))
             navmeshEditor.linkStart = nil
-            navmeshEditor.select(document.links[index])
-            navmeshEditor.scrollToSelected = true
         end
     end
 
@@ -682,9 +599,7 @@ local function updateDoorTool(clicked)
         return
     end
 
-    local index, text = doors.add(layout)
-    navmeshEditor.select(document.links[index])
-    navmeshEditor.scrollToSelected = true
+    local _, text = doors.add(layout)
     navmeshEditor.toolStatus = text
 end
 
@@ -741,18 +656,14 @@ local function addLadder(bottom, top)
         link.node = { x = lx, y = ly, z = nodeZ, yaw = yaw }
         link.trajectory = trajectory
         link.pair = pair
-        return index
     end
 
     add(bottom, { x = lx + fx * LADDER_TOP, y = ly + fy * LADDER_TOP, z = top.z },
         "ladder_up", bottom.z + LADDER_NODE_UP, { 0, 0, 1.1, 0, 0, math.max(1.15, height - 0.9) })
-    local last = add({ x = lx + fx * LADDER_TOP_DOWN, y = ly + fy * LADDER_TOP_DOWN, z = top.z + 0.05 },
+    add({ x = lx + fx * LADDER_TOP_DOWN, y = ly + fy * LADDER_TOP_DOWN, z = top.z + 0.05 },
         { x = lx - fx * LADDER_FOOT_DOWN, y = ly - fy * LADDER_FOOT_DOWN, z = bottom.z },
         "ladder_down", bottom.z + LADDER_NODE_DOWN, { 0, 0, math.max(0.1, height - 1.85), 0, 0, 0.1 })
 
-    document.touch()
-    navmeshEditor.select(document.links[last - 1])
-    navmeshEditor.scrollToSelected = true
     navmeshEditor.toolStatus = string.format("Ladder added: %.1f m high, a link up and a link down. Send an NPC over it with Walk test.%s", height,
         math.abs(length - (LADDER_FOOT + LADDER_TOP)) > 0.7
             and string.format(" The game's ladders have their two ends about %.1f m apart on plan; these clicks were %.1f m apart, so the top end was put where the game would put it.", LADDER_FOOT + LADDER_TOP, length)
@@ -778,10 +689,7 @@ local function addJump(tool, first, second)
         link.tags, link.smartObject, link.linkType = made.tags, made.smartObject, made.linkType
         link.node, link.trajectory = made.node, made.trajectory
         link.pair, link.prefab = pair, tool
-        if made == links[1] then navmeshEditor.select(link) end
     end
-    navmeshEditor.scrollToSelected = true
-    document.touch()
 end
 
 ---Places a climb or a vault, as their tools' two clicks do.
@@ -929,27 +837,14 @@ local function relayPrefab(link)
     if prefab ~= "vault" and first.z > second.z then first, second = second, first end
     first, second = { x = first.x, y = first.y, z = first.z }, { x = second.x, y = second.y, z = second.z }
 
-    local kept, at = {}, nil
-    for index = #document.links, 1, -1 do
-        if document.links[index].pair == link.pair then
-            table.insert(kept, 1, table.remove(document.links, index))
-            at = index
-        end
-    end
     local count = #document.links
     TWO_CLICKS[prefab].add(first, second)
 
-    -- It goes back where it was in the file. When it does not go there, the old one does, with the
-    -- end where it was dragged to.
+    -- When it does not go there, the old one does, with the end where it was dragged to.
     local made = {}
-    while #document.links > count do table.insert(made, 1, table.remove(document.links)) end
-    if #made == 0 then made = kept end
-    for index, part in ipairs(made) do
-        part.pair, part.name, part.group = link.pair, kept[index] and kept[index].name, link.group
-        table.insert(document.links, at + index - 1, part)
-    end
-    document.touch()
-    navmeshEditor.select(made[1])
+    for index = count + 1, #document.links do made[#made + 1] = document.links[index] end
+    if #made == 0 then return link end
+    document.replaceLinks(navmeshEditor.editing.element, made)
     return made[1]
 end
 
@@ -1030,7 +925,7 @@ function navmeshEditor.undoStep()
 
     grab, hover = nil, nil
     editing.object.points = points
-    document.touch()
+    edited()
 end
 
 ---Takes hold of points with the mouse.
@@ -1074,7 +969,7 @@ local function raiseTo(object, z)
     for _, point in ipairs(object.points) do point.z = point.z + off end
     grab.z = grab.z + off
     if os.clock() >= dragRebuildAt then
-        document.touch()
+        edited()
         dragRebuildAt = os.clock() + DRAG_REBUILD_INTERVAL
     end
 end
@@ -1111,7 +1006,7 @@ function navmeshEditor.endTurn(keep)
         polygon.turn(editing.object.points, turning.from, turning.about, 0, 1)
         if editing.steps then table.remove(editing.steps) end
     end
-    document.touch()
+    edited()
 end
 
 ---Turns the outline with the mouse.
@@ -1143,7 +1038,7 @@ local function updateTurn(clicked, undo)
     end
     polygon.turn(navmeshEditor.editing.object.points, turning.from, turning.about, turning.angle, turning.size)
     if os.clock() >= dragRebuildAt then
-        document.touch()
+        edited()
         dragRebuildAt = os.clock() + DRAG_REBUILD_INTERVAL
     end
 end
@@ -1167,7 +1062,7 @@ local function updateEdit(ctx, clicked, undo, mouseX, mouseY)
             if object.from then
                 navmeshEditor.editing.object = relayPrefab(object)
             end
-            document.touch()
+            edited()
         elseif grab.moving or ImGui.IsMouseDragging(ImGuiMouseButton.Left, DRAG_PIXELS) then
             grab.moving = true
             if isFlying(object) and (ImGui.IsKeyDown(ImGuiKey.LeftShift) or ImGui.IsKeyDown(ImGuiKey.RightShift)) then
@@ -1182,7 +1077,7 @@ local function updateEdit(ctx, clicked, undo, mouseX, mouseY)
                 held.point.x, held.point.y, held.point.z = to.x + held.dx, to.y + held.dy, to.z + held.dz
             end
             if os.clock() >= dragRebuildAt then
-                document.touch()
+                edited()
                 dragRebuildAt = os.clock() + DRAG_REBUILD_INTERVAL
             end
         end
@@ -1197,7 +1092,7 @@ local function updateEdit(ctx, clicked, undo, mouseX, mouseY)
         elseif hover.side then
             table.insert(object.points, hover.side + 1, hover.at)
             take({ hover.at })
-            document.touch()
+            edited()
         else
             take(object.points)
         end
@@ -1210,7 +1105,7 @@ local function updateEdit(ctx, clicked, undo, mouseX, mouseY)
             end
         end
         hover = nil
-        document.touch()
+        edited()
     end
 end
 
@@ -1220,7 +1115,6 @@ local function updateSelect(ctx, clicked, undo, mouseX, mouseY)
         local ctrl = ImGui.IsKeyDown(ImGuiKey.LeftCtrl) or ImGui.IsKeyDown(ImGuiKey.RightCtrl)
         local object = pick(ctx, mouseX, mouseY)
         if object or not ctrl then navmeshEditor.select(object, ctrl) end
-        navmeshEditor.scrollToSelected = object ~= nil
     elseif undo then
         navmeshEditor.select(nil)
     end
@@ -1237,7 +1131,7 @@ end
 
 local hotkeysReady = false
 
----The keys of the Navmesh tab, the same as the Spawned tab's where they do the same.
+---The keys of the Navmesh tab.
 local function registerHotkeys()
     hotkeysReady = true
 
@@ -1249,17 +1143,8 @@ local function registerHotkeys()
     end
     local function scanning() return navmeshEditor.tool == navmeshEditor.tools.scan and scan.selected ~= nil end
 
-    ctrl(ImGuiKey.Z, function()
-        if navmeshEditor.editing then navmeshEditor.undoStep() else history.requestUndo() end
-    end, ready)
-    ctrl(ImGuiKey.S, function() navmeshEditor.saveAll() end, idle)
-    ctrl(ImGuiKey.Y, function() history.requestRedo() end, idle)
-    ctrl(ImGuiKey.D, function() navmeshEditor.duplicate(navmeshEditor.selectedItems()) end, idle)
-    ctrl(ImGuiKey.G, function() navmeshEditor.moveToNewGroup(navmeshEditor.selectedItems()) end, idle)
-    ctrl(ImGuiKey.A, function()
-        navmeshEditor.selection = {}
-        for _, item in ipairs(document.items()) do table.insert(navmeshEditor.selection, item.object) end
-    end, idle)
+    -- The rest of the keys are the Spawned tab's own.
+    ctrl(ImGuiKey.Z, function() if navmeshEditor.editing then navmeshEditor.undoStep() end end, ready)
     ctrl(ImGuiKey.M, function() navmeshEditor.merge(navmeshEditor.selectedItems()) end, idle)
     local function editing() return ready() and navmeshEditor.editing ~= nil end
     input.registerImGuiHotkey({ ImGuiKey.R }, function() navmeshEditor.beginTurn("rotate") end, editing)
@@ -1267,9 +1152,8 @@ local function registerHotkeys()
         if not (ImGui.IsKeyDown(ImGuiKey.LeftCtrl) or ImGui.IsKeyDown(ImGuiKey.RightCtrl)) then navmeshEditor.beginTurn("scale") end
     end, editing)
     input.registerImGuiHotkey({ ImGuiKey.Delete }, function()
-        if scanning() then scan.reject(scan.selected) else navmeshEditor.delete(navmeshEditor.selectedItems()) end
+        if scanning() then scan.reject(scan.selected) end
     end, idle)
-    input.registerImGuiHotkey({ ImGuiKey.H }, function() navmeshEditor.toggleHidden(navmeshEditor.selectedItems()) end, idle)
     input.registerImGuiHotkey({ ImGuiKey.Enter }, function()
         if navmeshEditor.turning then
             navmeshEditor.endTurn(true)
@@ -1335,9 +1219,7 @@ local function updateSnap(ctx, hovered, mouseX, mouseY)
     end
 
     for _, shape in ipairs(document.shapes) do
-        if not shape.off then
-            for index, a in ipairs(shape.points) do try(a, shape.points[index % #shape.points + 1]) end
-        end
+        for index, a in ipairs(shape.points) do try(a, shape.points[index % #shape.points + 1]) end
     end
     local pending = navmeshEditor.pending
     for index = 1, #pending - 1 do try(pending[index], pending[index + 1]) end
@@ -1511,20 +1393,20 @@ local function drawDocument(pen)
 
     for _, item in ipairs(document.items()) do
         local object = item.object
-        local isEditing = editing ~= nil and editing.object == object
+        local isEditing = editing ~= nil and editing.element == item.element
         local isSelected = navmeshEditor.isSelected(object)
         -- While one thing is edited the rest stands back.
         local alpha = editing and not isEditing and 90 or 255
         local width, radius = isSelected and 4 or 2, isEditing and 8 or isSelected and 5 or 4
         local ring = isSelected and SELECTED_COLOR or nil
 
-        local isHovered = navmeshEditor.hoveredRows[object]
-
-        -- What the mouse is on in the list is ringed, hidden or not.
+        -- What the mouse is on in the list is ringed, or a group it is in.
+        local isHovered, above = false, item.element
+        while above and not isHovered do isHovered, above = above.hovered, above.parent end
         for _, part in ipairs(isHovered and item.parts or {}) do
             pen.lines(outline(part.points and (isEditing and part.points or shownPoints(part.points)) or { part.from, part.to }, part.points ~= nil), SELECTED_COLOR, 255, 6)
         end
-        for _, part in ipairs(object.off and {} or item.parts) do
+        for _, part in ipairs(item.parts) do
             local points, rgb = part.points, nil
             local own = points or { part.from, part.to }
             if points then
@@ -1706,125 +1588,22 @@ local function drawPending(ctx, pen)
     end
 end
 
----The file as it was when it last changed: what an undo goes back to.
-local seen = nil
-
-local function same(a, b)
-    if type(a) ~= "table" or type(b) ~= "table" then return a == b end
-    for key, value in pairs(a) do
-        if not same(value, b[key]) then return false end
-    end
-    for key in pairs(b) do
-        if a[key] == nil then return false end
-    end
-    return true
-end
-
----Puts every change of the navmesh on World Builder's own undo list. Something being dragged or edited
----is one change, when it is done.
-local function recordChanges()
-    if navmeshEditor.editing or grab then return end
-
-    local function capture()
-        return { shapes = utils.deepcopy(document.shapes), links = utils.deepcopy(document.links), groups = utils.deepcopy(document.groups), rejected = utils.deepcopy(document.rejected),
-            scan = scan.capture() }
-    end
-
-    if not seen or seen.opened ~= document.opened then
-        seen = { opened = document.opened, changes = document.changes, state = capture() }
-        return
-    end
-    if seen.changes == document.changes then
-        -- The suggestions come and go without the file changing.
-        local state = seen.state
-        seen.state = { shapes = state.shapes, links = state.links, groups = state.groups, rejected = state.rejected, scan = scan.capture() }
-        return
-    end
-
-    local before, after = seen.state, capture()
-    seen = { opened = document.opened, changes = document.changes, state = after }
-    if same(before.shapes, after.shapes) and same(before.links, after.links) and same(before.groups, after.groups) and same(before.rejected, after.rejected) then return end
-
-    local project = document.root.id
-    local function goTo(state)
-        return function()
-            -- The undo list outlives the project it was made in.
-            local root = document.rootById(project)
-            if not root then return end
-            document.select(root)
-            if navmeshEditor.editing then navmeshEditor.acceptEdit() end
-            document.shapes, document.links = utils.deepcopy(state.shapes), utils.deepcopy(state.links)
-            document.groups, document.rejected = utils.deepcopy(state.groups), utils.deepcopy(state.rejected)
-            scan.restore(state.scan)
-            navmeshEditor.selection = {}
-            document.touch()
-            seen = { opened = document.opened, changes = document.changes, state = state }
-        end
-    end
-
-    -- No element changed, so no project has anything to save.
-    saveState.suppressDepth = saveState.suppressDepth + 1
-    history.addAction({ undo = goTo(before), redo = goTo(after) })
-    saveState.suppressDepth = saveState.suppressDepth - 1
-end
-
----Puts the navmesh that has no project into one.
----@param root positionableGroup
-function navmeshEditor.moveToProject(root)
-    local loose = document.loose
-    if navmeshEditor.editing or not loose.navmesh then return end
-    -- What was just drawn is a step of its own.
-    recordChanges()
-
-    local id = root.id
-    local before, drawn = utils.deepcopy(root.navmesh), utils.deepcopy(loose.navmesh)
-    navmeshData.merge(root, loose.navmesh)
-    loose.navmesh = nil
-    local after = utils.deepcopy(root.navmesh)
-    saveState.markDirty(root)
-    document.select(root)
-
-    local function put(inProject, outside, there)
-        return function()
-            local project = document.rootById(id)
-            if not project then return end
-            project.navmesh, loose.navmesh = utils.deepcopy(inProject), utils.deepcopy(outside)
-            saveState.markDirty(project)
-            document.select(there and project or loose)
-        end
-    end
-    -- The project is marked here: the undo list does not know what changed in it.
-    saveState.suppressDepth = saveState.suppressDepth + 1
-    history.addAction({ undo = put(before, drawn, false), redo = put(after, nil, true) })
-    saveState.suppressDepth = saveState.suppressDepth - 1
-    toast(string.format("Moved the navmesh to %s. CTRL-Z takes it back out.", root.name), "Success")
-end
-
----Saves every project, as CTRL-S does, and asks where to put navmesh that has none.
-function navmeshEditor.saveAll()
-    editor.spawnedUI.saveAllRootGroups()
-    if document.loose.navmesh then
-        document.select(document.loose)
-        navmeshEditor.askProject = true
-    end
-end
-
 ---Called every frame in the world. Builds a changed file into the game's navmesh, and while the
 ---editor is on draws the file and, with the CET overlay open, takes the mouse.
 ---@param overlayOpen boolean Whether the CET overlay is open.
 local function frame(overlayOpen)
     document.sync()
-    if opened ~= document.opened then
-        opened = document.opened
-        navmeshEditor.editing, navmeshEditor.turning, navmeshEditor.pending, navmeshEditor.selection = nil, nil, {}, {}
-        grab, hover, rectangle = nil, nil, nil
+    local editing = navmeshEditor.editing
+    if editing and (not editing.element.parent or (editing.element.shape or (editing.element.links or {})[1]) ~= editing.object) then
+        -- It was deleted, or an undo replaced it.
+        navmeshEditor.editing, navmeshEditor.turning = nil, nil
+        grab, hover = nil, nil
     end
 
     if not hotkeysReady then registerHotkeys() end
 
     walkTest.tick()
     objects.tick()
-    recordChanges()
 
     -- The game's tiles come and go as the player moves, and a link can only be put in one that is
     -- loaded: a build that could not place everything is tried again, and so is one made far from here.
@@ -1910,8 +1689,6 @@ objects.onMade = function(shapes)
         toast("Nothing selected in the Spawned tab has a size or an outline to use.", "Warning")
         return
     end
-    navmeshEditor.selection = shapes
-    navmeshEditor.scrollToSelected = true
 end
 
 editor.viewportTool = navmeshEditor

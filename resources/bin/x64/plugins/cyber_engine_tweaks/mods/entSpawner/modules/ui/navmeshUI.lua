@@ -9,33 +9,19 @@ local scan = require("modules/utils/navmesh/navmeshScan")
 local objects = require("modules/utils/navmesh/navmeshObjects")
 local walkTest = require("modules/utils/navmesh/navmeshWalkTest")
 local navmeshSettingsUI = require("modules/ui/navmeshSettingsUI")
-local navmeshListUI = require("modules/ui/navmeshListUI")
+local navmeshPropertiesUI = require("modules/ui/navmeshPropertiesUI")
 local history = require("modules/utils/project/history")
-local sessionSnapshot = require("modules/utils/pipeline/sessionSnapshot")
-local elementClass = require("modules/classes/editor/element")
+local input = require("modules/utils/core/input")
+local utils = require("modules/utils/core/utils")
 
----The Navmesh tab: the navmesh tools, the scan, and the list of what is in the open file. Options
----live in the Settings tab's Navmesh section.
+---The Navmesh tab: the navmesh tools, the scan, and the Spawned tab's list with only navmesh in it.
+---Options live in the Settings tab's Navmesh section.
 local navmeshUI = {}
 
 local surfaceLabels, surfaceAreaIds = navmeshSettingsUI.newSurfaceLabels, navmeshSettingsUI.newSurfaceAreaIds
 
-local newName = ""
-
----Makes an empty project to draw navmesh for.
-local function addProject(name)
-    sessionSnapshot.consume("added a group")
-    local group = require("modules/classes/editor/positionableGroup"):new(editor.spawnedUI)
-    group.name = name
-    group:setParent(editor.spawnedUI.root)
-    history.addAction(history.getInsert({ group }))
-    -- Navmesh with no project goes in the new one.
-    if navmeshDocument.root == navmeshDocument.loose and navmeshDocument.loose.navmesh then
-        navmeshEditor.moveToProject(group)
-    else
-        navmeshDocument.select(group)
-    end
-end
+-- What is searched for in the list.
+local filter = ""
 
 -- What the info button lists: a heading, then what does what.
 local SHORTCUTS = {
@@ -49,9 +35,11 @@ local SHORTCUTS = {
         { "Open context menu", "RMB" },
         { "Multiselect", "Hold CTRL" },
         { "Range select", "Hold SHIFT" },
+        { "Edit", "Pencil button", "Pencil" },
         { "Rename", "Double click", "FormTextbox" },
         { "Move into or out of a group", "LMB Drag" },
         { "Move selected to new group", "CTRL + G", "FolderMultiplePlusOutline" },
+        { "Set / unset target group", "CTRL + N", "PlusBoxOutline" },
         { "Merge selected into one", "CTRL + M", "VectorUnion" },
         { "Duplicate selected", "CTRL + D", "ContentDuplicate" },
         { "Toggle selected visibility", "H", "EyeOutline" },
@@ -113,100 +101,20 @@ local function drawShortcuts()
     ImGui.End()
 end
 
-local saveName = ""
-
----Asks which project navmesh with none goes in, and saves that project.
-local function drawProjectPopup()
-    if navmeshEditor.askProject then
-        navmeshEditor.askProject = false
-        saveName = ""
-        ImGui.OpenPopup("##navmeshSaveTo")
-    end
-    if not ImGui.BeginPopup("##navmeshSaveTo") then return end
-
-    style.mutedText("SAVE NAVMESH TO")
-    ImGui.Separator()
-    ImGui.Spacing()
-
-    local target = nil
-    for _, project in ipairs(navmeshDocument.projects()) do
-        if ImGui.MenuItem(project.name .. "##navmeshSaveTo" .. tostring(project.id)) then
-            target = project
-            navmeshEditor.moveToProject(project)
-        end
-    end
-    ImGui.SetNextItemWidth(160 * style.viewSize)
-    saveName = style.inputTextWithHint("##navmeshSaveName", "New project name...", saveName, 100)
-    ImGui.SameLine()
-    local name = elementClass.sanitizeDisplayName(saveName)
-    ImGui.BeginDisabled(name == "")
-    if ImGui.Button("Add project##navmeshSaveTo") then
-        addProject(name)
-        target = navmeshDocument.root
-    end
-    ImGui.EndDisabled()
-
-    if target then
-        ImGui.CloseCurrentPopup()
-        editor.spawnedUI.saveRootGroup(target)
-    end
-    ImGui.EndPopup()
-end
-
----The project, and what World Builder's other tabs have at their top.
+---What World Builder's other tabs have at their top.
 local function drawTop()
     local editing = navmeshEditor.editing ~= nil
-    local root = navmeshDocument.root
-    local isLoose = root == navmeshDocument.loose
-    local spacing = ImGui.GetStyle().ItemSpacing.x
+    local spawnedUI = editor.spawnedUI
 
     ImGui.BeginDisabled(editing)
-    ImGui.SetNextItemWidth(200 * style.viewSize)
-    if ImGui.BeginCombo("##navmeshProject", root.name) then
-        local choices = { navmeshDocument.loose }
-        for _, project in ipairs(navmeshDocument.projects()) do choices[#choices + 1] = project end
-        for _, project in ipairs(choices) do
-            local parts = project.navmesh and #(project.navmesh.shapes or {}) + #(project.navmesh.links or {}) or 0
-            if ImGui.Selectable(string.format("%s%s##navmeshProject%s", project.name, parts > 0 and string.format("  (%d)", parts) or "", tostring(project.id)), project == root) then
-                -- What is drawn with no project can only be kept in one, so picking one puts it there.
-                if isLoose and project ~= root and root.navmesh then
-                    navmeshEditor.moveToProject(project)
-                else
-                    navmeshDocument.select(project)
-                end
-            end
-        end
-        ImGui.EndCombo()
-    end
-    style.tooltip("The loaded project this navmesh is in. It is saved, loaded and exported with the project.\nWith no project it can be drawn and tried, but not saved or exported: picking a project then puts it in there.")
-
-    -- On the same line when the window is wide enough for it.
-    local needed = 340 * style.viewSize + spacing * 2 + ImGui.CalcTextSize("Add project") + ImGui.GetStyle().FramePadding.x * 2
-    if needed <= ImGui.GetContentRegionAvail() then ImGui.SameLine() end
-    ImGui.SetNextItemWidth(140 * style.viewSize)
-    newName = style.inputTextWithHint("##navmeshNewName", "New project name...", newName, 100)
-    ImGui.SameLine()
-    local cleanName = elementClass.sanitizeDisplayName(newName)
-    ImGui.BeginDisabled(cleanName == "")
-    if ImGui.Button("Add project") then
-        addProject(cleanName)
-        newName = ""
-    end
-    ImGui.EndDisabled()
-    style.tooltip("Make an empty project. It is in the Spawned tab too, and everything else can be added to it there.", ImGuiHoveredFlags.AllowWhenDisabled)
+    spawnedUI.spawner.baseUI.spawnUI.drawTargetGroupSelector()
     ImGui.EndDisabled()
 
     style.pushButtonNoBG(true)
-    local icon, color, tooltip = IconGlyphs.ContentSaveOutline, nil, "Put this navmesh in a project, to save it"
-    if not isLoose then icon, color, tooltip = root:getSaveButton() end
-    ImGui.BeginDisabled(editing or (isLoose and not root.navmesh))
-    if color then ImGui.PushStyleColor(ImGuiCol.Text, color[1], color[2], color[3], color[4] or 1) end
-    if ImGui.Button(icon .. "##navmeshSave") then
-        if isLoose then navmeshEditor.askProject = true else editor.spawnedUI.saveRootGroup(root) end
-    end
-    if color then ImGui.PopStyleColor() end
+    ImGui.BeginDisabled(editing or next(spawnedUI.root.childs) == nil)
+    if ImGui.Button(IconGlyphs.ContentSaveAllOutline .. "##navmeshSave") then spawnedUI.saveAllRootGroups() end
     ImGui.EndDisabled()
-    style.tooltip(tooltip .. "\nCTRL-S saves every project", ImGuiHoveredFlags.AllowWhenDisabled)
+    style.tooltip("Save all root groups")
     style.pushButtonNoBG(false)
     ImGui.SameLine()
 
@@ -231,13 +139,6 @@ local function drawTop()
     ImGui.SameLine()
     drawShortcuts()
 
-    local loose = navmeshDocument.loose
-    if not isLoose and loose.navmesh then
-        style.styledTextWrapped(string.format("%d things are drawn in no project. They are not saved.", #(loose.navmesh.shapes or {}) + #(loose.navmesh.links or {})), style.warnColor)
-        ImGui.BeginDisabled(editing)
-        if ImGui.Button("Move to " .. root.name .. "##navmeshMove") then navmeshEditor.moveToProject(root) end
-        ImGui.EndDisabled()
-    end
     if not navmeshBuilder.available() then
         style.styledTextWrapped("The WorldBuilderNavmesh plugin is not loaded, so what is drawn is saved but not built. It needs RED4ext and game version 2.5.", style.warnColor)
     end
@@ -319,7 +220,7 @@ local function drawSurfaces()
             settings.navmeshNewRepaint = repaint
             settings.save()
         end
-        style.tooltip(navmeshListUI.REPAINT_TOOLTIP)
+        style.tooltip(navmeshPropertiesUI.REPAINT_TOOLTIP)
     end
 end
 
@@ -409,7 +310,7 @@ local function drawScan()
         if ImGui.Button(string.format("%s Forget %d rejected##navmeshScanRejected", IconGlyphs.Restore, #navmeshDocument.rejected)) then
             scan.forgetRejected()
         end
-        style.tooltip("Scans leave out what was rejected in this navmesh file. This has them suggest it again.")
+        style.tooltip("Scans leave out what was rejected. This has them suggest it again.")
     end
 
     local count = #scan.suggestions
@@ -523,7 +424,7 @@ function navmeshUI.setEditing(state)
     navmeshEditor.setEnabled(state)
 end
 
----The editor, the open navmesh file and the scan, for other modules and for checks from the console.
+---The editor, the navmesh and the scan, for other modules and for checks from the console.
 navmeshUI.editor = navmeshEditor
 navmeshUI.document = navmeshDocument
 navmeshUI.scan = scan
@@ -537,10 +438,92 @@ navmeshUI.jumps = require("modules/utils/navmesh/navmeshJumps")
 -- A build changes the live mesh, so the viewer reads it again.
 navmeshEditor.onBuilt = viewer.refresh
 
+-- The rows of the list, and what they were made from.
+local rows, rowsKey = {}, nil
+
+---The rows of the Spawned tab that have to do with navmesh: every root group, so that navmesh can be
+---dragged into it, the groups inside that hold navmesh, and the navmesh.
+---@return { path: string, ref: element, depth: integer }[]
+local function getRows()
+    local spawnedUI = editor.spawnedUI
+    local now = spawnedUI.cacheEpoch .. "|" .. filter
+    if now == rowsKey then return rows end
+    rows, rowsKey = {}, now
+
+    local holds = {}
+    for _, entry in ipairs(spawnedUI.paths) do
+        if entry.ref.isNavmesh then
+            local above = entry.ref.parent
+            while above and not holds[above.id] do
+                holds[above.id] = true
+                above = above.parent
+            end
+            if filter ~= "" and utils.matchSearch(entry.ref.name .. " " .. entry.ref:kind(), filter) then
+                rows[#rows + 1] = { path = entry.path, ref = entry.ref, depth = 0 }
+            end
+        end
+    end
+    if filter ~= "" then return rows end
+
+    local function add(parent, depth)
+        for _, child in ipairs(parent.childs) do
+            local isGroup = child.expandable and utils.isA(child, "positionableGroup")
+            if child.isNavmesh or (isGroup and (depth == 0 or holds[child.id])) then
+                rows[#rows + 1] = { path = child:getPath(), ref = child, depth = depth }
+                if isGroup and child.headerOpen then add(child, depth + 1) end
+            end
+        end
+    end
+    add(spawnedUI.root, 0)
+    return rows
+end
+
+-- The least height of the list and the properties under it, before scaling, and the list's share.
+local LEAST_HEIGHT, LIST_SHARE = 320, 0.6
+
+---The list, and what can be set on what is selected.
+local function drawList()
+    local spawnedUI = editor.spawnedUI
+
+    if style.drawSearchClearButton("##navmeshFilterClear", filter ~= "", "Search for element") then
+        filter = ""
+        style.clearSearchInput("##navmeshFilter", true)
+    end
+    ImGui.PushItemWidth(200 * style.viewSize)
+    filter = style.searchInputTextWithHint("##navmeshFilter", "Search for element...", filter, 100)
+    ImGui.PopItemWidth()
+
+    if navmeshEditor.editing then
+        style.styledTextWrapped("Drag a corner to move it, a side to pull a new corner out of it, or the middle to move it all. Right click a corner to remove it. Hold CTRL to snap a corner to others and to edges. CTRL-Z takes back the last change. The tick or ENTER keeps them all, the cross or ESC undoes them.", style.regularColor)
+    end
+
+    local selected = navmeshEditor.selectedItems()
+    if not navmeshEditor.editing and navmeshEditor.canMerge(selected) then
+        if ImGui.Button(IconGlyphs.VectorUnion .. " Merge into one##navmeshMerge") then navmeshEditor.merge(selected) end
+        style.tooltip("Make one of everything selected. They have to overlap or share a side.\nCTRL-M")
+    end
+
+    local _, space = ImGui.GetContentRegionAvail()
+    local height = math.max(space, LEAST_HEIGHT * style.viewSize)
+    if ImGui.BeginChild("##navmeshListArea", 0, height, false, ImGuiWindowFlags.NoMove) then
+        -- A range is picked from the rows that are shown.
+        spawnedUI.rangeEntries = getRows()
+        spawnedUI.drawHierarchy({ entries = spawnedUI.rangeEntries, childId = "##navmeshHierarchy", tableId = "##navmeshHierarchyTable", childHeight = height * LIST_SHARE })
+        spawnedUI.rangeEntries = nil
+        spawnedUI.drawProperties()
+    end
+    ImGui.EndChild()
+end
+
 function navmeshUI.draw()
+    local spawnedUI = editor.spawnedUI
     navmeshEditor.tabShown()
+    -- The list is the Spawned tab's, so its keys work here too.
+    input.updateContext("spawned")
+    spawnedUI.updateModifierState()
+    spawnedUI.ensureCache()
+
     drawTop()
-    drawProjectPopup()
     ImGui.Separator()
     ImGui.Spacing()
     drawTools()
@@ -548,7 +531,9 @@ function navmeshUI.draw()
     drawLegend()
     ImGui.Separator()
     ImGui.Spacing()
-    navmeshListUI.draw()
+    spawnedUI.ensureCache()
+    spawnedUI.drawDragWindow()
+    drawList()
 end
 
 return navmeshUI

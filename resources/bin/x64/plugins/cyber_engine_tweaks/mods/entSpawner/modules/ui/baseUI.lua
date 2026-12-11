@@ -98,6 +98,14 @@ local tabs = {
         draw = baseUI.spawnedUI.draw
     },
     {
+        id = "navmesh",
+        name = "Navmesh",
+        icon = IconGlyphs.VectorPolygon,
+        flags = ImGuiWindowFlags.None,
+        defaultSize = { 600, 900 },
+        draw = baseUI.navmeshUI.draw
+    },
+    {
         id = "saved",
         name = "Projects",
         icon = IconGlyphs.ContentSaveCogOutline,
@@ -112,14 +120,6 @@ local tabs = {
         flags = ImGuiWindowFlags.None,
         defaultSize = { 600, 700 },
         draw = baseUI.exportUI.draw
-    },
-    {
-        id = "navmesh",
-        name = "Navmesh",
-        icon = IconGlyphs.VectorPolygon,
-        flags = ImGuiWindowFlags.None,
-        defaultSize = { 600, 900 },
-        draw = baseUI.navmeshUI.draw
     },
     {
         id = "settings",

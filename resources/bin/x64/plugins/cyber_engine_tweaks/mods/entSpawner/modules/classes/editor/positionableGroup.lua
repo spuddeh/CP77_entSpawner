@@ -408,8 +408,17 @@ function positionableGroup:load(data, silent)
 
 	data.rotation = data.rotation or { roll = 0, pitch = 0, yaw = 0 }
 
-	-- What the Navmesh tab drew for this project. Copied, because undo entries hold on to `data`.
-	self.navmesh = type(data.navmesh) == "table" and utils.deepcopy(data.navmesh) or nil
+	-- Navmesh was once a list on the group.
+	if type(data.navmesh) == "table" then
+		local navmeshElement = require("modules/classes/editor/navmeshElement")
+		for _, made in ipairs(navmeshData.elementsOf(data.navmesh)) do
+			local child = navmeshElement:new(self.sUI)
+			child.visible = made.visible
+			child:setNavmesh(utils.deepcopy(made.navmesh))
+			child.name = made.name or navmeshElement.kinds[child:kind()].name
+			child:setParent(self)
+		end
+	end
 
 	self.origin = Vector4.new(data.origin.x, data.origin.y, data.origin.z, 0)
 	self.originMode = data.originMode
@@ -439,7 +448,6 @@ function positionableGroup:serialize(ctx)
 	data.originMode = self.originMode
 	data.rotation = { roll = self.rotation.roll, pitch = self.rotation.pitch, yaw = self.rotation.yaw }
 	data.project = normalizeProjectData(self.project)
-    data.navmesh = self.navmesh and utils.deepcopy(self.navmesh) or nil
     data.previewSyncDomain = self.previewSyncDomain == true
     data.previewSyncDelay = math.max(0, tonumber(self.previewSyncDelay) or 0)
 
@@ -459,21 +467,6 @@ end
 
 function positionableGroup:addChild(child, index)
 	positionable.addChild(self, child, index)
-
-	-- A project that goes into another takes its navmesh along.
-	if child.navmesh then
-		local root = saveState.getRootChild(self) or self
-		navmeshData.merge(root, child.navmesh)
-		child.navmesh = nil
-	end
-end
-
----The icon, color and tooltip of this group's save button.
----@return string icon
----@return table? color
----@return string tooltip
-function positionableGroup:getSaveButton()
-	return getSaveButtonDisplay(self)
 end
 
 ---@param propagate boolean?
@@ -501,7 +494,7 @@ local function accumulateWorldMinMax(entry, min, max, state, includeLocked)
 		return
 	end
 
-	if utils.isA(entry, "spawnableElement") then
+	if utils.isA(entry, "spawnableElement") or entry.isNavmesh then
 		state.leafs = state.leafs + 1
 
 		local entrySize = entry:getSize()
@@ -581,7 +574,7 @@ function positionableGroup:getPositionableLeafs()
 	local function collectLeafs(entry)
 		if entry:isLocked() then
 			-- Locked entries are excluded from group-level transforms and batch operations.
-		elseif utils.isA(entry, "spawnableElement") then
+		elseif utils.isA(entry, "spawnableElement") or entry.isNavmesh then
 			table.insert(objects, entry)
 		elseif utils.isA(entry, "positionableGroup") then
 			for _, child in pairs(entry.childs) do
@@ -792,8 +785,6 @@ function positionableGroup:setPositionDelta(delta)
 	for _, entry in pairs(leafs) do
 		entry:setPositionDelta(delta)
 	end
-
-	if self.navmesh then navmeshData.move(self, delta) end
 
 	-- Covers this node's own `origin`, and the descendants a locked entry kept `leafs` from reaching.
 	saveState.markSubtreeDirty(self)

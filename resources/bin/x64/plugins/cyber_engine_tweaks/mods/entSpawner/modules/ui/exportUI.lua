@@ -11,6 +11,7 @@ local streamingBox = require("modules/utils/pipeline/streamingBox")
 local soundSystemData = require("modules/utils/data/soundSystem")
 local moddedAssetsUI = require("modules/ui/moddedAssetsUI")
 local navmeshBuilder = require("modules/utils/navmesh/navmeshBuilder")
+local navmeshData = require("modules/utils/navmesh/navmeshData")
 
 -- 1.0.6 is the first script that reads `nodeFlags` and `streamingPriority`.
 local minScriptVersion = "1.0.6"
@@ -2494,9 +2495,9 @@ end
 
 ---@param mode string?
 ---The navmesh of every saved project on the export list.
----@return navmeshProjectData[]
+---@return navmeshProjectData
 local function collectNavmesh()
-    local list = {}
+    local all = { shapes = {}, links = {} }
     for _, group in ipairs(exportUI.groups) do
         local path = "data/objects/" .. tostring(exportUI.resolveGroupFileName(group))
         -- A big project takes long to decode, so one without any is told by its text.
@@ -2505,10 +2506,10 @@ local function collectNavmesh()
         if file then file:close() end
         if text:find('"navmesh"', 1, true) then
             local blob = loadSavedGroupBlob(group)
-            if blob and blob.exportDisabled ~= true and type(blob.navmesh) == "table" then list[#list + 1] = blob.navmesh end
+            if blob then navmeshData.collect(blob, all) end
         end
     end
-    return list
+    return all
 end
 
 function exportUI.export(mode)

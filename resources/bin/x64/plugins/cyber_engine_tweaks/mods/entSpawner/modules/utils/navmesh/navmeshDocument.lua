@@ -1,9 +1,18 @@
----What the Navmesh tab works on: the navmesh of one loaded project. It lives in the project's root
----group (see `navmeshData`), so it is saved, loaded and unloaded with everything else in it.
+---All the navmesh in the Spawned tab, as the Navmesh tab works on it: the shapes and links of every
+---`navmeshElement` that is visible. New ones become elements, in the group that is the spawn target.
 
+local config = require("modules/utils/core/config")
 local saveState = require("modules/utils/project/saveState")
+local history = require("modules/utils/project/history")
+local sessionSnapshot = require("modules/utils/pipeline/sessionSnapshot")
+local navmeshElement = require("modules/classes/editor/navmeshElement")
 
 local navmeshDocument = {}
+
+-- Suggestions of the scan that were turned down, for every project.
+local REJECTED_FILE = "data/navmesh/rejected.json"
+-- Seconds between looks at a tree that keeps changing, such as one being loaded.
+local LOOK_SECONDS = 0.2
 
 ---@class navmeshShape
 ---@field kind string "floor" or "cut".
@@ -12,9 +21,6 @@ local navmeshDocument = {}
 ---@field repaint boolean? A floor also gives its surface to floor already there.
 ---@field points table[] Corners in order, each { x, y, z } where it was clicked.
 ---@field gameTile boolean? A cut-out that also cuts the game's own navmesh where it overlaps it.
----@field name string? What the user called it.
----@field off boolean? Left out of what is built and exported.
----@field group integer? Id of the group it is listed in, none at the top.
 
 ---@class navmeshLinkData
 ---@field from table { x, y, z }
@@ -33,220 +39,186 @@ local navmeshDocument = {}
 ---@field prefab string? The tool that placed it: "climb" or "vault".
 ---@field pair integer? Links placed together, such as a ladder's way up and way down, share this number.
 ---@field gameTile boolean? The link goes into the game's own navmesh tile, as the game's links do, not into a tile built from drawn floor.
----@field name string? What the user called it.
----@field off boolean? Left out of what is built and exported.
----@field group integer? Id of the group it is listed in, none at the top.
 
----@class navmeshGroup
----@field id integer
----@field name string
----@field parent integer? Id of the group it is in, none at the top.
----@field closed boolean? Its rows are folded away.
-
----Navmesh drawn for no project, in the place of a root group. Like loose elements in the Spawned tab
----it is there until the game closes, and is not saved until it is put in a project.
-navmeshDocument.loose = { id = "loose", name = "No project", visible = true }
----Where what is being worked on lives: the root group of a project, or `loose`.
----@type positionableGroup|table
-navmeshDocument.root = navmeshDocument.loose
 ---@type navmeshShape[]
 navmeshDocument.shapes = {}
 ---@type navmeshLinkData[]
 navmeshDocument.links = {}
----What the list is sorted into, for the user's own order: it changes nothing that is built.
----@type navmeshGroup[]
-navmeshDocument.groups = {}
+---The elements, hidden ones included.
+---@type navmeshElement[]
+navmeshDocument.elements = {}
 ---Suggestions the user turned down, each { kind, x, y, z }.
 ---@type table[]
 navmeshDocument.rejected = {}
----Counts every change, so readers can tell the document changed without comparing it.
+---Counts every change, so readers can tell that something changed without comparing it.
 navmeshDocument.revision = 0
----Counts every change, those that build nothing included.
-navmeshDocument.changes = 0
----Counts the times it became another project's, or was replaced under the editor.
-navmeshDocument.opened = 0
 
--- The table the lists above are in, and whether the project has it yet: one with nothing in it has none.
-local data, stored = {}, false
--- Whether the user picked where to work, so that a project that is loaded does not take its place.
-local picked = false
--- How often the project's navmesh was moved, when it was last looked at.
-local moves = 0
--- What was loaded when it was last looked at.
-local loaded = ""
+-- The element each shape and link is in.
+local owners = setmetatable({}, { __mode = "k" })
+-- Shapes and links that are not in an element yet.
+local fresh = {}
+-- The tree and the elements as they were last looked at.
+local treeEpoch, looked, lastLook, rejectedRead = -1, "", 0, false
 
----The projects loaded.
----@return positionableGroup[]
-function navmeshDocument.projects()
-    local list = {}
-    local spawnedUI = saveState.spawnedUI
-    for _, child in ipairs(spawnedUI and spawnedUI.root and spawnedUI.root.childs or {}) do
-        if saveState.isSavableRootGroup(child) then list[#list + 1] = child end
-    end
-    return list
+---The element a shape or link is in, nil when it has none yet.
+---@return navmeshElement?
+function navmeshDocument.elementOf(object)
+    return owners[object]
 end
 
-local function bind(root)
-    navmeshDocument.root = root
-    data = root.navmesh or {}
-    stored = root.navmesh ~= nil
-    moves = root.navmeshMoves or 0
-    for _, field in ipairs({ "shapes", "links", "groups", "rejected" }) do
-        if type(data[field]) ~= "table" then data[field] = {} end
-        navmeshDocument[field] = data[field]
-    end
-    navmeshDocument.revision = navmeshDocument.revision + 1
-    navmeshDocument.opened = navmeshDocument.opened + 1
+---Whether an element is there to be seen and built.
+local function isShown(element)
+    return element.visible and not element.hiddenByParent
 end
 
----Works on another project's navmesh, or on the one with no project.
----@param root positionableGroup|table
-function navmeshDocument.select(root)
-    picked = true
-    if root ~= navmeshDocument.root then bind(root) end
-end
-
----Called every frame: follows the projects as they are loaded, unloaded, moved and undone.
-function navmeshDocument.sync()
-    local projects, loose = navmeshDocument.projects(), navmeshDocument.loose
-    local present, known = navmeshDocument.root == loose, {}
-    local function note(root)
-        if root.navmesh and root.visible ~= false then
-            known[#known + 1] = tostring(root.id) .. tostring(root.navmesh) .. (root.navmeshMoves or 0)
+---Makes an element.
+---@param navmesh { shape: navmeshShape?, links: navmeshLinkData[]? }
+---@param name string? What its kind is called when nil.
+---@param parent element
+---@param index integer? Its place in the parent.
+---@return navmeshElement
+function navmeshDocument.make(navmesh, name, parent, index)
+    local element = navmeshElement:new(saveState.spawnedUI)
+    element:setNavmesh(navmesh)
+    if not name then
+        local kind, count = element:kind(), 1
+        for _, other in ipairs(navmeshDocument.elements) do
+            if other:kind() == kind then count = count + 1 end
+        end
+        name = navmeshElement.kinds[kind].name .. " " .. count
+        for _, other in ipairs(parent.childs) do
+            if other.name == name then count = count + 1 name = navmeshElement.kinds[kind].name .. " " .. count end
         end
     end
-    note(loose)
-    for _, root in ipairs(projects) do
-        present = present or root == navmeshDocument.root
-        note(root)
-    end
+    element.name = name
+    element:setParent(parent, index)
+    navmeshDocument.elements[#navmeshDocument.elements + 1] = element
+    return element
+end
 
-    if not present then picked = false end
-    if not present or (navmeshDocument.root == loose and not picked and not loose.navmesh and #projects > 0) then
-        local first = loose.navmesh and loose or projects[1] or loose
-        for _, root in ipairs(loose.navmesh and {} or projects) do
-            if root.navmesh then
-                first = root
-                break
+---Selects elements, and nothing else.
+---@param elements element[]
+function navmeshDocument.selectElements(elements)
+    local spawnedUI = saveState.spawnedUI
+    spawnedUI.ensureCache()
+    spawnedUI.unselectAll()
+    for _, element in ipairs(elements) do
+        element:setSelected(true)
+        element:expandAllParents()
+    end
+    if #elements > 0 then spawnedUI.scrollToSelected = true end
+    spawnedUI.ensureCache()
+end
+
+---Puts what is new into elements, as one step to undo.
+local function flush()
+    if #fresh == 0 then return end
+    local list = fresh
+    fresh = {}
+
+    sessionSnapshot.consume("drew navmesh")
+    local parent = saveState.spawnedUI.spawner.baseUI.spawnUI.getSpawnTargetParent()
+    local made, byPair = {}, {}
+    for _, object in ipairs(list) do
+        if object.points then
+            local name = object.name
+            object.name = nil
+            made[#made + 1] = navmeshDocument.make({ shape = object }, name, parent)
+        else
+            local links = object.pair and byPair[object.pair]
+            if links then
+                links[#links + 1] = object
+            else
+                links = { object }
+                if object.pair then byPair[object.pair] = links end
+                made[#made + 1] = links
             end
         end
-        bind(first)
-    elseif (stored and navmeshDocument.root.navmesh ~= data) or (not stored and navmeshDocument.root.navmesh ~= nil)
-        or (navmeshDocument.root.navmeshMoves or 0) ~= moves then
-        bind(navmeshDocument.root)
+    end
+    -- Links are made into elements once those that go together are.
+    for index, links in ipairs(made) do
+        if not links.isNavmesh then made[index] = navmeshDocument.make({ links = links }, nil, parent) end
     end
 
-    local now = table.concat(known, "|")
-    if now ~= loaded then
-        loaded = now
-        navmeshDocument.revision = navmeshDocument.revision + 1
-    end
+    history.addAction(history.getInsert(made))
+    navmeshDocument.selectElements(made)
 end
 
----Everything that is loaded and not hidden, as one navmesh to build.
----@return { shapes: navmeshShape[], links: navmeshLinkData[] }
-function navmeshDocument.live()
-    local all = { shapes = {}, links = {} }
-    local function add(from)
-        for _, shape in ipairs(from.shapes or {}) do all.shapes[#all.shapes + 1] = shape end
-        for _, link in ipairs(from.links or {}) do all.links[#all.links + 1] = link end
+---Called every frame: follows the Spawned tab's tree.
+function navmeshDocument.sync()
+    local spawnedUI = saveState.spawnedUI
+    if not spawnedUI or not spawnedUI.spawner then return end
+
+    if not rejectedRead then
+        rejectedRead = true
+        local list = config.fileExists(REJECTED_FILE) and config.loadFile(REJECTED_FILE) or nil
+        navmeshDocument.rejected = type(list) == "table" and list or {}
     end
 
-    local here, loose = navmeshDocument.root, navmeshDocument.loose
-    if here.visible ~= false then add(navmeshDocument) end
-    if here ~= loose and loose.navmesh then add(loose.navmesh) end
-    for _, root in ipairs(navmeshDocument.projects()) do
-        if root ~= here and root.navmesh and root.visible ~= false then add(root.navmesh) end
+    flush()
+
+    local now = os.clock()
+    if spawnedUI.cacheDirty and now - lastLook >= LOOK_SECONDS then
+        lastLook = now
+        spawnedUI.ensureCache()
     end
-    return all
-end
-
----The project with an id, or the navmesh with none.
----@return positionableGroup|table|nil
-function navmeshDocument.rootById(id)
-    if id == navmeshDocument.loose.id then return navmeshDocument.loose end
-    for _, root in ipairs(navmeshDocument.projects()) do
-        if root.id == id then return root end
+    if spawnedUI.cacheEpoch ~= treeEpoch then
+        treeEpoch = spawnedUI.cacheEpoch
+        navmeshDocument.elements = {}
+        for _, entry in ipairs(spawnedUI.paths) do
+            if entry.ref.isNavmesh then table.insert(navmeshDocument.elements, entry.ref) end
+        end
     end
-    return nil
-end
 
----Writes the lists into the project, which then has something to save.
-local function store()
-    local root = navmeshDocument.root
-    data.shapes, data.links, data.groups, data.rejected = navmeshDocument.shapes, navmeshDocument.links, navmeshDocument.groups, navmeshDocument.rejected
-    stored = #data.shapes + #data.links + #data.groups + #data.rejected > 0
-    root.navmesh = stored and data or nil
-    if root ~= navmeshDocument.loose then saveState.markDirty(root) end
-end
+    local parts = {}
+    for _, element in ipairs(navmeshDocument.elements) do
+        if element.parent and isShown(element) then parts[#parts + 1] = element.id .. ":" .. element.revision end
+    end
+    local seen = table.concat(parts, "|")
+    if seen == looked then return end
+    looked = seen
 
----Marks the navmesh changed: it is built again.
-function navmeshDocument.touch()
+    navmeshDocument.shapes, navmeshDocument.links = {}, {}
+    for _, element in ipairs(navmeshDocument.elements) do
+        if element.parent then
+            if element.shape then owners[element.shape] = element end
+            for _, link in ipairs(element.links or {}) do owners[link] = element end
+            if isShown(element) then
+                if element.shape then table.insert(navmeshDocument.shapes, element.shape) end
+                for _, link in ipairs(element.links or {}) do table.insert(navmeshDocument.links, link) end
+            end
+        end
+    end
     navmeshDocument.revision = navmeshDocument.revision + 1
-    navmeshDocument.note()
 end
 
----Marks a change that builds nothing, such as a name.
-function navmeshDocument.note()
-    navmeshDocument.changes = navmeshDocument.changes + 1
-    store()
-end
-
----Marks a change that is no step of its own to undo, such as a group folded away.
-function navmeshDocument.keep()
-    store()
+---What is built, with what each shape is called.
+---@return { shapes: navmeshShape[], links: navmeshLinkData[], names: table<table, string> }
+function navmeshDocument.live()
+    local names = {}
+    for _, list in ipairs({ navmeshDocument.shapes, navmeshDocument.links }) do
+        for _, object in ipairs(list) do names[object] = owners[object] and owners[object].name or nil end
+    end
+    return { shapes = navmeshDocument.shapes, links = navmeshDocument.links, names = names }
 end
 
 ---@class navmeshItem
----@field object table The shape, or the link: the first one, of links placed together.
----@field parts table[] Everything it is made of.
----@field kind string "floor", "cut", "ladder", "climb", "vault", "door" or "link".
----@field index integer Its place in the file's list of shapes or of links.
----@field number integer Its place among the items of its kind.
+---@field element navmeshElement
+---@field object table The shape, or the first link.
+---@field parts table[] The shape, or every link.
+---@field kind string One of `navmeshElement.kinds`.
 
--- The order kinds are listed in.
-local KIND_ORDER = { floor = 1, cut = 2, door = 3, ladder = 4, climb = 5, vault = 6, link = 7 }
-
----Everything in the file as the user thinks of it, sorted by kind: the links of one ladder are one
----thing.
+---Every element that is shown.
 ---@return navmeshItem[]
 function navmeshDocument.items()
-    local items, pairsSeen = {}, {}
-    for index, shape in ipairs(navmeshDocument.shapes) do
-        items[#items + 1] = { object = shape, parts = { shape }, kind = shape.kind == "cut" and "cut" or "floor", index = index }
-    end
-    for index, link in ipairs(navmeshDocument.links) do
-        local known = link.pair and pairsSeen[link.pair]
-        if known then
-            known.parts[#known.parts + 1] = link
-        else
-            local kind = link.prefab or (link.linkType == "Ladder" and "ladder") or (link.door and "door") or "link"
-            local item = { object = link, parts = { link }, kind = kind, index = index }
-            items[#items + 1] = item
-            if link.pair then pairsSeen[link.pair] = item end
+    local items = {}
+    for _, element in ipairs(navmeshDocument.elements) do
+        if element.parent and isShown(element) then
+            local parts = element.shape and { element.shape } or element.links or {}
+            if parts[1] then items[#items + 1] = { element = element, object = parts[1], parts = parts, kind = element:kind() } end
         end
-    end
-
-    table.sort(items, function(a, b)
-        if a.kind ~= b.kind then return KIND_ORDER[a.kind] < KIND_ORDER[b.kind] end
-        return a.index < b.index
-    end)
-    for index, item in ipairs(items) do
-        local before = items[index - 1]
-        item.number = before and before.kind == item.kind and before.number + 1 or 1
     end
     return items
-end
-
----The item an object is or is part of, nil when it is not in the file.
----@return navmeshItem?
-function navmeshDocument.itemOf(object)
-    for _, item in ipairs(navmeshDocument.items()) do
-        for _, part in ipairs(item.parts) do
-            if part == object then return item end
-        end
-    end
-    return nil
 end
 
 ---Where a shape or link is: the list that holds it and its place there.
@@ -259,80 +231,17 @@ function navmeshDocument.find(part)
     return nil, nil
 end
 
----Removes an item. The caller marks the document changed.
----@param item navmeshItem
-function navmeshDocument.remove(item)
-    for _, part in ipairs(item.parts) do
-        local list, index = navmeshDocument.find(part)
-        if list then table.remove(list, index) end
+---Gives an element other links than it had, which were just added.
+---@param element navmeshElement
+---@param links navmeshLinkData[]
+function navmeshDocument.replaceLinks(element, links)
+    for _, link in ipairs(links) do
+        for index = #fresh, 1, -1 do
+            if fresh[index] == link then table.remove(fresh, index) end
+        end
+        owners[link] = element
     end
-end
-
----@param id integer?
----@return navmeshGroup?
-function navmeshDocument.group(id)
-    for _, group in ipairs(navmeshDocument.groups) do
-        if group.id == id then return group end
-    end
-    return nil
-end
-
----Adds a group. The caller marks the document changed.
----@param name string
----@param parent integer? The group it goes in.
----@return navmeshGroup
-function navmeshDocument.addGroup(name, parent)
-    local id = 1
-    for _, group in ipairs(navmeshDocument.groups) do id = math.max(id, group.id + 1) end
-    local group = { id = id, name = name, parent = parent }
-    table.insert(navmeshDocument.groups, group)
-    return group
-end
-
----Whether a group is another or somewhere inside it.
----@param id integer?
----@param outer integer
----@return boolean
-function navmeshDocument.isWithin(id, outer)
-    local group = navmeshDocument.group(id)
-    for _ = 0, #navmeshDocument.groups do
-        if not group then return false end
-        if group.id == outer then return true end
-        group = navmeshDocument.group(group.parent)
-    end
-    return false
-end
-
----The items in a group and in the groups inside it.
----@param id integer
----@return navmeshItem[]
-function navmeshDocument.itemsIn(id)
-    local items = {}
-    for _, item in ipairs(navmeshDocument.items()) do
-        if navmeshDocument.isWithin(item.object.group, id) then items[#items + 1] = item end
-    end
-    return items
-end
-
----Puts items in a group, or at the top. The caller marks the document changed.
----@param items navmeshItem[]
----@param id integer?
-function navmeshDocument.setGroup(items, id)
-    for _, item in ipairs(items) do
-        for _, part in ipairs(item.parts) do part.group = id end
-    end
-end
-
----Removes a group, and the groups inside it. What was in them goes where the group was. The caller
----marks the document changed.
----@param group navmeshGroup
-function navmeshDocument.removeGroup(group)
-    navmeshDocument.setGroup(navmeshDocument.itemsIn(group.id), group.parent)
-    local kept = {}
-    for _, other in ipairs(navmeshDocument.groups) do
-        if not navmeshDocument.isWithin(other.id, group.id) then kept[#kept + 1] = other end
-    end
-    navmeshDocument.groups = kept
+    element:setNavmesh({ links = links })
 end
 
 ---@param kind string "floor" or "cut".
@@ -341,8 +250,9 @@ end
 ---@param shrink boolean
 ---@return integer index
 function navmeshDocument.addShape(kind, points, surface, shrink)
-    table.insert(navmeshDocument.shapes, { kind = kind, surface = surface, shrink = shrink, points = points })
-    navmeshDocument.touch()
+    local shape = { kind = kind, surface = surface, shrink = shrink, points = points }
+    table.insert(navmeshDocument.shapes, shape)
+    table.insert(fresh, shape)
     return #navmeshDocument.shapes
 end
 
@@ -353,8 +263,9 @@ end
 ---@param gameTile boolean? Put it in the game's own tile.
 ---@return integer index
 function navmeshDocument.addLink(from, to, twoWay, area, gameTile)
-    table.insert(navmeshDocument.links, { from = from, to = to, twoWay = twoWay, radius = 1, area = area, gameTile = gameTile == true })
-    navmeshDocument.touch()
+    local link = { from = from, to = to, twoWay = twoWay, radius = 1, area = area, gameTile = gameTile == true }
+    table.insert(navmeshDocument.links, link)
+    table.insert(fresh, link)
     return #navmeshDocument.links
 end
 
@@ -362,19 +273,13 @@ end
 ---@param entry table { kind, x, y, z }
 function navmeshDocument.reject(entry)
     table.insert(navmeshDocument.rejected, entry)
-    navmeshDocument.note()
+    config.saveFile(REJECTED_FILE, navmeshDocument.rejected)
 end
 
----@param index integer
-function navmeshDocument.removeShape(index)
-    table.remove(navmeshDocument.shapes, index)
-    navmeshDocument.touch()
-end
-
----@param index integer
-function navmeshDocument.removeLink(index)
-    table.remove(navmeshDocument.links, index)
-    navmeshDocument.touch()
+---Lets every suggestion be made again.
+function navmeshDocument.forgetRejected()
+    navmeshDocument.rejected = {}
+    config.saveFile(REJECTED_FILE, navmeshDocument.rejected)
 end
 
 return navmeshDocument

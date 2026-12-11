@@ -2355,6 +2355,12 @@ function editor.hasViewportTool()
     return editor.viewportTool ~= nil and editor.viewportTool.isActive() == true
 end
 
+---Whether the module the viewport belongs to is in the middle of something, such as an outline.
+---@return boolean
+function editor.isViewportToolBusy()
+    return editor.hasViewportTool() and editor.viewportTool.isBusy() == true
+end
+
 ---Per-frame editor update/draw entrypoint invoked from the main draw loop.
 function editor.onDraw()
     editor.frame = editor.frame + 1
