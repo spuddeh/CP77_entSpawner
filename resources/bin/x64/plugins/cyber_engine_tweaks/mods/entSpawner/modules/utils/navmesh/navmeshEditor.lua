@@ -1797,6 +1797,7 @@ function navmeshEditor.moveToProject(root)
     saveState.suppressDepth = saveState.suppressDepth + 1
     history.addAction({ undo = put(before, drawn, false), redo = put(after, nil, true) })
     saveState.suppressDepth = saveState.suppressDepth - 1
+    toast(string.format("Moved the navmesh to %s. CTRL-Z takes it back out.", root.name), "Success")
 end
 
 ---Saves every project, as CTRL-S does, and asks where to put navmesh that has none.

@@ -168,12 +168,17 @@ local function drawTop()
         for _, project in ipairs(choices) do
             local parts = project.navmesh and #(project.navmesh.shapes or {}) + #(project.navmesh.links or {}) or 0
             if ImGui.Selectable(string.format("%s%s##navmeshProject%s", project.name, parts > 0 and string.format("  (%d)", parts) or "", tostring(project.id)), project == root) then
-                navmeshDocument.select(project)
+                -- What is drawn with no project can only be kept in one, so picking one puts it there.
+                if isLoose and project ~= root and root.navmesh then
+                    navmeshEditor.moveToProject(project)
+                else
+                    navmeshDocument.select(project)
+                end
             end
         end
         ImGui.EndCombo()
     end
-    style.tooltip("The loaded project this navmesh is in. It is saved, loaded and exported with the project.\nWith no project it can be drawn and tried, but not saved or exported.")
+    style.tooltip("The loaded project this navmesh is in. It is saved, loaded and exported with the project.\nWith no project it can be drawn and tried, but not saved or exported: picking a project then puts it in there.")
 
     -- On the same line when the window is wide enough for it.
     local needed = 340 * style.viewSize + spacing * 2 + ImGui.CalcTextSize("Add project") + ImGui.GetStyle().FramePadding.x * 2
@@ -226,6 +231,13 @@ local function drawTop()
     ImGui.SameLine()
     drawShortcuts()
 
+    local loose = navmeshDocument.loose
+    if not isLoose and loose.navmesh then
+        style.styledTextWrapped(string.format("%d things are drawn in no project. They are not saved.", #(loose.navmesh.shapes or {}) + #(loose.navmesh.links or {})), style.warnColor)
+        ImGui.BeginDisabled(editing)
+        if ImGui.Button("Move to " .. root.name .. "##navmeshMove") then navmeshEditor.moveToProject(root) end
+        ImGui.EndDisabled()
+    end
     if not navmeshBuilder.available() then
         style.styledTextWrapped("The WorldBuilderNavmesh plugin is not loaded, so what is drawn is saved but not built. It needs RED4ext and game version 2.5.", style.warnColor)
     end
