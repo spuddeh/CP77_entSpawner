@@ -88,7 +88,7 @@ end
 function navmeshSettingsUI.draw()
     style.sectionHeaderStart("Drawing")
     valueCombo("New floors are", "navmeshFloorSurface", navmeshSettingsUI.newSurfaceLabels, navmeshSettingsUI.newSurfaceAreaIds,
-        "The surface a floor gets when it is drawn. Match takes it from the navmesh round the floor. NPCs choose their way by it: crowds keep to pavement, and roads cost more to cross.\nChange a drawn floor by selecting it in the Navmesh tab.")
+        "The surface a floor gets when it is drawn. Match takes it from the navmesh round the floor. NPCs choose their way by it: crowds keep to pavement, and roads cost more to cross.\nChange a drawn floor by selecting it in the Spawned tab.")
     checkbox("Keep a person's width from what is drawn", "navmeshKeepGap",
         "On: click along the walls, and the floor is pulled in so NPCs do not walk into them.\nOff: the floor is exactly what was clicked.")
     valueCombo("New links are", "navmeshNewLinkArea", navmeshSettingsUI.linkLabels, navmeshSettingsUI.linkAreaIds,
@@ -105,7 +105,7 @@ function navmeshSettingsUI.draw()
 
     ImGui.Dummy(0, 8 * style.viewSize)
     style.sectionHeaderStart("Loaded navmesh view")
-    checkbox("Show loaded navmesh", "navmeshShow", "Draw the navmesh the game has loaded round the player. The navmesh editor shows it while it is on, whatever this says.")
+    checkbox("Show navmesh", "navmeshShow", "Draw the navmesh the game has loaded round the player, and what you drew. The same as the button in the Spawned tab.")
     checkbox("Draw flat on the screen", "navmeshDrawFlat",
         "Off: where it can be, the navmesh is drawn in the world by the game, so walls hide it.\nOn: it is always drawn flat over the picture, through walls.")
     combo("Agent", "navmeshAgent", agentLabels, "Which navmesh to read: the one people walk or the one vehicles drive.")
