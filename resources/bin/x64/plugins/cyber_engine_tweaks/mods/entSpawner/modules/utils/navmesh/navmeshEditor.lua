@@ -51,6 +51,8 @@ local SHAPE_PICK_HEIGHT = 2
 
 local PENDING_COLOR = { 0, 255, 178 }
 local SELECTED_COLOR = { 255, 255, 255 }
+-- The scanned area's fill goes between these strengths (0 to 255), once every this many seconds.
+local SCAN_FILL, SCAN_PULSE = { 12, 70 }, 0.9
 local BADGE_TEXT_COLOR = { 0, 0, 0 }
 -- A link that does nothing because an end has no navmesh in reach.
 local DEAD_LINK_COLOR = { 255, 64, 64 }
@@ -761,6 +763,20 @@ end
 ---What the scan suggests, numbered as the Navmesh tab lists it.
 local function drawScan(ctx)
     if navmeshEditor.tool ~= navmeshEditor.tools.scan then return end
+
+    -- How far the scan looks, filled and pulsing while it does.
+    local middle, ring = scan.ring()
+    if scan.running then
+        local fill = {}
+        for index, a in ipairs(ring) do
+            local b = ring[index % #ring + 1]
+            for _, corner in ipairs({ middle, a, b }) do
+                fill[#fill + 1], fill[#fill + 2], fill[#fill + 3] = corner.x, corner.y, corner.z + LIFT
+            end
+        end
+        overlay.triangles(ctx, fill, PENDING_COLOR, SCAN_FILL[1] + (SCAN_FILL[2] - SCAN_FILL[1]) * (0.5 - 0.5 * math.cos(2 * math.pi * os.clock() / SCAN_PULSE)))
+    end
+    overlay.lines(ctx, outline(ring, true), PENDING_COLOR, 200, scan.running and 3 or 2)
 
     for index, item in ipairs(scan.suggestions) do
         local picked = index == scan.selected or index == scan.hovered
