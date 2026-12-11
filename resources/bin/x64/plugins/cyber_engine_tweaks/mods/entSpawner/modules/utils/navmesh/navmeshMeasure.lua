@@ -40,8 +40,9 @@ local NAV_STEP = 0.5
 -- Ground has navmesh when some is no further than this below it and above it, metres: the game's
 -- goes straight over dips in the ground. Anything solid in between would have hidden the ground.
 local COVERED, COVERED_ABOVE = 0.5, 1.2
--- The area of the navmesh that is a layer in the air.
-local DRONES = 16
+-- The area of the navmesh that is a layer in the air, and of the low places only the player fits in.
+-- What is over or on those is no obstacle.
+local DRONES, CROUCHABLE = 16, 2
 
 -- A ray along a row of cells goes on while the floor rises or falls less than this from its start
 -- (metres), for at most this many cells. After a hit it goes on from this far past it.
@@ -144,7 +145,7 @@ local function readHeights(cells, step, within, at, above)
         local height, area = heights[2 * index - 1], heights[2 * index]
         local off = height - at(cell)
         local near = height > -99999 and area ~= DRONES and off >= -within and off <= (above or within)
-        cell.height = near and height or nil
+        cell.height, cell.crouch = near and height or nil, near and area == CROUCHABLE or nil
     end
 end
 
@@ -341,7 +342,7 @@ end
 local function keepNavmesh(cells)
     for _, cell in ipairs(cells) do
         if cell.height then
-            s.nav[key(cell.i, cell.j)] = { i = cell.i, j = cell.j, z = cell.height, nx = 0, ny = 0, nz = 1 }
+            s.nav[key(cell.i, cell.j)] = { i = cell.i, j = cell.j, z = cell.height, crouch = cell.crouch, nx = 0, ny = 0, nz = 1 }
             s.navList[#s.navList + 1] = s.nav[key(cell.i, cell.j)]
         end
     end
@@ -387,7 +388,7 @@ local function findFloors()
         end
         cell.low = math.max(low, -NAV_LIFT)
         cell.base = cell.z + cell.low
-        if cell.top and cell.top > cell.low + s.minHeight then s.blocked[key(cell.i, cell.j)] = cell end
+        if cell.top and not cell.crouch and cell.top > cell.low + s.minHeight then s.blocked[key(cell.i, cell.j)] = cell end
     end
 end
 
@@ -409,7 +410,7 @@ local function testSolid(solid)
             local nav, ground = s.nav[key(i, j)], s.cells[key(i, j)]
             local base = nav and nav.base or ground and ground.z
             if base and z1 > base + s.lowPart and z0 < base + NAV_TOP then
-                if nav then under[#under + 1] = nav end
+                if nav and not nav.crouch then under[#under + 1] = nav end
                 low, high = math.min(low, base), math.max(high, base)
             end
         end
@@ -476,7 +477,7 @@ local function trimFine()
     local near = {}
     for _, cell in ipairs(s.fineList) do
         if cell.height then
-            cell.z, cell.nav = cell.height, true
+            cell.z, cell.nav = cell.height, not cell.crouch
             for di = -NAV_EDGE, NAV_EDGE do
                 for dj = -NAV_EDGE, NAV_EDGE do
                     if di * di + dj * dj <= NAV_EDGE * NAV_EDGE + 1 then near[key(cell.i + di, cell.j + dj)] = true end
@@ -497,14 +498,14 @@ local function trimFine()
     s.fineList = kept
 
     hullCells(function(k, tall)
-        if s.fine[k] then (tall and s.marks or s.lows)[k] = s.fine[k] end
+        if s.fine[k] and not s.fine[k].crouch then (tall and s.marks or s.lows)[k] = s.fine[k] end
     end)
 end
 
 local function testFine(cell)
     local x, y = s.ox + cell.i * FINE_STEP, s.oy + cell.j * FINE_STEP
     local k = key(cell.i, cell.j)
-    if s.marks[k] then return end
+    if s.marks[k] or cell.crouch then return end
     local hit = cast(x, y, cell.z + NAV_TOP, x, y, cell.base + s.lowPart)
     if hit then (hit.z > cell.base + s.minHeight and s.marks or s.lows)[k] = cell end
 end
