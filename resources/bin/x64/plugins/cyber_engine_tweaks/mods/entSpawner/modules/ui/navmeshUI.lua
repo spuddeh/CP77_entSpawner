@@ -188,9 +188,22 @@ local function drawScan()
         settings.navmeshScanReach = math.max(5, math.min(reach, 25))
         settings.save()
     end
+    -- Dragging a slider ends with one scan, not one a frame.
+    local released = ImGui.IsItemDeactivatedAfterEdit()
     style.tooltip("How far round V the scan looks. It sees collision, and the meshes of any project loaded in World Builder whether they have collision or not.")
 
-    ImGui.SameLine()
+
+    ImGui.SetNextItemWidth(150 * style.viewSize)
+    local height
+    height, changed = ImGui.SliderFloat("Ignore things lower than##navmeshScanMinHeight", settings.navmeshScanMinHeight, 0.15, 1.2, "%.2f m")
+    if changed then
+        settings.navmeshScanMinHeight = math.max(0.15, math.min(height, 1.2))
+        settings.save()
+    end
+    released = released or ImGui.IsItemDeactivatedAfterEdit()
+    style.tooltip("How tall something has to be to count as blocking the navmesh. NPCs step over or onto what is lower.\nThe game's own navmesh goes over things up to about 0.45 m. Lower this to have NPCs walk round those too.")
+    if released then scan.start() end
+
     ImGui.BeginDisabled(scan.running)
     if ImGui.Button(IconGlyphs.Refresh .. " Scan again##navmeshScanAgain") then scan.start() end
     ImGui.EndDisabled()

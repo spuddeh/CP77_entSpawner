@@ -53,10 +53,11 @@ local ON_NAVMESH = { 0.1, 0.1, 0.5 }
 -- How far (metres) from a vehicle or a person a thing that can move counts as part of it.
 local MOVER_REACH = { vehicle = 4, person = 1 }
 
--- Heights above navmesh at which the way between two cells of it is checked, and the part of the
--- column over a cell that has to be empty. Navmesh lies up to 0.2 m above the ground.
-local NAV_HEIGHTS = { 0.45, 1.1 }
-local NAV_COLUMN = { 0.35, 1.5 }
+-- What is looked at over navmesh, in metres above the floor: anything from the lowest height that
+-- counts up to NAV_TOP over the navmesh, and what stands between two cells at these heights too.
+local NAV_TOP, NAV_HEIGHTS = 1.5, { 0.85, 1.2 }
+-- Navmesh lies up to this far (metres) above the floor under it.
+local NAV_LIFT = 0.4
 -- Two neighbouring cells of one navmesh differ in height by less than this, metres.
 local NAV_STEP = 0.5
 -- What stands on the navmesh is measured again on cells this many times finer, for its outline,
@@ -247,20 +248,33 @@ local function readNavmesh(i, j, z, within)
     end
 end
 
+---Finds what is under, or standing on, one cell of navmesh.
+local function readTop(cell)
+    local x, y = state.ox + cell.i * STEP, state.oy + cell.j * STEP
+    local hit = cast(x, y, cell.z + NAV_TOP, x, y, cell.z - NAV_LIFT - 0.2)
+    cell.top = hit and hit.z - cell.z or nil
+end
+
+---The heights over a cell at which the way to the next is checked.
+local function wayHeights(cell)
+    local low = cell.low + state.minHeight + 0.03
+    return { low, math.max(low, cell.low + NAV_HEIGHTS[1]), math.max(low, cell.low + NAV_HEIGHTS[2]) }
+end
+
 ---Marks a cell of navmesh that something solid stands on, or that something stands between it
 ---and the next.
 local function testNavmesh(cell)
     local s = state
     local x, y = s.ox + cell.i * STEP, s.oy + cell.j * STEP
 
-    if cast(x, y, cell.z + NAV_COLUMN[2], x, y, cell.z + NAV_COLUMN[1]) then
+    if cell.top and cell.top > cell.low + s.minHeight then
         s.blocked[key(cell.i, cell.j)] = cell
     end
     for n = 1, 2 do
         local other = s.nav[key(cell.i + SIDES[n][1], cell.j + SIDES[n][2])]
         if other and math.abs(other.z - cell.z) <= NAV_STEP then
             local ox, oy = s.ox + other.i * STEP, s.oy + other.j * STEP
-            for _, height in ipairs(NAV_HEIGHTS) do
+            for _, height in ipairs(wayHeights(cell)) do
                 -- A ray is stopped by what it enters, so each way marks the cell past the hit.
                 if cast(x, y, cell.z + height, ox, oy, other.z + height) then
                     s.blocked[key(other.i, other.j)] = other
@@ -270,6 +284,19 @@ local function testNavmesh(cell)
             end
         end
     end
+end
+
+---How far the floor is below the navmesh at a cell: the lowest found close by, so that what
+---stands on the floor is not taken for it.
+local function findFloor(cell)
+    cell.low = 0
+    for di = -2, 2 do
+        for dj = -2, 2 do
+            local near = state.nav[key(cell.i + di, cell.j + dj)]
+            if near and near.top then cell.low = math.min(cell.low, near.top) end
+        end
+    end
+    cell.low = math.max(cell.low, -NAV_LIFT)
 end
 
 ---Marks the navmesh a mesh loaded in World Builder stands on.
@@ -289,15 +316,15 @@ local function testSolid(solid)
     for i = math.max(i0, -s.radius), math.min(i1, s.radius) do
         for j = math.max(j0, -s.radius), math.min(j1, s.radius) do
             local cell = s.nav[key(i, j)]
-            if cell and z1 > cell.z + NAV_COLUMN[1] and z0 < cell.z + NAV_COLUMN[2] then
+            if cell and z1 > cell.z + cell.low + s.minHeight and z0 < cell.z + NAV_TOP then
                 under[#under + 1] = cell
-                low, high = math.min(low, cell.z), math.max(high, cell.z)
+                low, high = math.min(low, cell.z + cell.low), math.max(high, cell.z)
             end
         end
     end
     if #under == 0 then return end
 
-    local hull = solids.slice(solid, low + NAV_COLUMN[1], high + NAV_COLUMN[2])
+    local hull = solids.slice(solid, low + s.minHeight, high + NAV_TOP)
     if not hull then return end
     s.hulls[#s.hulls + 1] = { hull = hull, x0 = x0, x1 = x1, y0 = y0, y1 = y1 }
     for _, cell in ipairs(under) do
@@ -316,7 +343,7 @@ local function listFine()
             for dj = -FINE_REACH, FINE_REACH do
                 local i, j = cell.i + di, cell.j + dj
                 local k = key(i, j)
-                coarse[k] = s.nav[k] or coarse[k] or { i = i, j = j, z = cell.z }
+                coarse[k] = s.nav[k] or coarse[k] or { i = i, j = j, z = cell.z, low = cell.low }
             end
         end
     end
@@ -324,7 +351,7 @@ local function listFine()
     for _, cell in pairs(coarse) do
         for a = -1, 1 do
             for b = -1, 1 do
-                s.fineList[#s.fineList + 1] = { i = FINE * cell.i + a, j = FINE * cell.j + b, z = cell.z }
+                s.fineList[#s.fineList + 1] = { i = FINE * cell.i + a, j = FINE * cell.j + b, z = cell.z, low = cell.low }
             end
         end
     end
@@ -373,7 +400,7 @@ local function testFine(cell)
     local x, y = s.ox + cell.i * FINE_STEP, s.oy + cell.j * FINE_STEP
     local k = key(cell.i, cell.j)
 
-    if not s.marks[k] and cast(x, y, cell.z + NAV_COLUMN[2], x, y, cell.z + NAV_COLUMN[1]) then
+    if not s.marks[k] and cast(x, y, cell.z + NAV_TOP, x, y, cell.z + cell.low + s.minHeight) then
         s.marks[k] = cell
     end
     for n = 1, 2 do
@@ -381,7 +408,7 @@ local function testFine(cell)
         local other = s.fine[ok]
         if other and math.abs(other.z - cell.z) <= NAV_STEP and not (s.marks[k] and s.marks[ok]) then
             local ox, oy = s.ox + other.i * FINE_STEP, s.oy + other.j * FINE_STEP
-            for _, height in ipairs(NAV_HEIGHTS) do
+            for _, height in ipairs(wayHeights(cell)) do
                 if cast(x, y, cell.z + height, ox, oy, other.z + height) or cast(ox, oy, other.z + height, x, y, cell.z + height) then
                     s.marks[k], s.marks[ok] = cell, other
                     break
@@ -417,6 +444,17 @@ local STAGES = {
         if not cell then return true end
         s.navHead = s.navHead + 1
         for _, side in ipairs(SIDES) do readNavmesh(cell.i + side[1], cell.j + side[2], cell.z, NAV_STEP) end
+        return false
+    end,
+    -- The floor under it.
+    function(s)
+        local cell = s.navQueue[s.topHead]
+        if not cell then
+            for _, read in ipairs(s.navQueue) do findFloor(read) end
+            return true
+        end
+        s.topHead = s.topHead + 1
+        readTop(cell)
         return false
     end,
     -- What stands on it.
@@ -774,7 +812,7 @@ function navmeshScan.start()
 
     state = { ox = position.x, oy = position.y, oz = position.z, radius = math.floor(reach / STEP),
         stage = 1, cells = {}, edges = {}, queue = {}, head = 1, doors = {}, movers = {},
-        seed = 0, nav = {}, navQueue = {}, navHead = 1, testHead = 1, blocked = {},
+        seed = 0, nav = {}, navQueue = {}, navHead = 1, topHead = 1, testHead = 1, blocked = {}, minHeight = settings.navmeshScanMinHeight,
         solidHead = 1, hulls = {}, fine = {}, fineList = {}, fineHead = 1, probeHead = 1, marks = {} }
     solids.ask(position.x, position.y, reach)
     state.movers = moversAround(reach + 10)
@@ -802,6 +840,38 @@ function navmeshScan.cancel()
     navmeshScan.suggestions = {}
     navmeshScan.selected = nil
     navmeshScan.status = ""
+end
+
+-- Sides of the ring that shows how far a scan looks, and how far (metres) up or down from its
+-- middle it follows the ground.
+local RING_SIDES, RING_FOLLOW = 72, 2
+local ringAt, ringPoints = nil, {}
+
+---The ring a scan looks inside: round the last one, or round the player before the first.
+---@return table middle { x, y, z }
+---@return table[] points
+function navmeshScan.ring()
+    local middle = centre
+    if not middle then
+        local position = GetPlayer():GetWorldPosition()
+        middle = { x = position.x, y = position.y, z = position.z }
+    end
+
+    local reach = settings.navmeshScanReach
+    local name = string.format("%.1f|%.1f|%.1f|%.1f", middle.x, middle.y, middle.z, reach)
+    if name ~= ringAt then
+        ringAt, ringPoints = name, {}
+        local queries = Game.GetSpatialQueriesSystem()
+        for side = 1, RING_SIDES do
+            local angle = 2 * math.pi * side / RING_SIDES
+            local x, y = middle.x + reach * math.cos(angle), middle.y + reach * math.sin(angle)
+            local ok, hit = queries:SyncRaycastByCollisionGroup(Vector4.new(x, y, middle.z + RING_FOLLOW, 1),
+                Vector4.new(x, y, middle.z - RING_FOLLOW, 1), COLLISION_GROUP, true, false)
+            ringPoints[side] = { x = x, y = y, z = ok and hit.position.z or middle.z }
+        end
+    end
+
+    return middle, ringPoints
 end
 
 ---Whether it is time for a scan: the player has stopped somewhere away from the last one.
