@@ -36,17 +36,23 @@ using Poly = std::vector<P2>;
 
 // Triangles and polygons smaller than this (square metres) are dropped.
 constexpr double kMinArea = 1e-5;
-// Positions closer than this (metres) are one vertex.
+// The size (metres) of the squares vertices are found by.
 constexpr double kWeld = 1e-3;
+// Positions closer than this (metres, and in those squares) are one vertex. More than kOnEdge, or a
+// vertex could be on an edge and beside its end at once.
+constexpr double kWeldReach = 3e-3;
+constexpr long long kWeldCells = 3;
 // Vertices at one spot closer in height than this (metres) are one vertex: a step an agent
 // climbs without a link, so the floors either side of a kerb are joined.
 constexpr double kWeldHeight = 0.45;
 // A floor is one plane. A corner further than this (metres) from it gets the user told.
 constexpr double kMaxOffPlane = 0.15;
-// Seams joined in one cell before giving up: each pass joins one.
-constexpr int kSeamPasses = 1024;
+// Edges split in one cell before giving up.
+constexpr size_t kSeamSplits = 8192;
+// New floor takes its height from where it meets the game's within this reach (metres).
+constexpr double kBlendReach = 8;
 // A vertex this close to an edge (metres) lies on it.
-constexpr double kOnEdge = 1.5e-3;
+constexpr double kOnEdge = 2e-3;
 
 double Cross(const P2 &aO, const P2 &aA, const P2 &aB) {
   return (aA.x - aO.x) * (aB.y - aO.y) - (aA.y - aO.y) * (aB.x - aO.x);
@@ -250,18 +256,46 @@ struct Cell {
   std::vector<T> tris;
   std::map<std::pair<long long, long long>, std::vector<int>> index;
 
+  // What was in the tile before it was edited: its corners, and its triangles by theirs. Tidy
+  // leaves these alone.
+  using Spot = std::pair<long long, long long>;
+  std::set<Spot> ownSpots;
+  std::set<std::array<Spot, 3>> ownTris;
+
+  static Spot SpotOf(double aX, double aY) { return {std::llround(aX / kWeld), std::llround(aY / kWeld)}; }
+  Spot SpotOf(int aVert) const { return SpotOf(verts[static_cast<size_t>(aVert)].x, verts[static_cast<size_t>(aVert)].y); }
+  bool OwnTri(const T &aTri) const {
+    std::array<Spot, 3> spots = {SpotOf(aTri.v[0]), SpotOf(aTri.v[1]), SpotOf(aTri.v[2])};
+    std::sort(spots.begin(), spots.end());
+    return ownTris.count(spots) != 0;
+  }
+
   // Two floors that meet along an edge each give its corners their own plane's height. Within
   // kWeldHeight they are one vertex, and the floors are joined.
   int Vertex(double aX, double aY, double aZ) {
-    auto &stack = index[{std::llround(aX / kWeld), std::llround(aY / kWeld)}];
-    for (const int v : stack) {
-      if (std::fabs(verts[v].z - aZ) <= kWeldHeight) {
-        return v;
+    const Spot spot = SpotOf(aX, aY);
+    int best = -1;
+    double bestOff = kWeldReach;
+    for (long long dx = -kWeldCells; dx <= kWeldCells; ++dx) {
+      for (long long dy = -kWeldCells; dy <= kWeldCells; ++dy) {
+        const auto stack = index.find({spot.first + dx, spot.second + dy});
+        if (stack == index.end()) {
+          continue;
+        }
+        for (const int v : stack->second) {
+          const double off = std::hypot(verts[static_cast<size_t>(v)].x - aX, verts[static_cast<size_t>(v)].y - aY);
+          if (off <= bestOff && std::fabs(verts[static_cast<size_t>(v)].z - aZ) <= kWeldHeight) {
+            best = v, bestOff = off;
+          }
+        }
       }
     }
+    if (best >= 0) {
+      return best;
+    }
     verts.push_back({aX, aY, aZ});
-    stack.push_back(static_cast<int>(verts.size()) - 1);
-    return stack.back();
+    index[spot].push_back(static_cast<int>(verts.size()) - 1);
+    return static_cast<int>(verts.size()) - 1;
   }
 };
 
@@ -278,45 +312,493 @@ EdgeMap Edges(const Cell &aCell) {
 }
 
 // Where one triangle's corner lies part-way along another's edge, the two share no edge and the
-// mesh has a seam NPCs cannot cross. This splits the longer edge's triangle at that corner until
+// mesh has a seam NPCs cannot cross. This splits the longer edge's triangle at that corner, so that
 // every shared stretch is a shared edge.
 void JoinSeams(Cell &aCell) {
-  for (int pass = 0; pass < kSeamPasses; ++pass) {
-    const EdgeMap edges = Edges(aCell);
-    bool changed = false;
-    for (size_t t = 0; t < aCell.tris.size() && !changed; ++t) {
-      for (int j = 0; j < 3 && !changed; ++j) {
-        const int a = aCell.tris[t].v[j], b = aCell.tris[t].v[(j + 1) % 3], c = aCell.tris[t].v[(j + 2) % 3];
-        if (edges.count({b, a})) {
+  // A triangle with a corner on its own far edge is no floor, and splitting it makes two more like
+  // it, over and over. Without it the triangles on its sides meet at that corner.
+  aCell.tris.erase(std::remove_if(aCell.tris.begin(), aCell.tris.end(),
+                                  [&](const Cell::T &aTri) {
+                                    const Cell::V &a = aCell.verts[static_cast<size_t>(aTri.v[0])], &b = aCell.verts[static_cast<size_t>(aTri.v[1])],
+                                                  &c = aCell.verts[static_cast<size_t>(aTri.v[2])];
+                                    const double longest = std::max({std::hypot(b.x - a.x, b.y - a.y), std::hypot(c.x - b.x, c.y - b.y),
+                                                                     std::hypot(a.x - c.x, a.y - c.y)});
+                                    return std::fabs(Cross({a.x, a.y}, {b.x, b.y}, {c.x, c.y})) <= kOnEdge * longest;
+                                  }),
+                   aCell.tris.end());
+
+  // The vertices by the metre they are in, so that an edge only looks at those beside it.
+  std::map<std::pair<int, int>, std::vector<int>> near;
+  for (size_t i = 0; i < aCell.verts.size(); ++i) {
+    near[{static_cast<int>(std::floor(aCell.verts[i].x)), static_cast<int>(std::floor(aCell.verts[i].y))}].push_back(static_cast<int>(i));
+  }
+  // The vertex on the edge from aA to aB that is nearest to aA, or -1.
+  const auto on = [&](int aA, int aB, int aC) {
+    const Cell::V &va = aCell.verts[static_cast<size_t>(aA)], &vb = aCell.verts[static_cast<size_t>(aB)];
+    const double ex = vb.x - va.x, ey = vb.y - va.y, len2 = ex * ex + ey * ey;
+    const int x0 = static_cast<int>(std::floor(std::min(va.x, vb.x) - kOnEdge)), x1 = static_cast<int>(std::floor(std::max(va.x, vb.x) + kOnEdge));
+    const int y0 = static_cast<int>(std::floor(std::min(va.y, vb.y) - kOnEdge)), y1 = static_cast<int>(std::floor(std::max(va.y, vb.y) + kOnEdge));
+    int best = -1;
+    double bestAlong = 1 - 1e-6;
+    for (int x = x0; x <= x1; ++x) {
+      for (int y = y0; y <= y1; ++y) {
+        const auto here = near.find({x, y});
+        if (here == near.end()) {
           continue;
         }
-        const Cell::V &va = aCell.verts[static_cast<size_t>(a)], &vb = aCell.verts[static_cast<size_t>(b)];
-        const double ex = vb.x - va.x, ey = vb.y - va.y, len2 = ex * ex + ey * ey;
-        for (size_t i = 0; i < aCell.verts.size(); ++i) {
-          if (static_cast<int>(i) == a || static_cast<int>(i) == b || static_cast<int>(i) == c) {
+        for (const int i : here->second) {
+          if (i == aA || i == aB || i == aC) {
             continue;
           }
-          const Cell::V &v = aCell.verts[i];
+          const Cell::V &v = aCell.verts[static_cast<size_t>(i)];
           const double along = ((v.x - va.x) * ex + (v.y - va.y) * ey) / len2;
-          if (along <= 1e-6 || along >= 1 - 1e-6) {
+          if (along <= 1e-6 || along >= bestAlong) {
             continue;
           }
           const double off = std::fabs((v.x - va.x) * ey - (v.y - va.y) * ex) / std::sqrt(len2);
-          if (off > kOnEdge || std::fabs(va.z + (vb.z - va.z) * along - v.z) > kWeldHeight) {
-            continue;
+          if (off <= kOnEdge && std::fabs(va.z + (vb.z - va.z) * along - v.z) <= kWeldHeight) {
+            best = i, bestAlong = along;
           }
-          const uint8_t areaId = aCell.tris[t].areaId;
-          aCell.tris[t] = {{a, static_cast<int>(i), c}, areaId};
-          aCell.tris.push_back({{static_cast<int>(i), b, c}, areaId});
-          changed = true;
-          break;
         }
+      }
+    }
+    return best;
+  };
+
+  std::set<std::pair<int, int>> edges;
+  for (const Cell::T &t : aCell.tris) {
+    for (int j = 0; j < 3; ++j) {
+      edges.insert({t.v[j], t.v[(j + 1) % 3]});
+    }
+  }
+  // Splitting an edge no triangle shares changes nothing for the others, so each is looked at
+  // until it has no such edge left, and then never again.
+  const size_t most = aCell.tris.size() + kSeamSplits;
+  for (size_t t = 0; t < aCell.tris.size() && aCell.tris.size() < most; ++t) {
+    for (int j = 0; j < 3; ++j) {
+      const int a = aCell.tris[t].v[j], b = aCell.tris[t].v[(j + 1) % 3], c = aCell.tris[t].v[(j + 2) % 3];
+      if (edges.count({b, a})) {
+        continue;
+      }
+      const int i = on(a, b, c);
+      if (i < 0) {
+        continue;
+      }
+      const uint8_t areaId = aCell.tris[t].areaId;
+      edges.erase({a, b});
+      for (const auto &edge : {std::pair<int, int>{a, i}, {i, c}, {i, b}, {c, i}}) {
+        edges.insert(edge);
+      }
+      aCell.tris[t] = {{a, i, c}, areaId};
+      aCell.tris.push_back({{i, b, c}, areaId});
+      j = -1; // this triangle's edges are new ones
+    }
+  }
+}
+
+// A corner may be taken out when the floor that replaces it passes this close to it in height, and a
+// diagonal turned when the two pass this close (metres).
+constexpr double kTidyHeight = 0.05, kTurnHeight = 0.1;
+// How far (metres) off a straight edge a corner on it may be.
+constexpr double kTidyEdge = 1e-3;
+
+P2 At(const Cell &aCell, int aVert) {
+  const Cell::V &v = aCell.verts[static_cast<size_t>(aVert)];
+  return {v.x, v.y};
+}
+
+// The smallest angle of a triangle, as a sine-like measure that grows with it: 0 when flat.
+double Roundness(const P2 &aA, const P2 &aB, const P2 &aC) {
+  const double area = Cross(aA, aB, aC);
+  const double ab = std::hypot(aB.x - aA.x, aB.y - aA.y), bc = std::hypot(aC.x - aB.x, aC.y - aB.y), ca = std::hypot(aA.x - aC.x, aA.y - aC.y);
+  const double longest = std::max({ab, bc, ca}), product = ab * bc * ca;
+  // Twice the area over the two longest sides is the sine of the smallest angle.
+  return product < 1e-12 ? 0 : area * std::min({ab, bc, ca}) / product * (longest > 0 ? 1 : 0);
+}
+
+// Cuts a polygon of vertices into triangles, the roundest first. False when it cannot be.
+bool ClipRing(const Cell &aCell, std::vector<int> aRing, uint8_t aAreaId, std::vector<Cell::T> &aOut) {
+  while (aRing.size() > 3) {
+    double best = 0;
+    size_t bestAt = 0;
+    for (size_t i = 0; i < aRing.size(); ++i) {
+      const size_t n = aRing.size();
+      const int ia = aRing[(i + n - 1) % n], ib = aRing[i], ic = aRing[(i + 1) % n];
+      const P2 a = At(aCell, ia), b = At(aCell, ib), c = At(aCell, ic);
+      if (Cross(a, b, c) / 2 <= kMinArea) {
+        continue;
+      }
+      bool empty = true;
+      for (size_t j = 0; j < n && empty; ++j) {
+        const int v = aRing[j];
+        empty = v == ia || v == ib || v == ic || !PointInTri(At(aCell, v), a, b, c);
+      }
+      const double round = empty ? Roundness(a, b, c) : 0;
+      if (round > best) {
+        best = round, bestAt = i;
+      }
+    }
+    if (best <= 0) {
+      return false;
+    }
+    const size_t n = aRing.size();
+    aOut.push_back({{aRing[(bestAt + n - 1) % n], aRing[bestAt], aRing[(bestAt + 1) % n]}, aAreaId});
+    aRing.erase(aRing.begin() + static_cast<std::ptrdiff_t>(bestAt));
+  }
+  if (aRing.size() < 3 || Cross(At(aCell, aRing[0]), At(aCell, aRing[1]), At(aCell, aRing[2])) / 2 <= kMinArea) {
+    return false;
+  }
+  aOut.push_back({{aRing[0], aRing[1], aRing[2]}, aAreaId});
+  return true;
+}
+
+// The height of some triangles at a point, or aElse when none of them is there.
+double HeightIn(const Cell &aCell, const std::vector<Cell::T> &aTris, const P2 &aP, double aElse) {
+  for (const Cell::T &t : aTris) {
+    const P2 a = At(aCell, t.v[0]), b = At(aCell, t.v[1]), c = At(aCell, t.v[2]);
+    const double whole = Cross(a, b, c), u = Cross(b, c, aP) / whole, v = Cross(c, a, aP) / whole, w = 1 - u - v;
+    if (u >= -1e-6 && v >= -1e-6 && w >= -1e-6) {
+      return u * aCell.verts[static_cast<size_t>(t.v[0])].z + v * aCell.verts[static_cast<size_t>(t.v[1])].z + w * aCell.verts[static_cast<size_t>(t.v[2])].z;
+    }
+  }
+  return aElse;
+}
+
+std::map<uint8_t, double> AreasOf(const Cell &aCell) {
+  std::map<uint8_t, double> out;
+  for (const Cell::T &t : aCell.tris) {
+    out[t.areaId] += Cross(At(aCell, t.v[0]), At(aCell, t.v[1]), At(aCell, t.v[2])) / 2;
+  }
+  return out;
+}
+
+// Takes out one corner that edits left in the middle of floor, or in the middle of a straight edge
+// of it, and fills in what was round it. False when the corner has to stay.
+bool TakeOut(Cell &aCell, EdgeMap &aEdges, int aVert) {
+  std::vector<int> around;                // triangles with the corner
+  std::map<int, std::pair<int, int>> next; // the ring round it: from a vertex to the next, and the triangle between
+  std::set<int> starts, ends;
+  for (size_t t = 0; t < aCell.tris.size(); ++t) {
+    for (int j = 0; j < 3; ++j) {
+      if (aCell.tris[t].v[j] == aVert) {
+        const int from = aCell.tris[t].v[(j + 1) % 3], to = aCell.tris[t].v[(j + 2) % 3];
+        if (next.count(from)) {
+          return false;
+        }
+        next[from] = {to, static_cast<int>(t)};
+        starts.insert(from), ends.insert(to);
+        around.push_back(static_cast<int>(t));
+      }
+    }
+  }
+  if (around.size() < 2) {
+    return false;
+  }
+
+  // Where two triangles have an edge the same way round, one lies on the other: leave it be.
+  for (const int t : around) {
+    for (int j = 0; j < 3; ++j) {
+      const auto there = aEdges.find({aCell.tris[static_cast<size_t>(t)].v[j], aCell.tris[static_cast<size_t>(t)].v[(j + 1) % 3]});
+      if (there == aEdges.end() || there->second != t) {
+        return false;
+      }
+    }
+  }
+
+  // Walk the ring: from its open end, or from where the surface changes, or from anywhere.
+  std::vector<int> open;
+  for (const int s : starts) {
+    if (!ends.count(s)) {
+      open.push_back(s);
+    }
+  }
+  if (open.size() > 1) {
+    return false;
+  }
+  std::vector<int> ring, kinds;
+  int at = open.empty() ? *starts.begin() : open[0];
+  const int first = at;
+  while (next.count(at)) {
+    ring.push_back(at);
+    kinds.push_back(aCell.tris[static_cast<size_t>(next[at].second)].areaId);
+    at = next[at].first;
+    if (at == first || ring.size() > around.size()) {
+      break;
+    }
+  }
+  if (ring.size() != around.size()) {
+    return false;
+  }
+  const bool closed = at == first;
+  if (!closed) {
+    ring.push_back(at);
+  }
+
+  // The polygons to fill, and the straight edge the corner is on when it is on one.
+  std::vector<std::pair<std::vector<int>, uint8_t>> fills;
+  int p = -1, q = -1;
+  std::vector<size_t> changes;
+  for (size_t i = closed ? 0 : 1; i < kinds.size(); ++i) {
+    if (kinds[i] != kinds[(i + kinds.size() - 1) % kinds.size()]) {
+      changes.push_back(i);
+    }
+  }
+  if (closed && changes.empty()) {
+    fills.push_back({ring, static_cast<uint8_t>(kinds[0])});
+  } else if (closed && changes.size() == 2) {
+    p = ring[changes[0]], q = ring[changes[1]];
+    std::vector<int> one, two;
+    for (size_t i = changes[0]; i <= changes[1]; ++i) {
+      one.push_back(ring[i]);
+    }
+    for (size_t i = changes[1]; i <= changes[0] + ring.size(); ++i) {
+      two.push_back(ring[i % ring.size()]);
+    }
+    fills.push_back({one, static_cast<uint8_t>(kinds[changes[0]])});
+    fills.push_back({two, static_cast<uint8_t>(kinds[changes[1]])});
+  } else if (!closed && changes.empty()) {
+    p = ring.front(), q = ring.back();
+    fills.push_back({ring, static_cast<uint8_t>(kinds[0])});
+  } else {
+    return false;
+  }
+
+  const Cell::V &v = aCell.verts[static_cast<size_t>(aVert)];
+  if (p >= 0) {
+    const Cell::V &vp = aCell.verts[static_cast<size_t>(p)], &vq = aCell.verts[static_cast<size_t>(q)];
+    const double ex = vq.x - vp.x, ey = vq.y - vp.y, length = std::hypot(ex, ey);
+    if (length < kWeld) {
+      return false;
+    }
+    const double along = ((v.x - vp.x) * ex + (v.y - vp.y) * ey) / (length * length);
+    if (along <= 0 || along >= 1 || std::fabs((v.x - vp.x) * ey - (v.y - vp.y) * ex) / length > kTidyEdge ||
+        std::fabs(vp.z + (vq.z - vp.z) * along - v.z) > kTidyHeight) {
+      return false;
+    }
+  }
+
+  std::vector<Cell::T> made;
+  for (const auto &[poly, areaId] : fills) {
+    // Where the corner was on the edge itself, what is on that side of it can be nothing.
+    if (poly.size() < 3 || !ClipRing(aCell, poly, areaId, made)) {
+      return false;
+    }
+  }
+  if (p < 0 && std::fabs(HeightIn(aCell, made, {v.x, v.y}, v.z + 1) - v.z) > 2 * kTidyHeight) {
+    return false;
+  }
+  double before = 0, after = 0;
+  for (const int t : around) {
+    const Cell::T &tri = aCell.tris[static_cast<size_t>(t)];
+    before += Cross(At(aCell, tri.v[0]), At(aCell, tri.v[1]), At(aCell, tri.v[2])) / 2;
+  }
+  for (const Cell::T &t : made) {
+    after += Cross(At(aCell, t.v[0]), At(aCell, t.v[1]), At(aCell, t.v[2])) / 2;
+  }
+  if (std::fabs(before - after) > 2e-3 || made.size() > around.size()) {
+    return false;
+  }
+
+  // An edge runs one way in one triangle at most.
+  const std::set<int> gone(around.begin(), around.end());
+  std::set<std::pair<int, int>> used;
+  for (const Cell::T &t : made) {
+    for (int j = 0; j < 3; ++j) {
+      const std::pair<int, int> edge = {t.v[j], t.v[(j + 1) % 3]};
+      const auto there = aEdges.find(edge);
+      if (!used.insert(edge).second || (there != aEdges.end() && !gone.count(there->second))) {
+        return false;
+      }
+    }
+  }
+
+  const auto unlink = [&](size_t aTri) {
+    for (int j = 0; j < 3; ++j) {
+      aEdges.erase({aCell.tris[aTri].v[j], aCell.tris[aTri].v[(j + 1) % 3]});
+    }
+  };
+  const auto link = [&](size_t aTri) {
+    for (int j = 0; j < 3; ++j) {
+      aEdges[{aCell.tris[aTri].v[j], aCell.tris[aTri].v[(j + 1) % 3]}] = static_cast<int>(aTri);
+    }
+  };
+  for (const int t : gone) {
+    unlink(static_cast<size_t>(t));
+  }
+  // The new triangles take the old ones' places; what places are left over are filled from the end.
+  std::vector<int> places(gone.begin(), gone.end());
+  for (size_t i = 0; i < made.size(); ++i) {
+    aCell.tris[static_cast<size_t>(places[i])] = made[i];
+    link(static_cast<size_t>(places[i]));
+  }
+  for (size_t i = places.size(); i-- > made.size();) {
+    const size_t place = static_cast<size_t>(places[i]), last = aCell.tris.size() - 1;
+    if (place != last) {
+      unlink(last);
+      aCell.tris[place] = aCell.tris[last];
+      link(place);
+    }
+    aCell.tris.pop_back();
+  }
+  return true;
+}
+
+// Turns the edge two triangles share where that makes both rounder.
+void TurnEdges(Cell &aCell) {
+  EdgeMap edges = Edges(aCell);
+  std::vector<bool> own;
+  for (const Cell::T &t : aCell.tris) {
+    own.push_back(aCell.OwnTri(t));
+  }
+  for (int pass = 0; pass < 8; ++pass) {
+    bool changed = false;
+    for (size_t t = 0; t < aCell.tris.size(); ++t) {
+      for (int j = 0; j < 3; ++j) {
+        const int a = aCell.tris[t].v[j], b = aCell.tris[t].v[(j + 1) % 3], c = aCell.tris[t].v[(j + 2) % 3];
+        const auto twin = edges.find({b, a});
+        if (twin == edges.end()) {
+          continue;
+        }
+        const size_t o = static_cast<size_t>(twin->second);
+        bool alone = true;
+        for (const size_t i : {t, o}) {
+          for (int k = 0; k < 3; ++k) {
+            const auto there = edges.find({aCell.tris[i].v[k], aCell.tris[i].v[(k + 1) % 3]});
+            alone = alone && there != edges.end() && there->second == static_cast<int>(i);
+          }
+        }
+        if (!alone || o == t || aCell.tris[o].areaId != aCell.tris[t].areaId || (own[t] && own[o])) {
+          continue;
+        }
+        int d = -1;
+        for (int k = 0; k < 3; ++k) {
+          if (aCell.tris[o].v[k] != a && aCell.tris[o].v[k] != b) {
+            d = aCell.tris[o].v[k];
+          }
+        }
+        if (d < 0 || d == c || edges.count({c, d}) || edges.count({d, c})) {
+          continue;
+        }
+        const P2 pa = At(aCell, a), pb = At(aCell, b), pc = At(aCell, c), pd = At(aCell, d);
+        if (Cross(pa, pd, pc) / 2 <= kMinArea || Cross(pd, pb, pc) / 2 <= kMinArea) {
+          continue;
+        }
+        const double was = std::min(Roundness(pa, pb, pc), Roundness(pb, pa, pd));
+        const double now = std::min(Roundness(pa, pd, pc), Roundness(pd, pb, pc));
+        if (now < was * 1.02 + 1e-4) {
+          continue;
+        }
+        // How far apart the two diagonals pass in height.
+        const double s = Cross(pd, pc, pa) / (Cross(pd, pc, pa) - Cross(pd, pc, pb)), r = Cross(pa, pb, pd) / (Cross(pa, pb, pd) - Cross(pa, pb, pc));
+        const auto z = [&](int aV) { return aCell.verts[static_cast<size_t>(aV)].z; };
+        if (std::fabs(z(a) + (z(b) - z(a)) * s - (z(d) + (z(c) - z(d)) * r)) > kTurnHeight) {
+          continue;
+        }
+        for (const size_t i : {t, o}) {
+          for (int k = 0; k < 3; ++k) {
+            edges.erase({aCell.tris[i].v[k], aCell.tris[i].v[(k + 1) % 3]});
+          }
+        }
+        const uint8_t areaId = aCell.tris[t].areaId;
+        aCell.tris[t] = {{a, d, c}, areaId};
+        aCell.tris[o] = {{d, b, c}, areaId};
+        own[t] = aCell.OwnTri(aCell.tris[t]), own[o] = aCell.OwnTri(aCell.tris[o]);
+        for (const size_t i : {t, o}) {
+          for (int k = 0; k < 3; ++k) {
+            edges[{aCell.tris[i].v[k], aCell.tris[i].v[(k + 1) % 3]}] = static_cast<int>(i);
+          }
+        }
+        changed = true;
+        break;
       }
     }
     if (!changed) {
       return;
     }
   }
+}
+
+// Undoes what cutting floor up triangle by triangle leaves behind: corners in the middle of floor or
+// of a straight edge, and long thin triangles. The floor's outline, its surfaces and the corners
+// the tile had stay as they are.
+void Tidy(Cell &aCell) {
+  const std::vector<Cell::T> was = aCell.tris;
+  const std::map<uint8_t, double> areas = AreasOf(aCell);
+
+  EdgeMap edges = Edges(aCell);
+  for (int pass = 0; pass < 6; ++pass) {
+    bool changed = false;
+    for (size_t i = 0; i < aCell.verts.size(); ++i) {
+      if (aCell.ownSpots.count(aCell.SpotOf(static_cast<int>(i)))) {
+        continue;
+      }
+      changed = TakeOut(aCell, edges, static_cast<int>(i)) || changed;
+    }
+    if (!changed) {
+      break;
+    }
+  }
+  TurnEdges(aCell);
+
+  // It only rearranges: were any floor gained or lost, the mesh stays as it was.
+  const std::map<uint8_t, double> now = AreasOf(aCell);
+  for (const auto &[areaId, area] : areas) {
+    const auto it = now.find(areaId);
+    if (it == now.end() || std::fabs(it->second - area) > 0.02) {
+      aCell.tris = was;
+      return;
+    }
+  }
+
+  std::vector<int> moved(aCell.verts.size(), -1);
+  std::vector<Cell::V> verts;
+  for (Cell::T &t : aCell.tris) {
+    for (int &v : t.v) {
+      if (moved[static_cast<size_t>(v)] < 0) {
+        moved[static_cast<size_t>(v)] = static_cast<int>(verts.size());
+        verts.push_back(aCell.verts[static_cast<size_t>(v)]);
+      }
+      v = moved[static_cast<size_t>(v)];
+    }
+  }
+  aCell.verts = std::move(verts);
+  aCell.index.clear();
+}
+
+// Fills the slits three triangles leave between them where their corners were a hair apart: too thin
+// to see, and a wall to anyone walking.
+void FillSlits(Cell &aCell) {
+  constexpr double kSlit = 0.03; // metres across
+  const EdgeMap edges = Edges(aCell);
+  std::map<int, std::vector<int>> open; // from a vertex to those an edge with nothing across it leads to
+  for (const auto &[edge, tri] : edges) {
+    if (!edges.count({edge.second, edge.first})) {
+      open[edge.first].push_back(edge.second);
+    }
+  }
+  std::vector<Cell::T> made;
+  for (const auto &[a, nexts] : open) {
+    for (const int b : nexts) {
+      const auto after = open.find(b);
+      if (after == open.end()) {
+        continue;
+      }
+      for (const int c : after->second) {
+        const auto back = open.find(c);
+        // Each slit is met from all three of its corners: the lowest takes it.
+        if (a > b || a > c || c == a || back == open.end() || std::find(back->second.begin(), back->second.end(), a) == back->second.end()) {
+          continue;
+        }
+        const P2 pa = At(aCell, a), pb = At(aCell, b), pc = At(aCell, c);
+        const double area = Cross(pc, pb, pa);
+        const double longest = std::max({std::hypot(pb.x - pa.x, pb.y - pa.y), std::hypot(pc.x - pb.x, pc.y - pb.y), std::hypot(pa.x - pc.x, pa.y - pc.y)});
+        if (area > 1e-9 && area / longest < kSlit) {
+          made.push_back({{c, b, a}, aCell.tris[static_cast<size_t>(edges.at({a, b}))].areaId});
+        }
+      }
+    }
+  }
+  aCell.tris.insert(aCell.tris.end(), made.begin(), made.end());
 }
 
 // The side of a cell a point lies beyond, as an off-mesh connection stores it, or 0xFF inside.
@@ -374,6 +856,22 @@ void EmitCell(const std::pair<int, int> &key, Cell &cell, const std::vector<Link
   }
   const double x0 = key.first * static_cast<double>(kCellSize), y0 = key.second * static_cast<double>(kCellSize);
   const double x1 = x0 + kCellSize, y1 = y0 + kCellSize;
+  if (aSettings.tidy) {
+    Tidy(cell);
+    JoinSeams(cell);
+    FillSlits(cell);
+    // A scrap that joins nothing is no floor.
+    const EdgeMap all = Edges(cell);
+    cell.tris.erase(std::remove_if(cell.tris.begin(), cell.tris.end(),
+                                   [&](const Cell::T &aTri) {
+                                     bool joined = Cross(At(cell, aTri.v[0]), At(cell, aTri.v[1]), At(cell, aTri.v[2])) / 2 > 1e-3;
+                                     for (int j = 0; j < 3; ++j) {
+                                       joined = joined || all.count({aTri.v[(j + 1) % 3], aTri.v[j]}) != 0;
+                                     }
+                                     return !joined;
+                                   }),
+                    cell.tris.end());
+  }
   const std::vector<Link> &links = aLinks;
   if (cell.verts.size() + links.size() * 2 > 0xFFFF || cell.tris.size() + links.size() > 0x7FFF) {
     result.issues.push_back("The navmesh in cell " + std::to_string(key.first) + ", " + std::to_string(key.second) +
@@ -648,6 +1146,19 @@ Result Build(const std::vector<Area> &aAreas, const std::vector<Link> &aLinks, c
 // original's layer, agent sizes, bounds and links. Returns "" and replaces aTile, or why not.
 std::string FinishEdited(navtile::Tile &aTile, Cell &cell, const Settings &aSettings) {
   const std::pair<int, int> key = {aTile.header.x, aTile.header.y};
+  for (const navtile::Poly &p : aTile.polys) {
+    if (p.Type() == 1 || p.vertCount != 3) {
+      continue;
+    }
+    std::array<Cell::Spot, 3> spots;
+    for (size_t j = 0; j < 3; ++j) {
+      const navtile::Vert &v = aTile.verts[p.verts[j]];
+      spots[j] = Cell::SpotOf(v.x, v.y);
+      cell.ownSpots.insert(spots[j]);
+    }
+    std::sort(spots.begin(), spots.end());
+    cell.ownTris.insert(spots);
+  }
   Result result;
   EmitCell(key, cell, {}, aSettings, result);
   if (result.tiles.empty()) {
@@ -899,6 +1410,11 @@ std::string MergeFloor(navtile::Tile &aTile, const std::vector<FloorTri> &aFloor
   }
 
   // The new floor goes in only where the tile has none at its height, so no ground is covered twice.
+  // How far each of its corners that meets the tile's floor is from the height it was drawn at, and
+  // the corners that meet nothing.
+  std::map<int, double> met;
+  std::set<int> loose;
+  const int grounds = static_cast<int>(cell.verts.size());
   aAdded = 0;
   for (const FloorTri &f : aFloor) {
     Tri tri{{{f.x[0], f.y[0]}, {f.x[1], f.y[1]}, {f.x[2], f.y[2]}}, 0};
@@ -938,9 +1454,34 @@ std::string MergeFloor(navtile::Tile &aTile, const std::vector<FloorTri> &aFloor
       }
       Cell::T t{};
       for (int j = 0; j < 3; ++j) {
-        double x = piece.p[j].x, y = piece.p[j].y;
+        double x = piece.p[j].x, y = piece.p[j].y, at = plane.Z({x, y});
+        const double drawn = at;
+        bool meets = false;
         snap(x, y);
-        t.v[j] = cell.Vertex(x, y, plane.Z({x, y}));
+        // Where it meets the tile's floor it takes that floor's height: the two are drawn and baked
+        // a little apart, and the join is level.
+        for (const TileTri &g : ground) {
+          for (int k = 0; k < 3 && !meets; ++k) {
+            const P2 &a = g.tri.p[k], &b = g.tri.p[(k + 1) % 3];
+            const double ex = b.x - a.x, ey = b.y - a.y, along = ((x - a.x) * ex + (y - a.y) * ey) / (ex * ex + ey * ey);
+            if (along < -1e-6 || along > 1 + 1e-6 || std::fabs((x - a.x) * ey - (y - a.y) * ex) / std::hypot(ex, ey) > 2 * kOnEdge) {
+              continue;
+            }
+            const double z0 = g.z[k] + (g.z[(k + 1) % 3] - g.z[k]) * along;
+            if (std::fabs(z0 - at) <= kWeldHeight) {
+              at = z0, meets = true;
+            }
+          }
+          if (meets) {
+            break;
+          }
+        }
+        t.v[j] = cell.Vertex(x, y, at);
+        if (meets) {
+          met[t.v[j]] = at - drawn;
+        } else if (t.v[j] >= grounds) {
+          loose.insert(t.v[j]);
+        }
       }
       t.areaId = f.areaId;
       if (t.v[0] != t.v[1] && t.v[1] != t.v[2] && t.v[2] != t.v[0]) {
@@ -948,6 +1489,43 @@ std::string MergeFloor(navtile::Tile &aTile, const std::vector<FloorTri> &aFloor
         aAdded += areaOf(piece.p[0], piece.p[1], piece.p[2]);
       }
     }
+  }
+  // The rest of the new floor goes up or down with the corners near it that do meet, so the game's
+  // floor and the new are one surface.
+  for (const int v : loose) {
+    if (met.count(v)) {
+      continue;
+    }
+    Cell::V &vert = cell.verts[static_cast<size_t>(v)];
+    double sum = 0, weight = 0;
+    for (const auto &[other, off] : met) {
+      const Cell::V &there = cell.verts[static_cast<size_t>(other)];
+      const double d2 = (there.x - vert.x) * (there.x - vert.x) + (there.y - vert.y) * (there.y - vert.y);
+      if (d2 < kBlendReach * kBlendReach && std::fabs(there.z - vert.z) < kSameFloorHeight) {
+        const double w = 1 / (d2 + 0.01);
+        sum += w * off, weight += w;
+      }
+    }
+    if (weight > 0) {
+      vert.z += sum / weight;
+    }
+  }
+  // Corners that were too far apart in height to be one may not be any more.
+  if (!met.empty()) {
+    Cell joined;
+    std::vector<int> now;
+    for (const Cell::V &v : cell.verts) {
+      now.push_back(joined.Vertex(v.x, v.y, v.z));
+    }
+    for (Cell::T t : cell.tris) {
+      for (int &v : t.v) {
+        v = now[static_cast<size_t>(v)];
+      }
+      if (t.v[0] != t.v[1] && t.v[1] != t.v[2] && t.v[2] != t.v[0]) {
+        joined.tris.push_back(t);
+      }
+    }
+    cell = std::move(joined);
   }
   if (aAdded < kMinArea) {
     return "the tile already has floor everywhere this one would go";

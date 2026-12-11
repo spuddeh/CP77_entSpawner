@@ -84,11 +84,16 @@ local MIN_HOLE = 1
 -- Fewer sides of fine cells than this are no outline.
 local MIN_SIDES = 14
 -- How far (in fine cells) a measured step may be off the straight side it belongs to.
-local STRAIGHT = 1.5
+local FLOOR_STRAIGHT, CUT_STRAIGHT = 1.2, 1.5
 -- A cell whose middle is this near (metres) a loaded mesh is blocked by it, on each size of cell.
 local SOLID_MARGIN, FINE_MARGIN = 0.15, 0.05
--- New floor reaches this many cells over the navmesh beside it, so that the two join.
-local OVERLAP = 2
+-- Missing floor with navmesh all round it is a hole, not a gap the game leaves along a wall: it is
+-- suggested from this size (square metres).
+local MIN_HOLE_FILL = 0.7
+-- New floor reaches this many fine cells over the navmesh beside it, so that the two join.
+local FLOOR_OVERLAP = 2
+-- What is cut out is this many fine cells wider than what stands there: the width of a person.
+local CUT_GAP = 3
 -- The area of the navmesh that is a layer in the air.
 local DRONES = 16
 
@@ -494,6 +499,9 @@ local function addLowParts()
     end
 end
 
+-- Defined with what uses their work, below.
+local findFloors, testFloor
+
 -- The steps of a scan, each called over and over until it answers true.
 local STAGES = {
     -- The ground that can be walked to.
@@ -578,6 +586,18 @@ local STAGES = {
         s.fineHead = s.fineHead + 1
         testFine(cell)
         return false
+    end,
+    -- The ground that wants floor, on finer cells.
+    function(s)
+        if not s.floorGroups then
+            s.floorGroups, s.floorCells, s.floorList, s.floorSolid = {}, {}, {}, {}
+            findFloors()
+        end
+        local cell = s.floorList[s.floorHead]
+        if not cell then return true end
+        s.floorHead = s.floorHead + 1
+        testFloor(cell)
+        return false
     end
 }
 
@@ -601,13 +621,13 @@ local function suggestion(kind, middle, fields)
     return fields
 end
 
-local function outlineOptions()
-    return { step = STEP, originX = state.ox, originY = state.oy, sameFacing = 0.985, planeTolerance = 0.12,
-        minArea = 1, simplify = 0.75, linkSpacing = 3, twoWayHeight = 1 }
+local function outlineOptions(simplify)
+    return { step = FINE_STEP, originX = state.ox, originY = state.oy, sameFacing = 0.985, planeTolerance = 0.12,
+        minArea = 0.5, simplify = simplify, linkSpacing = 3, twoWayHeight = 1 }
 end
 
----The ground that wants floor.
-local function floorSuggestions(out)
+---Finds the ground that wants floor, and lists the fine cells there and round it.
+function findFloors()
     local s = state
 
     local function open(a, b) return s.edges[edgeKey(a, b)] == true end
@@ -648,27 +668,138 @@ local function floorSuggestions(out)
         end
     end
 
+    -- The places missing navmesh that have it all round: nothing solid is beside any of their cells.
+    local bare, hole = {}, {}
+    for k, cell in pairs(s.cells) do
+        if not cell.covered then bare[k] = cell end
+    end
+    for _, group in ipairs(groupsOf(bare, false)) do
+        local enclosed = true
+        for _, k in ipairs(group) do enclosed = enclosed and standing[k] ~= nil end
+        if enclosed then
+            for _, k in ipairs(group) do hole[k] = true end
+        end
+    end
+
     for _, group in ipairs(groupsOf(wide, false)) do
         local area = #group * STEP * STEP
-        if area >= settings.navmeshScanMinArea then
-            local cells, edge = {}, {}
-            for _, k in ipairs(group) do cells[k], edge[#edge + 1] = s.cells[k], k end
-            for _ = 1, OVERLAP do
-                local ring = {}
-                for _, k in ipairs(edge) do
-                    local cell = cells[k]
-                    for _, side in ipairs(SIDES) do
-                        local nk = key(cell.i + side[1], cell.j + side[2])
-                        if standing[nk] and not cells[nk] then
-                            cells[nk] = standing[nk]
-                            ring[#ring + 1] = nk
+        if area >= (hole[group[1]] and MIN_HOLE_FILL or settings.navmeshScanMinArea) then
+            -- The group and the ground beside it, read again on fine cells.
+            local near, fine = {}, {}
+            for _, k in ipairs(group) do
+                local cell = s.cells[k]
+                for di = -3, 3 do
+                    for dj = -3, 3 do
+                        local nk = key(cell.i + di, cell.j + dj)
+                        near[nk] = s.cells[nk]
+                    end
+                end
+            end
+            for _, cell in pairs(near) do
+                for a = -1, 1 do
+                    for b = -1, 1 do
+                        local dx, dy = a * FINE_STEP, b * FINE_STEP
+                        local one = { i = FINE * cell.i + a, j = FINE * cell.j + b, nx = cell.nx, ny = cell.ny, nz = cell.nz,
+                            z = cell.z - (cell.nx * dx + cell.ny * dy) / cell.nz }
+                        local k = key(one.i, one.j)
+                        fine[k] = one
+                        if not s.floorCells[k] then
+                            s.floorCells[k] = one
+                            s.floorList[#s.floorList + 1] = one
                         end
                     end
                 end
-                edge = ring
             end
+            s.floorGroups[#s.floorGroups + 1] = { group = group, area = area, fine = fine }
+        end
+    end
+end
 
-            local made = outline.build(cells, {}, outlineOptions())
+---Reads one fine cell of ground that may get floor: whether navmesh is there, and what stands in
+---it or between it and the next.
+function testFloor(cell)
+    local s = state
+    local x, y = s.ox + cell.i * FINE_STEP, s.oy + cell.j * FINE_STEP
+    local k = key(cell.i, cell.j)
+    cell.bare = navmeshHeight(x, y, cell.z, NAV_STEP) == nil
+
+    if cast(x, y, cell.z + HEAD_ROOM - 0.1, x, y, cell.z + s.minHeight) then s.floorSolid[k] = true end
+    for n = 1, 2 do
+        local ox, oy = x + SIDES[n][1] * FINE_STEP, y + SIDES[n][2] * FINE_STEP
+        local ok = key(cell.i + SIDES[n][1], cell.j + SIDES[n][2])
+        for _, height in ipairs({ s.minHeight + 0.03, math.max(s.minHeight + 0.03, NAV_HEIGHTS[1]), math.max(s.minHeight + 0.03, NAV_HEIGHTS[2]) }) do
+            local z = cell.z + height
+            if cast(x, y, z, ox, oy, z) or cast(ox, oy, z, x, y, z) then
+                s.floorSolid[k], s.floorSolid[ok] = true, true
+                break
+            end
+        end
+    end
+end
+
+---Takes off what is only a cell or two wide and leads nowhere.
+local function withoutSpurs(cells)
+    local core, out = {}, {}
+    for k, cell in pairs(cells) do
+        local whole = true
+        for _, side in ipairs(SIDES) do whole = whole and cells[key(cell.i + side[1], cell.j + side[2])] ~= nil end
+        if whole then core[k] = cell end
+    end
+    for k, cell in pairs(core) do
+        out[k] = cell
+        for _, side in ipairs(SIDES) do
+            local nk = key(cell.i + side[1], cell.j + side[2])
+            out[nk] = cells[nk]
+        end
+    end
+    return out
+end
+
+---The ground that wants floor.
+local function floorSuggestions(out)
+    local s = state
+
+    -- A person's centre keeps their width from everything solid.
+    local tight = {}
+    for k in pairs(s.floorSolid) do
+        local i, j = outline.cell(k)
+        for di = -CUT_GAP, CUT_GAP do
+            for dj = -CUT_GAP, CUT_GAP do
+                if di * di + dj * dj <= CUT_GAP * CUT_GAP + 1 then tight[key(i + di, j + dj)] = true end
+            end
+        end
+    end
+
+    for _, floor in ipairs(s.floorGroups) do
+        local group, area, fine = floor.group, floor.area, floor.fine
+        -- Where navmesh is missing, and a little over the edge of what is there.
+        local reach, cells = {}, {}
+        for k, one in pairs(fine) do
+            if one.bare and not tight[k] then
+                for di = -FLOOR_OVERLAP, FLOOR_OVERLAP do
+                    for dj = -FLOOR_OVERLAP, FLOOR_OVERLAP do
+                        local nk = key(one.i + di, one.j + dj)
+                        if di * di + dj * dj <= FLOOR_OVERLAP * FLOOR_OVERLAP and not tight[nk] then reach[nk] = fine[nk] end
+                    end
+                end
+            end
+        end
+        -- Only what joins the ground this is about: not a strip behind a chair.
+        for _, part in ipairs(groupsOf(reach, false)) do
+            local of = {}
+            for _, k in ipairs(part) do of[k] = reach[k] end
+            local touches = false
+            for _, k in ipairs(group) do
+                touches = touches or of[key(FINE * s.cells[k].i, FINE * s.cells[k].j)] ~= nil
+            end
+            if touches then
+                for k, one in pairs(of) do cells[k] = one end
+            end
+        end
+
+        cells = withoutSpurs(cells)
+        if next(cells) then
+            local made = outline.build(cells, {}, outlineOptions(FLOOR_STRAIGHT))
             local cuts = {}
             for _, cut in ipairs(made.cuts) do
                 local x, y, z = 0, 0, 0
@@ -705,6 +836,23 @@ local function closed(cells)
             for dj = -1, 1 do inside = inside and grown[key(cell.i + di, cell.j + dj)] ~= nil end
         end
         if cells[k] or inside then out[k] = cell end
+    end
+    return out
+end
+
+---Widens blocked cells by the width of a person, so that nobody walks with half of them inside.
+local function widened(cells)
+    local out = {}
+    for k, cell in pairs(cells) do out[k] = cell end
+    for _, cell in pairs(cells) do
+        for di = -CUT_GAP, CUT_GAP do
+            for dj = -CUT_GAP, CUT_GAP do
+                if di * di + dj * dj <= CUT_GAP * CUT_GAP + 1 then
+                    local k = key(cell.i + di, cell.j + dj)
+                    out[k] = out[k] or { i = cell.i + di, j = cell.j + dj, z = cell.z }
+                end
+            end
+        end
     end
     return out
 end
@@ -749,8 +897,8 @@ local function cutSuggestions(out)
             local function heightAt(gi, gj)
                 local best, bestDistance = cells[group[1]].z, math.huge
                 local fi, fj = math.floor(gi), math.floor(gj)
-                for di = -3, 3 do
-                    for dj = -3, 3 do
+                for di = -6, 6 do
+                    for dj = -6, 6 do
                         local cell = own[key(fi + di, fj + dj)]
                         if cell and di * di + dj * dj < bestDistance then best, bestDistance = cell.z, di * di + dj * dj end
                     end
@@ -759,15 +907,29 @@ local function cutSuggestions(out)
             end
 
             local cuts = {}
-            for _, loop in ipairs(outlinesOf(own, 0)) do
+            local function add(outlined)
                 local points = {}
-                -- A cell or two that only touch the rest at a corner are no shape of their own.
-                if #loop < MIN_SIDES then loop = {} end
-                for index, point in ipairs(outline.fit(loop, STRAIGHT)) do
+                for index, point in ipairs(outlined) do
                     points[index] = { x = s.ox + (point[1] - 0.5) * FINE_STEP, y = s.oy + (point[2] - 0.5) * FINE_STEP, z = heightAt(point[1], point[2]) }
                 end
                 if #points >= 3 then cuts[#cuts + 1] = { points = points } end
             end
+
+            -- A person's width is put round the outline. Where that would fold it over itself, it is
+            -- put round the cells and outlined after.
+            local grown = {}
+            for _, loop in ipairs(outlinesOf(own, 0)) do
+                -- A cell or two that only touch the rest at a corner are no shape of their own.
+                if grown and #loop >= MIN_SIDES then
+                    local wider = outline.grow(outline.fit(loop, CUT_STRAIGHT), CUT_GAP)
+                    if wider then grown[#grown + 1] = wider else grown = nil end
+                end
+            end
+            if not grown then
+                grown = {}
+                for _, loop in ipairs(outlinesOf(widened(own), 0)) do grown[#grown + 1] = outline.fit(loop, CUT_STRAIGHT) end
+            end
+            for _, outlined in ipairs(grown) do add(outlined) end
             if #cuts > 0 then
                 out[#out + 1] = suggestion("cut", middleOf(cells, onNavmesh, FINE_STEP), { area = area, cuts = cuts })
             end
@@ -862,7 +1024,7 @@ function navmeshScan.start()
     state = { ox = position.x, oy = position.y, oz = position.z, radius = math.floor(reach / STEP),
         stage = 1, cells = {}, edges = {}, queue = {}, head = 1, doors = {}, movers = {},
         seed = 0, nav = {}, navQueue = {}, navHead = 1, topHead = 1, testHead = 1, blocked = {}, minHeight = math.max(settings.navmeshScanMinHeight, LEAST_HEIGHT),
-        solidHead = 1, hulls = {}, fine = {}, fineList = {}, fineHead = 1, probeHead = 1, marks = {}, lows = {} }
+        solidHead = 1, hulls = {}, fine = {}, fineList = {}, fineHead = 1, probeHead = 1, floorHead = 1, marks = {}, lows = {} }
     state.lowPart = math.min(LOW_PART, state.minHeight)
     solids.ask(position.x, position.y, reach)
     state.movers = moversAround(reach + 10)
@@ -948,10 +1110,10 @@ function navmeshScan.accept(index)
         document.shapes[at].gameTile = gameTile
     end
 
-    -- A suggested floor's outline is where a person's centre can go, so nothing is shrunk again.
+    -- A suggestion's outline has a person's width in it already.
     for _, floor in ipairs(item.floors or {}) do shape("floor", floor.points, false, nil, floor.surface) end
     for _, cut in ipairs(item.cuts or {}) do
-        if item.kind == "cut" then shape("cut", cut.points, true, true) else shape("cut", cut.points, false, false) end
+        if item.kind == "cut" then shape("cut", cut.points, false, true) else shape("cut", cut.points, false, false) end
     end
     if item.door then doors.add(item.door) end
     describe()

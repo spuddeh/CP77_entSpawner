@@ -34,6 +34,7 @@ struct Settings {
   float agentRadius = 0.3F;
   float agentHeight = 1.8F;
   float agentClimb = 0.6F;
+  bool tidy = true; // undo the needless splits that putting floors together makes
 };
 
 struct Result {
