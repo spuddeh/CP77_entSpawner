@@ -43,9 +43,12 @@ local navmeshDocument = {}
 ---@field parent integer? Id of the group it is in, none at the top.
 ---@field closed boolean? Its rows are folded away.
 
----The project being worked on: the root group of its tree, nil when none is loaded.
----@type positionableGroup?
-navmeshDocument.root = nil
+---Navmesh drawn for no project, in the place of a root group. Like loose elements in the Spawned tab
+---it is there until the game closes, and is not saved until it is put in a project.
+navmeshDocument.loose = { id = "loose", name = "No project", visible = true }
+---Where what is being worked on lives: the root group of a project, or `loose`.
+---@type positionableGroup|table
+navmeshDocument.root = navmeshDocument.loose
 ---@type navmeshShape[]
 navmeshDocument.shapes = {}
 ---@type navmeshLinkData[]
@@ -64,7 +67,9 @@ navmeshDocument.changes = 0
 navmeshDocument.opened = 0
 
 -- The table the lists above are in, and whether the project has it yet: one with nothing in it has none.
-local data, stored = nil, false
+local data, stored = {}, false
+-- Whether the user picked where to work, so that a project that is loaded does not take its place.
+local picked = false
 -- How often the project's navmesh was moved, when it was last looked at.
 local moves = 0
 -- What was loaded when it was last looked at.
@@ -83,9 +88,9 @@ end
 
 local function bind(root)
     navmeshDocument.root = root
-    data = root and root.navmesh or {}
-    stored = root ~= nil and root.navmesh ~= nil
-    moves = root and root.navmeshMoves or 0
+    data = root.navmesh or {}
+    stored = root.navmesh ~= nil
+    moves = root.navmeshMoves or 0
     for _, field in ipairs({ "shapes", "links", "groups", "rejected" }) do
         if type(data[field]) ~= "table" then data[field] = {} end
         navmeshDocument[field] = data[field]
@@ -94,32 +99,38 @@ local function bind(root)
     navmeshDocument.opened = navmeshDocument.opened + 1
 end
 
----Works on another project's navmesh.
----@param root positionableGroup?
+---Works on another project's navmesh, or on the one with no project.
+---@param root positionableGroup|table
 function navmeshDocument.select(root)
+    picked = true
     if root ~= navmeshDocument.root then bind(root) end
 end
 
 ---Called every frame: follows the projects as they are loaded, unloaded, moved and undone.
 function navmeshDocument.sync()
-    local projects = navmeshDocument.projects()
-    local present, known = false, {}
-    for _, root in ipairs(projects) do
-        present = present or root == navmeshDocument.root
+    local projects, loose = navmeshDocument.projects(), navmeshDocument.loose
+    local present, known = navmeshDocument.root == loose, {}
+    local function note(root)
         if root.navmesh and root.visible ~= false then
             known[#known + 1] = tostring(root.id) .. tostring(root.navmesh) .. (root.navmeshMoves or 0)
         end
     end
+    note(loose)
+    for _, root in ipairs(projects) do
+        present = present or root == navmeshDocument.root
+        note(root)
+    end
 
-    if not present then
-        local first = projects[1]
-        for _, root in ipairs(projects) do
+    if not present then picked = false end
+    if not present or (navmeshDocument.root == loose and not picked and not loose.navmesh and #projects > 0) then
+        local first = loose.navmesh and loose or projects[1] or loose
+        for _, root in ipairs(loose.navmesh and {} or projects) do
             if root.navmesh then
                 first = root
                 break
             end
         end
-        if first or navmeshDocument.root then bind(first) end
+        bind(first)
     elseif (stored and navmeshDocument.root.navmesh ~= data) or (not stored and navmeshDocument.root.navmesh ~= nil)
         or (navmeshDocument.root.navmeshMoves or 0) ~= moves then
         bind(navmeshDocument.root)
@@ -141,23 +152,32 @@ function navmeshDocument.live()
         for _, link in ipairs(from.links or {}) do all.links[#all.links + 1] = link end
     end
 
-    local here = navmeshDocument.root
-    if here and here.visible ~= false then add(navmeshDocument) end
+    local here, loose = navmeshDocument.root, navmeshDocument.loose
+    if here.visible ~= false then add(navmeshDocument) end
+    if here ~= loose and loose.navmesh then add(loose.navmesh) end
     for _, root in ipairs(navmeshDocument.projects()) do
         if root ~= here and root.navmesh and root.visible ~= false then add(root.navmesh) end
     end
     return all
 end
 
+---The project with an id, or the navmesh with none.
+---@return positionableGroup|table|nil
+function navmeshDocument.rootById(id)
+    if id == navmeshDocument.loose.id then return navmeshDocument.loose end
+    for _, root in ipairs(navmeshDocument.projects()) do
+        if root.id == id then return root end
+    end
+    return nil
+end
+
 ---Writes the lists into the project, which then has something to save.
 local function store()
     local root = navmeshDocument.root
-    if not root then return end
-
     data.shapes, data.links, data.groups, data.rejected = navmeshDocument.shapes, navmeshDocument.links, navmeshDocument.groups, navmeshDocument.rejected
     stored = #data.shapes + #data.links + #data.groups + #data.rejected > 0
     root.navmesh = stored and data or nil
-    saveState.markDirty(root)
+    if root ~= navmeshDocument.loose then saveState.markDirty(root) end
 end
 
 ---Marks the navmesh changed: it is built again.
