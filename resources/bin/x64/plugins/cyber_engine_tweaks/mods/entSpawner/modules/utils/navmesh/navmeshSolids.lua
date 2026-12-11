@@ -95,6 +95,17 @@ local function read(resource)
     return shapes
 end
 
+---The corners of a mesh's shape in the world.
+local function placedShape(spawnable, shape)
+    local scale, position, turn = spawnable.scale, spawnable.position, spawnable.rotation:ToQuat()
+    local out = {}
+    for index, corner in ipairs(shape) do
+        local turned = turn:Transform(Vector4.new(corner[1] * scale.x, corner[2] * scale.y, corner[3] * scale.z, 0))
+        out[index] = { x = turned.x + position.x, y = turned.y + position.y, z = turned.z + position.z }
+    end
+    return out
+end
+
 ---Asks for the meshes loaded in World Builder near a point.
 function navmeshSolids.ask(x, y, reach)
     wanted = {}
@@ -115,6 +126,59 @@ function navmeshSolids.ask(x, y, reach)
             wanted[#wanted + 1] = item
         end
     end
+end
+
+---Asks for the shapes of some World Builder elements.
+---@param elements table[]
+function navmeshSolids.askFor(elements)
+    wanted = {}
+    giveUpAt = os.clock() + LOAD_SECONDS
+    for _, element in ipairs(elements) do
+        local spawnable = element.spawnable
+        local path = spawnable.spawnData
+        local item = { path = path, spawnable = spawnable }
+        if MESHES[spawnable.modulePath] and not known[path] then
+            local ok, token = pcall(function() return Game.GetResourceDepot():LoadResource(path) end)
+            item.token = ok and token or nil
+        end
+        wanted[#wanted + 1] = item
+    end
+end
+
+---The box round an element, as its eight corners in the world.
+---@param spawnable table
+---@return table[]? corners { x, y, z }, nil for one with no size.
+function navmeshSolids.box(spawnable)
+    if not spawnable.position or not spawnable.rotation then return nil end
+    local ok, box = pcall(function() return spawnable:getBBox() end)
+    if spawnable.modulePath == "collision/collider" then
+        local s = spawnable.scale
+        -- A capsule is as tall as its height and both its round ends.
+        local tall = spawnable.shape == 1 and s.z / 2 + s.x or spawnable.shape == 2 and s.x or s.z
+        ok, box = true, { min = { x = -s.x, y = spawnable.shape == 0 and -s.y or -s.x, z = -tall }, max = { x = s.x, y = spawnable.shape == 0 and s.y or s.x, z = tall } }
+    end
+    if not ok or type(box) ~= "table" or not box.min or not box.max then return nil end
+
+    local turn, corners = spawnable.rotation:ToQuat(), boxCorners(box.min, box.max)
+    for index, corner in ipairs(corners) do
+        local turned = turn:Transform(Vector4.new(corner[1], corner[2], corner[3], 0))
+        corners[index] = { x = turned.x + spawnable.position.x, y = turned.y + spawnable.position.y, z = turned.z + spawnable.position.z }
+    end
+    return corners
+end
+
+---The shapes of an element whose file was asked for, each a list of corners in the world. The box
+---round it when the file names none.
+---@return table[]
+function navmeshSolids.shapesOf(spawnable)
+    local shapes = MESHES[spawnable.modulePath] and known[spawnable.spawnData] or {}
+    if #shapes == 0 or shapes.guessed then
+        local box = navmeshSolids.box(spawnable)
+        return box and { box } or {}
+    end
+    local out = {}
+    for index, shape in ipairs(shapes) do out[index] = placedShape(spawnable, shape) end
+    return out
 end
 
 ---Whether every mesh file asked for is there, or has been waited for long enough.
@@ -141,16 +205,11 @@ function navmeshSolids.collect()
     for _, item in ipairs(wanted) do
         local spawnable = item.spawnable
         local shapes = known[item.path] or {}
-        local scale, position, turn = spawnable.scale, spawnable.position, spawnable.rotation:ToQuat()
+        local scale = spawnable.scale
         local building = shapes.guessed and shapes.size[1] * scale.x > BOX_LIMIT and shapes.size[2] * scale.y > BOX_LIMIT
 
         for _, shape in ipairs(building and {} or shapes) do
-            local solid = {}
-            for index, corner in ipairs(shape) do
-                local turned = turn:Transform(Vector4.new(corner[1] * scale.x, corner[2] * scale.y, corner[3] * scale.z, 0))
-                solid[index] = { x = turned.x + position.x, y = turned.y + position.y, z = turned.z + position.z }
-            end
-            solids[#solids + 1] = solid
+            solids[#solids + 1] = placedShape(spawnable, shape)
         end
     end
 

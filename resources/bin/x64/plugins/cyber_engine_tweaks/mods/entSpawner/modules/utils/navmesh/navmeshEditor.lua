@@ -17,13 +17,15 @@ local walkTest = require("modules/utils/navmesh/navmeshWalkTest")
 local jumps = require("modules/utils/navmesh/navmeshJumps")
 local settings = require("modules/utils/core/settings")
 local utils = require("modules/utils/core/utils")
+local polygon = require("modules/utils/navmesh/navmeshPolygon")
+local objects = require("modules/utils/navmesh/navmeshObjects")
 local history = require("modules/utils/project/history")
 local saveState = require("modules/utils/project/saveState")
 
 local navmeshEditor = {}
 
 ---Tools of the editor.
-navmeshEditor.tools = { select = "select", floor = "floor", cut = "cut", link = "link", scan = "scan", walk = "walk", door = "door", ladder = "ladder", climb = "climb", vault = "vault" }
+navmeshEditor.tools = { select = "select", floor = "floor", cut = "cut", link = "link", scan = "scan", walk = "walk", door = "door", split = "split", ladder = "ladder", climb = "climb", vault = "vault" }
 
 ---Whether the viewport belongs to the navmesh editor.
 navmeshEditor.enabled = false
@@ -49,9 +51,15 @@ navmeshEditor.editing = nil
 ---frame.
 ---@type table<table, boolean>
 navmeshEditor.hoveredRows = {}
+---The outline being edited is being turned or sized with the mouse. Nil when it is not.
+---@type table?
+navmeshEditor.turning = nil
 ---Set when the list should start naming a group.
 ---@type navmeshGroup?
 navmeshEditor.renameGroup = nil
+---What CTRL has snapped the cursor to, nil for nothing.
+---@type { x: number, y: number, z: number, edge: table? }?
+navmeshEditor.snapped = nil
 ---The world point under the cursor, nil off the viewport or over nothing.
 ---@type table?
 navmeshEditor.cursor = nil
@@ -60,6 +68,14 @@ navmeshEditor.cursor = nil
 local HANDLE_PICK_PIXELS = 20
 -- The same for what is being edited, where nothing else can be clicked, and for its sides.
 local EDIT_HANDLE_PIXELS, EDIT_SIDE_PIXELS = 40, 18
+-- CTRL snaps to a corner or an edge within this many pixels. Edges of the navmesh are read this far
+-- (metres) round the cursor, and again once it is SNAP_MOVE from there or after SNAP_SECONDS.
+local SNAP_PIXELS, SNAP_REACH, SNAP_MOVE, SNAP_SECONDS = 30, 6, 2, 1
+local SNAP_COLOR = { 255, 120, 255 }
+-- A rectangle smaller than this (metres) is a click.
+local LEAST_RECTANGLE = 0.15
+-- With CTRL, a shape turns in steps of this many degrees.
+local TURN_STEP = 15
 -- The mouse moves this many pixels before what it holds does, so a click alone moves nothing.
 local DRAG_PIXELS = 4
 -- What is dragged follows the ground under the cursor while that is this near (metres) its height:
@@ -67,6 +83,8 @@ local DRAG_PIXELS = 4
 local DRAG_STEP, DRAG_FAR = 0.35, 80
 -- Seconds between rebuilds while a corner is being dragged.
 local DRAG_REBUILD_INTERVAL = 0.15
+-- A line this near a shape in height (metres) can split it.
+local SPLIT_HEIGHT = 2
 -- A click this close in height (metres) to a shape's corners counts as being on it.
 local SHAPE_PICK_HEIGHT = 2
 
@@ -129,9 +147,11 @@ navmeshEditor.toolList = {
     { id = "vault", icon = "DebugStepOver", label = "Vault",
       hint = "Click the ground on one side of a barrier, then the other. NPCs can then jump over it both ways. It suits barriers about 1.1 m high. Right click undoes the first click." },
     { id = "floor", icon = "VectorPolygon", label = "Floor",
-      hint = "Click the corners of a floor. Right click undoes the last corner. Enter, or a click on the first corner, finishes." },
+      hint = "Click the corners of a floor, or drag a rectangle. Right click undoes the last corner. Enter, or a click on the first corner, finishes. Hold CTRL to snap to corners and edges." },
     { id = "cut", icon = "ContentCut", label = "Cut-out",
-      hint = "Click the corners of an area NPCs should not walk: it is cut out of the game's navmesh and out of floor you drew. Right click undoes the last corner. Enter, or a click on the first corner, finishes." },
+      hint = "Click the corners of an area NPCs should not walk, or drag a rectangle: it is cut out of the game's navmesh and out of floor you drew. Right click undoes the last corner. Enter, or a click on the first corner, finishes. Hold CTRL to snap to corners and edges." },
+    { id = "split", icon = "BoxCutter", label = "Split",
+      hint = "Click two spots: floors and cut-outs the line between them crosses are cut in two along it. With something selected, only that is cut, all the way across. Right click undoes the first click. Hold CTRL to snap to corners and edges." },
     { id = "link", icon = "TransitConnectionVariant", label = "Link",
       hint = "Click where the link starts, then where it ends: either side of a doorway, the top and bottom of a ladder or a drop. Right click undoes the first click." },
     { id = "walk", icon = "Walk", label = "Test walk",
@@ -147,6 +167,10 @@ local tabFrame, awayFrames = -2, 0
 -- The tab has been left once it is away for this many frames with the overlay open.
 local LEFT_FRAMES = 3
 local dragRebuildAt = 0
+-- The rectangle being dragged out: the corner it `from` and the `axis` its sides run along.
+local rectangle = nil
+-- The edges of the navmesh near the cursor, and where and when they were read.
+local border = { flat = {}, at = nil, time = 0 }
 local builtRevision = -1
 local builtAt = nil
 local retryAt = 0
@@ -189,6 +213,7 @@ function navmeshEditor.setTool(tool)
     navmeshEditor.linkStart = nil
     navmeshEditor.walkStart = nil
     navmeshEditor.firstClick = nil
+    rectangle = nil
     grab, hover = nil, nil
 end
 
@@ -273,6 +298,92 @@ function navmeshEditor.duplicate(items)
     document.touch()
 end
 
+---Says something in the corner of the screen.
+local function toast(text, kind)
+    ImGui.ShowToast(ImGui.Toast.new(ImGui.ToastType[kind or "Info"], 5000, text))
+end
+
+---Whether items can be made one: two or more floors, or two or more cut-outs.
+---@param items navmeshItem[]
+---@return boolean
+function navmeshEditor.canMerge(items)
+    if #items < 2 then return false end
+    for _, item in ipairs(items) do
+        if not item.object.points or item.kind ~= items[1].kind then return false end
+        -- A floor in the air and one on the ground are never one.
+        if (item.object.surface == navmeshEditor.DRONES) ~= (items[1].object.surface == navmeshEditor.DRONES) then return false end
+    end
+    return true
+end
+
+---Makes one floor or cut-out of several, with what the first of them is set to.
+---@param items navmeshItem[]
+function navmeshEditor.merge(items)
+    if navmeshEditor.editing or not navmeshEditor.canMerge(items) then return end
+    local list = {}
+    for index, item in ipairs(items) do list[index] = item.object.points end
+    local outlines, holes = polygon.union(list)
+    if #outlines ~= 1 then
+        toast("They do not all touch, so they cannot be merged. Move them until they overlap or share a side.", "Error")
+        return
+    end
+    if #holes > 0 then
+        toast("There is a gap in the middle of them, and an outline cannot have a hole. Fill the gap first.", "Error")
+        return
+    end
+
+    local object = items[1].object
+    for index = 2, #items do document.remove(items[index]) end
+    object.points = outlines[1]
+    navmeshEditor.select(object)
+    document.touch()
+end
+
+---Cuts floors and cut-outs in two along a line: what is selected, or what the line runs across.
+---@param from table
+---@param to table
+function navmeshEditor.splitAlong(from, to)
+    local targets = {}
+    for _, item in ipairs(navmeshEditor.selectedItems()) do
+        if item.object.points then targets[#targets + 1] = item.object end
+    end
+    if #targets == 0 then
+        for _, shape in ipairs(document.shapes) do
+            local crossed, b = 0, shape.points[#shape.points]
+            for _, a in ipairs(shape.points) do
+                local function side(p, q, r) return (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x) end
+                -- Corners that lie on the line count with those on its left.
+                if (side(from, to, a) >= 0) ~= (side(from, to, b) >= 0) and (side(a, b, from) >= 0) ~= (side(a, b, to) >= 0) then crossed = crossed + 1 end
+                b = a
+            end
+            local level = math.abs(polygon.middle(shape.points).z - (from.z + to.z) / 2) <= SPLIT_HEIGHT or shape.surface == navmeshEditor.DRONES
+            if not shape.off and crossed >= 2 and level then targets[#targets + 1] = shape end
+        end
+    end
+
+    local count = 0
+    for _, shape in ipairs(targets) do
+        local pieces = polygon.split(shape.points, from, to)
+        if #pieces > 1 then
+            count = count + 1
+            local _, index = document.find(shape)
+            for n = 2, #pieces do
+                local copy = utils.deepcopy(shape)
+                copy.points, copy.name = pieces[n], nil
+                table.insert(document.shapes, index + n - 1, copy)
+            end
+            shape.points = pieces[1]
+        end
+    end
+    if count > 0 then
+        navmeshEditor.selection = {}
+        navmeshEditor.toolStatus = ""
+        document.touch()
+    else
+        navmeshEditor.toolStatus = #targets > 0 and "That line does not cross what is selected." or "That line does not run all the way across a floor or a cut-out."
+    end
+end
+
 ---Puts items in a new group, inside the group they are all in, and starts naming it.
 ---@param items navmeshItem[]
 function navmeshEditor.moveToNewGroup(items)
@@ -318,6 +429,7 @@ end
 
 ---Ends editing and keeps what was changed.
 function navmeshEditor.acceptEdit()
+    navmeshEditor.turning = nil
     navmeshEditor.editing, grab, hover = nil, nil, nil
 end
 
@@ -435,6 +547,38 @@ local function pick(ctx, mouseX, mouseY)
     return nil
 end
 
+---The way the sides of a rectangle run: along the edge it starts on, else the way the camera faces.
+---@return { x: number, y: number }
+local function rectangleAxis()
+    local edge = navmeshEditor.snapped and navmeshEditor.snapped.edge
+    local x, y
+    if edge then
+        x, y = edge[2].x - edge[1].x, edge[2].y - edge[1].y
+    else
+        local right = Game.GetCameraSystem():GetActiveCameraRight()
+        x, y = right.x, right.y
+    end
+    local length = math.max(1e-6, math.sqrt(x * x + y * y))
+    return { x = x / length, y = y / length }
+end
+
+---The corners of the rectangle being dragged out, nil while it is too small to be one.
+local function rectangleCorners(to)
+    local from, axis = rectangle.from, rectangle.axis
+    local dx, dy = to.x - from.x, to.y - from.y
+    local along, across = dx * axis.x + dy * axis.y, dy * axis.x - dx * axis.y
+    if math.abs(along) < LEAST_RECTANGLE or math.abs(across) < LEAST_RECTANGLE then return nil end
+
+    local function corner(x, y)
+        local z = (from.z + to.z) / 2
+        local ok, hit = Game.GetSpatialQueriesSystem():SyncRaycastByCollisionGroup(Vector4.new(x, y, math.max(from.z, to.z) + 0.5, 1),
+            Vector4.new(x, y, math.min(from.z, to.z) - 1, 1), "PlayerBlocker", false, false)
+        if ok and hit.normal.z > 0.6 then z = hit.position.z end
+        return { x = x, y = y, z = z }
+    end
+    return { from, corner(from.x + axis.x * along, from.y + axis.y * along), to, corner(from.x - axis.y * across, from.y + axis.x * across) }, math.abs(along), math.abs(across)
+end
+
 local function updateOutlineTool(ctx, clicked, undo, mouseX, mouseY)
     local pending = navmeshEditor.pending
 
@@ -442,7 +586,26 @@ local function updateOutlineTool(ctx, clicked, undo, mouseX, mouseY)
         table.remove(pending)
     end
 
-    if clicked and navmeshEditor.cursor then
+    if rectangle then
+        if undo or ImGui.IsKeyPressed(ImGuiKey.Escape, false) then
+            rectangle = nil
+        elseif not ImGui.IsMouseDown(ImGuiMouseButton.Left) then
+            local corners = navmeshEditor.cursor and rectangleCorners(navmeshEditor.cursor)
+            if corners then
+                navmeshEditor.pending = corners
+                navmeshEditor.commitPending()
+            else
+                table.insert(pending, rectangle.from)
+            end
+            rectangle = nil
+        end
+        return
+    end
+
+    if clicked and navmeshEditor.cursor and #pending == 0 then
+        -- The first corner, or the start of a rectangle: which one shows when the mouse is let go.
+        rectangle = { from = navmeshEditor.cursor, axis = rectangleAxis() }
+    elseif clicked and navmeshEditor.cursor then
         -- A click back on the first corner closes the outline.
         local first = pending[1]
         if #pending >= 3 and math.min(pixelDistance(ctx, placed(first), mouseX, mouseY), pixelDistance(ctx, first, mouseX, mouseY)) <= HANDLE_PICK_PIXELS then
@@ -647,6 +810,19 @@ local function updateTwoClickTool(clicked, undo)
     end
 end
 
+local function updateSplitTool(clicked, undo)
+    if undo then
+        navmeshEditor.firstClick = nil
+    elseif clicked and navmeshEditor.cursor then
+        if not navmeshEditor.firstClick then
+            navmeshEditor.firstClick, navmeshEditor.toolStatus = navmeshEditor.cursor, "Now click where the line ends."
+        else
+            navmeshEditor.splitAlong(navmeshEditor.firstClick, navmeshEditor.cursor)
+            navmeshEditor.firstClick = nil
+        end
+    end
+end
+
 ---The first click of a walk test.
 ---@type table?
 navmeshEditor.walkStart = nil
@@ -837,6 +1013,10 @@ end
 ---Takes back the last change of the edit under way.
 function navmeshEditor.undoStep()
     local editing = navmeshEditor.editing
+    if navmeshEditor.turning then
+        navmeshEditor.endTurn(false)
+        return
+    end
     local points = editing and editing.steps and table.remove(editing.steps)
     if not points then return end
 
@@ -902,9 +1082,73 @@ local function heightAtMouse(point)
     return math.max(point.z - 5, math.min(point.z + 5, origin.z + ray.z * far))
 end
 
+---Starts turning or sizing the outline being edited: it follows the mouse until the next click.
+---@param mode string "rotate" or "scale".
+function navmeshEditor.beginTurn(mode)
+    local editing = navmeshEditor.editing
+    if not editing or not editing.object.points or grab then return end
+    if navmeshEditor.turning then navmeshEditor.endTurn(false) end
+    keepStep()
+    local points = utils.deepcopy(editing.object.points)
+    navmeshEditor.turning = { mode = mode, from = points, about = polygon.middle(points), angle = 0, size = 1 }
+end
+
+---Ends turning.
+---@param keep boolean Whether the outline stays as it was turned.
+function navmeshEditor.endTurn(keep)
+    local turning, editing = navmeshEditor.turning, navmeshEditor.editing
+    navmeshEditor.turning = nil
+    if not turning or not editing then return end
+    if not keep then
+        polygon.turn(editing.object.points, turning.from, turning.about, 0, 1)
+        if editing.steps then table.remove(editing.steps) end
+    end
+    document.touch()
+end
+
+---Turns the outline with the mouse.
+local function updateTurn(clicked, undo)
+    if clicked or undo then
+        navmeshEditor.endTurn(clicked == true)
+        return
+    end
+
+    local turning = navmeshEditor.turning
+    local at = dragTarget(turning.about.z, true)
+    if not at then return end
+    local x, y = at.x - turning.about.x, at.y - turning.about.y
+    local angle, far = math.atan2(y, x), math.sqrt(x * x + y * y)
+    -- It starts from where the mouse first is, so nothing jumps.
+    if not turning.start then
+        turning.start = { angle = angle, far = math.max(far, 0.1) }
+        return
+    end
+
+    if turning.mode == "rotate" then
+        turning.angle = angle - turning.start.angle
+        if ImGui.IsKeyDown(ImGuiKey.LeftCtrl) or ImGui.IsKeyDown(ImGuiKey.RightCtrl) then
+            local step = math.rad(TURN_STEP)
+            turning.angle = math.floor(turning.angle / step + 0.5) * step
+        end
+    else
+        turning.size = math.max(0.05, far / turning.start.far)
+    end
+    polygon.turn(navmeshEditor.editing.object.points, turning.from, turning.about, turning.angle, turning.size)
+    if os.clock() >= dragRebuildAt then
+        document.touch()
+        dragRebuildAt = os.clock() + DRAG_REBUILD_INTERVAL
+    end
+end
+
 ---Editing one item: its corners, sides and middle are the only things the mouse reaches.
 local function updateEdit(ctx, clicked, undo, mouseX, mouseY)
     local object = navmeshEditor.editing.object
+
+    if navmeshEditor.turning then
+        hover = nil
+        updateTurn(clicked, undo)
+        return
+    end
 
     if grab then
         if not ImGui.IsMouseDown(ImGuiMouseButton.Left) then
@@ -923,7 +1167,7 @@ local function updateEdit(ctx, clicked, undo, mouseX, mouseY)
                 return
             end
             -- What is under the cursor is the ground: a floor in the air keeps its height.
-            local to = dragTarget(grab.z, isFlying(object))
+            local to = #grab.points == 1 and not isFlying(object) and navmeshEditor.snapped or dragTarget(grab.z, isFlying(object))
             if not to then return end
             grab.z = to.z
             for _, held in ipairs(grab.points) do
@@ -1007,19 +1251,27 @@ local function registerHotkeys()
         navmeshEditor.selection = {}
         for _, item in ipairs(document.items()) do table.insert(navmeshEditor.selection, item.object) end
     end, idle)
+    ctrl(ImGuiKey.M, function() navmeshEditor.merge(navmeshEditor.selectedItems()) end, idle)
+    local function editing() return ready() and navmeshEditor.editing ~= nil end
+    input.registerImGuiHotkey({ ImGuiKey.R }, function() navmeshEditor.beginTurn("rotate") end, editing)
+    input.registerImGuiHotkey({ ImGuiKey.S }, function() navmeshEditor.beginTurn("scale") end, editing)
     input.registerImGuiHotkey({ ImGuiKey.Delete }, function()
         if scanning() then scan.reject(scan.selected) else navmeshEditor.delete(navmeshEditor.selectedItems()) end
     end, idle)
     input.registerImGuiHotkey({ ImGuiKey.H }, function() navmeshEditor.toggleHidden(navmeshEditor.selectedItems()) end, idle)
     input.registerImGuiHotkey({ ImGuiKey.Enter }, function()
-        if navmeshEditor.editing then
+        if navmeshEditor.turning then
+            navmeshEditor.endTurn(true)
+        elseif navmeshEditor.editing then
             navmeshEditor.acceptEdit()
         elseif scanning() then
             scan.accept(scan.selected)
         end
     end, ready)
     input.registerImGuiHotkey({ ImGuiKey.Escape }, function()
-        if navmeshEditor.editing then
+        if navmeshEditor.turning then
+            navmeshEditor.endTurn(false)
+        elseif navmeshEditor.editing then
             navmeshEditor.cancelEdit()
         else
             navmeshEditor.select(nil)
@@ -1028,7 +1280,69 @@ local function registerHotkeys()
     end, ready)
 end
 
----Reads the cursor and the mouse for the current tool.---Reads the cursor and the mouse for the current tool.
+---With CTRL held, puts the cursor on the corner or edge it is nearest to: of what is drawn, or of the
+---navmesh.
+local function updateSnap(ctx, hovered, mouseX, mouseY)
+    navmeshEditor.snapped = nil
+    local tool, tools = navmeshEditor.tool, navmeshEditor.tools
+    local drawing = not navmeshEditor.editing and (tool == tools.floor or tool == tools.cut or tool == tools.split or tool == tools.link)
+    local dragging = grab ~= nil and #grab.points == 1
+    if not hovered or not (drawing or dragging) then return end
+    if not (ImGui.IsKeyDown(ImGuiKey.LeftCtrl) or ImGui.IsKeyDown(ImGuiKey.RightCtrl)) then return end
+
+    local held = dragging and grab.points[1].point or nil
+    local near = navmeshEditor.cursor or held
+    if not near then return end
+
+    local now = os.clock()
+    if not border.at or now - border.time > SNAP_SECONDS or (border.at.x - near.x) ^ 2 + (border.at.y - near.y) ^ 2 > SNAP_MOVE * SNAP_MOVE then
+        border.at, border.time = { x = near.x, y = near.y }, now
+        border.flat = builder.available() and Game.WBNavBorder(Vector4.new(near.x, near.y, near.z, 1), SNAP_REACH, 3, 0) or {}
+    end
+
+    local corner, cornerDistance, edge, edgeDistance = nil, SNAP_PIXELS, nil, SNAP_PIXELS
+    local function try(a, b)
+        if a == held or b == held then return end
+        local ax, ay = overlay.project(ctx, a.x, a.y, a.z)
+        local bx, by = overlay.project(ctx, b.x, b.y, b.z)
+        for _, point in ipairs({ { a, ax, ay }, { b, bx, by } }) do
+            local distance = point[2] and math.sqrt((point[2] - mouseX) ^ 2 + (point[3] - mouseY) ^ 2) or math.huge
+            if distance < cornerDistance then corner, cornerDistance = point[1], distance end
+        end
+        if not ax or not bx then return end
+
+        local ex, ey = bx - ax, by - ay
+        local length = ex * ex + ey * ey
+        local t = length > 0 and math.max(0, math.min(1, ((mouseX - ax) * ex + (mouseY - ay) * ey) / length)) or 0
+        local distance = math.sqrt((ax + ex * t - mouseX) ^ 2 + (ay + ey * t - mouseY) ^ 2)
+        if distance < edgeDistance then
+            -- The same spot in the world, where halfway on the screen is not halfway along.
+            local wa, wb = overlay.depth(ctx, a.x, a.y, a.z), overlay.depth(ctx, b.x, b.y, b.z)
+            local along = t * wa / math.max(1e-6, wb + (wa - wb) * t)
+            edge, edgeDistance = { x = a.x + (b.x - a.x) * along, y = a.y + (b.y - a.y) * along, z = a.z + (b.z - a.z) * along, edge = { a, b } }, distance
+        end
+    end
+
+    for _, shape in ipairs(document.shapes) do
+        if not shape.off then
+            for index, a in ipairs(shape.points) do try(a, shape.points[index % #shape.points + 1]) end
+        end
+    end
+    local pending = navmeshEditor.pending
+    for index = 1, #pending - 1 do try(pending[index], pending[index + 1]) end
+    local flat = border.flat
+    for n = 1, #flat - 5, 6 do
+        try({ x = flat[n], y = flat[n + 1], z = flat[n + 2] }, { x = flat[n + 3], y = flat[n + 4], z = flat[n + 5] })
+    end
+
+    -- A corner is reached for before the edges that run to it.
+    local to = corner and { x = corner.x, y = corner.y, z = corner.z, edge = edge and edge.edge } or edge
+    if not to then return end
+    navmeshEditor.snapped = to
+    navmeshEditor.cursor = { x = to.x, y = to.y, z = to.z }
+end
+
+---Reads the cursor and the mouse for the current tool.
 local function update()
     local hovered = input.context.viewport.hovered == true
     navmeshEditor.cursor = nil
@@ -1045,11 +1359,12 @@ local function update()
     if not ctx then return end
 
     local mouseX, mouseY = ImGui.GetMousePos()
+    updateSnap(ctx, hovered, mouseX, mouseY)
     local free = hovered and not input.isUIInputActive()
     local clicked = free and ImGui.IsMouseClicked(ImGuiMouseButton.Left)
     local undo = free and ImGui.IsMouseClicked(ImGuiMouseButton.Right)
 
-    if not hovered and not grab then
+    if not hovered and not grab and not rectangle and not navmeshEditor.turning then
         hover = nil
         return
     end
@@ -1066,6 +1381,8 @@ local function update()
         updateWalkTool(clicked, undo)
     elseif navmeshEditor.tool == navmeshEditor.tools.door then
         updateDoorTool(clicked)
+    elseif navmeshEditor.tool == navmeshEditor.tools.split then
+        updateSplitTool(clicked, undo)
     elseif TWO_CLICKS[navmeshEditor.tool] then
         updateTwoClickTool(clicked, undo)
     else
@@ -1334,6 +1651,17 @@ local function drawPending(ctx, pen)
             if #points >= 2 then overlay.lines(ctx, outline({ at, points[1] }, false), PENDING_COLOR, 255, 2) end
         end
     end
+    if rectangle then
+        local corners, along, across = nil, 0, 0
+        if cursor then corners, along, across = rectangleCorners(cursor) end
+        if corners then
+            local lift = placed(corners[1]).z - corners[1].z
+            for index, corner in ipairs(corners) do corners[index] = { x = corner.x, y = corner.y, z = lift > 0 and corners[1].z + lift or corner.z } end
+            overlay.lines(ctx, outline(corners, true), PENDING_COLOR, 255, 2)
+            overlay.badge(ctx, cursor.x, cursor.y, cursor.z, string.format("%.1f x %.1f m", along, across), PENDING_COLOR, BADGE_TEXT_COLOR, 1)
+        end
+        pen.dot(rectangle.from.x, rectangle.from.y, rectangle.from.z, PENDING_COLOR, 6, SELECTED_COLOR)
+    end
     if cursor and navmeshEditor.tool == navmeshEditor.tools.floor then
         local at = placed(cursor)
         if settings.navmeshFloorSurface == navmeshEditor.DRONES then
@@ -1352,6 +1680,18 @@ local function drawPending(ctx, pen)
 
     if cursor and navmeshEditor.tool ~= navmeshEditor.tools.select and navmeshEditor.tool ~= navmeshEditor.tools.scan then
         overlay.dot(ctx, cursor.x, cursor.y, cursor.z, PENDING_COLOR, 3, nil)
+    end
+
+    local snapped, turning = navmeshEditor.snapped, navmeshEditor.turning
+    if snapped then
+        if snapped.edge then overlay.lines(ctx, outline(snapped.edge, false), SNAP_COLOR, 200, 3) end
+        overlay.dot(ctx, snapped.x, snapped.y, snapped.z, SNAP_COLOR, 6, SELECTED_COLOR)
+    end
+    if turning then
+        local about = turning.about
+        local text = turning.mode == "rotate" and string.format("%.0f deg", math.deg(turning.angle)) or string.format("%.0f %%", turning.size * 100)
+        overlay.dot(ctx, about.x, about.y, about.z, PENDING_COLOR, 5, SELECTED_COLOR)
+        overlay.badge(ctx, about.x, about.y, about.z + 0.2, text, PENDING_COLOR, BADGE_TEXT_COLOR, 1.2)
     end
 end
 
@@ -1428,6 +1768,7 @@ local function frame(overlayOpen)
 
     document.tick()
     walkTest.tick()
+    objects.tick()
     recordChanges()
 
     -- The game's tiles come and go as the player moves, and a link can only be put in one that is
@@ -1469,8 +1810,9 @@ local function frame(overlayOpen)
     if overlayOpen and navmeshEditor.isActive() then
         update()
     else
-        navmeshEditor.cursor = nil
-        grab, hover = nil, nil
+        navmeshEditor.cursor, navmeshEditor.snapped = nil, nil
+        grab, hover, rectangle = nil, nil, nil
+        if navmeshEditor.turning then navmeshEditor.endTurn(false) end
     end
 
     local ctx = overlay.begin(1e6, 2e6)
@@ -1497,6 +1839,15 @@ function navmeshEditor.onDraw(overlayOpen)
         scan.status = "The navmesh editor stopped on an error: " .. tostring(err)
         print("[World Builder] navmesh editor: " .. tostring(err))
     end
+end
+
+objects.onMade = function(shapes)
+    if #shapes == 0 then
+        toast("Nothing selected in the Spawned tab has a size or an outline to use.", "Warning")
+        return
+    end
+    navmeshEditor.selection = shapes
+    navmeshEditor.scrollToSelected = true
 end
 
 editor.viewportTool = navmeshEditor

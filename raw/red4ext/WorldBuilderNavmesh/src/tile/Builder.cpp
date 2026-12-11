@@ -1497,8 +1497,8 @@ std::string MergeFloor(navtile::Tile &aTile, const std::vector<FloorTri> &aFloor
   // The rest of the new floor goes up or down with the corners near it that do meet, so the game's
   // floor and the new are one surface.
   for (const int v : loose) {
-    if (met.count(v)) {
-      continue;
+    if (met.count(v) || cell.verts[static_cast<size_t>(v)].air) {
+      continue; // A drone floor stays at the height it was drawn.
     }
     Cell::V &vert = cell.verts[static_cast<size_t>(v)];
     double sum = 0, weight = 0;

@@ -321,6 +321,28 @@ void Native_Heights(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ex
   }
 }
 
+// native func WBNavBorder(center: Vector4, radius: Float, height: Float, agent: Int32) -> array<Float>
+// The edges of the navmesh near a point that nothing is across: x, y, z of both ends of each.
+void Native_Border(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::DynArray<float> *aOut, int64_t) {
+  RED4ext::Vector4 center{};
+  float radius = 10.0F, height = 6.0F;
+  int32_t agent = 0;
+  RED4ext::GetParameter(aFrame, &center);
+  RED4ext::GetParameter(aFrame, &radius);
+  RED4ext::GetParameter(aFrame, &height);
+  RED4ext::GetParameter(aFrame, &agent);
+  aFrame->code++;
+  if (!aOut) {
+    return;
+  }
+  aOut->Clear();
+  for (const View::P3 &p : View::Border({center.X, center.Y, center.Z}, radius, height, agent)) {
+    aOut->PushBack(p.x);
+    aOut->PushBack(p.y);
+    aOut->PushBack(p.z);
+  }
+}
+
 // native func WBNavLinkNear(point: Vector4, radius: Float, area: Int32, agent: Int32) -> String
 void Native_LinkNear(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::CString *aOut, int64_t) {
   RED4ext::Vector4 point{};
@@ -524,6 +546,7 @@ void RegisterNatives() {
   RegisterNative("WBNavViewTexts", &Native_ViewTexts, {{"Int32", "kind"}}, "array:String");
   RegisterNative("WBNavProbe", &Native_Probe, {{"Vector4", "point"}, {"Int32", "agent"}});
   RegisterNative("WBNavHeights", &Native_Heights, {{"array:Float", "points"}, {"Int32", "agent"}}, "array:Float");
+  RegisterNative("WBNavBorder", &Native_Border, {{"Vector4", "center"}, {"Float", "radius"}, {"Float", "height"}, {"Int32", "agent"}}, "array:Float");
   RegisterNative("WBNavLinkNear", &Native_LinkNear, {{"Vector4", "point"}, {"Float", "radius"}, {"Int32", "area"}, {"Int32", "agent"}});
   RegisterNative("WBNavBuild", &Native_Build,
                  {{"array:Float", "areas"}, {"array:String", "areaNames"}, {"array:Float", "links"}, {"array:String", "linkNames"},

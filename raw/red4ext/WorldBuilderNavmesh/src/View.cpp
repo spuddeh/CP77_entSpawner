@@ -370,6 +370,49 @@ std::vector<float> Heights(const std::vector<P3> &aPoints, int aAgent) {
   return out;
 }
 
+std::vector<P3> Border(const P3 &aCenter, float aRadius, float aHeight, int aAgent) {
+  std::vector<P3> out;
+  Engine::SharedLock lock;
+  const void *navmesh = lock.Held() ? Engine::Navmesh(aAgent) : nullptr;
+  if (!navmesh) {
+    return out;
+  }
+  const int x0 = static_cast<int>(std::floor((aCenter.x - aRadius) / kTileSize)), x1 = static_cast<int>(std::floor((aCenter.x + aRadius) / kTileSize));
+  const int y0 = static_cast<int>(std::floor((aCenter.y - aRadius) / kTileSize)), y1 = static_cast<int>(std::floor((aCenter.y + aRadius) / kTileSize));
+  for (int ty = y0; ty <= y1; ++ty) {
+    for (int tx = x0; tx <= x1; ++tx) {
+      Engine::LiveTile found[kMaxLayers];
+      const int count = Engine::TilesAt(navmesh, tx, ty, found, kMaxLayers);
+      for (int t = 0; t < count; ++t) {
+        const Engine::LiveTile &tile = found[t];
+        if (!tile || !tile.Polys() || !tile.Verts()) {
+          continue;
+        }
+        const navtile::Header &h = *tile.Header();
+        for (int32_t i = 0; i < h.polyCount; ++i) {
+          const navtile::Poly &poly = tile.Polys()[i];
+          for (int j = 0; poly.Type() != 1 && poly.vertCount == 3 && j < 3; ++j) {
+            const uint16_t va = poly.verts[j], vb = poly.verts[(j + 1) % 3];
+            if (poly.neis[j] != 0 || va >= h.vertCount || vb >= h.vertCount) {
+              continue;
+            }
+            const P3 a = Game(tile.Verts()[va], 0), b = Game(tile.Verts()[vb], 0);
+            // The edge's nearest point to the middle, on plan.
+            const float ex = b.x - a.x, ey = b.y - a.y, length2 = ex * ex + ey * ey;
+            const float along = length2 > 0 ? std::clamp(((aCenter.x - a.x) * ex + (aCenter.y - a.y) * ey) / length2, 0.0F, 1.0F) : 0;
+            const float dx = a.x + ex * along - aCenter.x, dy = a.y + ey * along - aCenter.y;
+            if (dx * dx + dy * dy <= aRadius * aRadius && std::fabs(a.z - aCenter.z) <= aHeight) {
+              out.push_back(a);
+              out.push_back(b);
+            }
+          }
+        }
+      }
+    }
+  }
+  return out;
+}
+
 std::string LinkNear(const P3 &aPoint, float aRadius, int aArea, int aAgent) {
   Engine::SharedLock lock;
   const void *navmesh = lock.Held() ? Engine::Navmesh(aAgent) : nullptr;
