@@ -126,7 +126,7 @@ end
 ---Whether the mesh is drawn in the world by the game's renderer, not flat on the screen.
 ---@return boolean
 local function inWorld()
-    return worldDraw.backend() ~= nil
+    return worldDraw.available()
 end
 
 -- How far each point is moved toward the camera when drawn in the world, as a share of its

@@ -122,14 +122,14 @@ end
 
 ---Draws the section's rows. The caller owns the tree node round them.
 function navmeshSettingsUI.draw()
-    if worldDraw.backend() then
+    if worldDraw.available() then
         checkbox("Show through walls", "navmeshDrawFlat", "Off: walls and floors hide the navmesh behind them.\nOn: all of it shows.")
     else
         style.styledTextWrapped("The navmesh is drawn over the picture, so it shakes a little as the camera turns.", style.mutedColor)
     end
     slider("Height", "navmeshHeight", 2, 60, "%.0f m", "How far above and below the player the navmesh is drawn.")
     slider("Refresh", "navmeshRefresh", 0.5, 10, "%.1f s", "Seconds between reads of the navmesh while the player stands still.")
-    if worldDraw.backend() then
+    if worldDraw.available() then
         slider("Outline width", "navmeshWorldLineWidth", 0, 0.03, "%.3f m",
             "Width of the mesh outline. It is a real width, so it looks thicker up close. 0 is a hairline at any distance.")
     else
