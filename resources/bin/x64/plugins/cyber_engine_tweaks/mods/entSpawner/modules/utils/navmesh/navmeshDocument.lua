@@ -16,6 +16,7 @@ local FOLDER = "data/navmesh/"
 ---@field gameTile boolean? A cut-out that also cuts the game's own navmesh where it overlaps it.
 ---@field name string? What the user called it.
 ---@field off boolean? Left out of what is built and exported.
+---@field group integer? Id of the group it is listed in, none at the top.
 
 ---@class navmeshLinkData
 ---@field from table { x, y, z }
@@ -36,6 +37,13 @@ local FOLDER = "data/navmesh/"
 ---@field gameTile boolean? The link goes into the game's own navmesh tile, as the game's links do, not into a tile built from drawn floor.
 ---@field name string? What the user called it.
 ---@field off boolean? Left out of what is built and exported.
+---@field group integer? Id of the group it is listed in, none at the top.
+
+---@class navmeshGroup
+---@field id integer
+---@field name string
+---@field parent integer? Id of the group it is in, none at the top.
+---@field closed boolean? Its rows are folded away.
 
 ---The open document.
 navmeshDocument.name = "navmesh"
@@ -43,6 +51,9 @@ navmeshDocument.name = "navmesh"
 navmeshDocument.shapes = {}
 ---@type navmeshLinkData[]
 navmeshDocument.links = {}
+---What the list is sorted into, for the user's own order: it changes nothing that is built.
+---@type navmeshGroup[]
+navmeshDocument.groups = {}
 ---Suggestions the user turned down, each { kind, x, y, z }.
 ---@type table[]
 navmeshDocument.rejected = {}
@@ -74,6 +85,11 @@ function navmeshDocument.note()
     saveAt = os.clock() + SAVE_DELAY
 end
 
+---Marks a change that is no step of its own to undo, such as a group folded away: it is only saved.
+function navmeshDocument.keep()
+    saveAt = os.clock() + SAVE_DELAY
+end
+
 ---Writes the document now.
 function navmeshDocument.save()
     saveAt = nil
@@ -81,6 +97,7 @@ function navmeshDocument.save()
         version = 1,
         shapes = navmeshDocument.shapes,
         links = navmeshDocument.links,
+        groups = #navmeshDocument.groups > 0 and navmeshDocument.groups or nil,
         rejected = #navmeshDocument.rejected > 0 and navmeshDocument.rejected or nil
     })
 end
@@ -102,12 +119,14 @@ function navmeshDocument.open(name)
     navmeshDocument.name = name
     navmeshDocument.shapes = {}
     navmeshDocument.links = {}
+    navmeshDocument.groups = {}
     navmeshDocument.rejected = {}
 
     if config.fileExists(path(name)) then
         local data = config.loadFile(path(name))
         navmeshDocument.shapes = type(data.shapes) == "table" and data.shapes or {}
         navmeshDocument.links = type(data.links) == "table" and data.links or {}
+        navmeshDocument.groups = type(data.groups) == "table" and data.groups or {}
         navmeshDocument.rejected = type(data.rejected) == "table" and data.rejected or {}
     end
 
@@ -120,8 +139,13 @@ end
 ---@field parts table[] Everything it is made of.
 ---@field kind string "floor", "cut", "ladder", "climb", "vault", "door" or "link".
 ---@field index integer Its place in the file's list of shapes or of links.
+---@field number integer Its place among the items of its kind.
 
----Everything in the file as the user thinks of it: the links of one ladder are one thing.
+-- The order kinds are listed in.
+local KIND_ORDER = { floor = 1, cut = 2, door = 3, ladder = 4, climb = 5, vault = 6, link = 7 }
+
+---Everything in the file as the user thinks of it, sorted by kind: the links of one ladder are one
+---thing.
 ---@return navmeshItem[]
 function navmeshDocument.items()
     local items, pairsSeen = {}, {}
@@ -138,6 +162,15 @@ function navmeshDocument.items()
             items[#items + 1] = item
             if link.pair then pairsSeen[link.pair] = item end
         end
+    end
+
+    table.sort(items, function(a, b)
+        if a.kind ~= b.kind then return KIND_ORDER[a.kind] < KIND_ORDER[b.kind] end
+        return a.index < b.index
+    end)
+    for index, item in ipairs(items) do
+        local before = items[index - 1]
+        item.number = before and before.kind == item.kind and before.number + 1 or 1
     end
     return items
 end
@@ -170,6 +203,73 @@ function navmeshDocument.remove(item)
         local list, index = navmeshDocument.find(part)
         if list then table.remove(list, index) end
     end
+end
+
+---@param id integer?
+---@return navmeshGroup?
+function navmeshDocument.group(id)
+    for _, group in ipairs(navmeshDocument.groups) do
+        if group.id == id then return group end
+    end
+    return nil
+end
+
+---Adds a group. The caller marks the document changed.
+---@param name string
+---@param parent integer? The group it goes in.
+---@return navmeshGroup
+function navmeshDocument.addGroup(name, parent)
+    local id = 1
+    for _, group in ipairs(navmeshDocument.groups) do id = math.max(id, group.id + 1) end
+    local group = { id = id, name = name, parent = parent }
+    table.insert(navmeshDocument.groups, group)
+    return group
+end
+
+---Whether a group is another or somewhere inside it.
+---@param id integer?
+---@param outer integer
+---@return boolean
+function navmeshDocument.isWithin(id, outer)
+    local group = navmeshDocument.group(id)
+    for _ = 0, #navmeshDocument.groups do
+        if not group then return false end
+        if group.id == outer then return true end
+        group = navmeshDocument.group(group.parent)
+    end
+    return false
+end
+
+---The items in a group and in the groups inside it.
+---@param id integer
+---@return navmeshItem[]
+function navmeshDocument.itemsIn(id)
+    local items = {}
+    for _, item in ipairs(navmeshDocument.items()) do
+        if navmeshDocument.isWithin(item.object.group, id) then items[#items + 1] = item end
+    end
+    return items
+end
+
+---Puts items in a group, or at the top. The caller marks the document changed.
+---@param items navmeshItem[]
+---@param id integer?
+function navmeshDocument.setGroup(items, id)
+    for _, item in ipairs(items) do
+        for _, part in ipairs(item.parts) do part.group = id end
+    end
+end
+
+---Removes a group, and the groups inside it. What was in them goes where the group was. The caller
+---marks the document changed.
+---@param group navmeshGroup
+function navmeshDocument.removeGroup(group)
+    navmeshDocument.setGroup(navmeshDocument.itemsIn(group.id), group.parent)
+    local kept = {}
+    for _, other in ipairs(navmeshDocument.groups) do
+        if not navmeshDocument.isWithin(other.id, group.id) then kept[#kept + 1] = other end
+    end
+    navmeshDocument.groups = kept
 end
 
 ---Names of the documents that have a file.

@@ -324,6 +324,7 @@ function navmeshViewer.onDraw(inWorld)
     if not inWorld then
         -- The mesh read before a load belongs to a world that is gone.
         if shown then clear() end
+        worldDraw.clearMarks()
         shown = false
         return
     end

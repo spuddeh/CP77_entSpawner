@@ -633,7 +633,9 @@ local function listFloor()
                 for di = -FINE_REACH, FINE_REACH do
                     for dj = -FINE_REACH, FINE_REACH do
                         local nk = key(cell.i + di, cell.j + dj)
-                        near[nk] = s.cells[nk]
+                        -- A cell that is partly solid counts as ground too: its fine cells tell which part.
+                        near[nk] = s.cells[nk] or near[nk] or { i = cell.i + di, j = cell.j + dj, nx = cell.nx, ny = cell.ny, nz = cell.nz,
+                            z = cell.z - (cell.nx * di + cell.ny * dj) * STEP / cell.nz }
                     end
                 end
             end
@@ -663,7 +665,10 @@ end
 
 local function testFloor(cell)
     local x, y = s.ox + cell.i * FINE_STEP, s.oy + cell.j * FINE_STEP
-    if cast(x, y, cell.z + HEAD_ROOM - 0.1, x, y, cell.z + s.minHeight) then s.solid[key(cell.i, cell.j)] = true end
+    local hit = cast(x, y, cell.z + HEAD_ROOM - 0.1, x, y, cell.z - STEP_LIMIT)
+    -- Over a drop, or inside something with no way in, there is no ground.
+    cell.void = hit == nil
+    if hit and hit.z > cell.z + s.minHeight then s.solid[key(cell.i, cell.j)] = true end
 end
 
 -- Suggestions --------------------------------------------------------------------------------------
@@ -724,7 +729,7 @@ local function floorSuggestions(out)
     local tight, walled = within(s.solid, PERSON), within(s.solid, MISSING)
     local missing, bare = {}, {}
     for k, cell in pairs(s.floor) do
-        if not cell.height and not tight[k] then
+        if not cell.height and not cell.void and not tight[k] then
             bare[k] = cell
             if not walled[k] then missing[k] = cell end
         end
@@ -765,7 +770,7 @@ local function floorSuggestions(out)
             if area >= MIN_FLOOR then
                 table.sort(group)
                 local made = outline.build(cells, {}, { step = FINE_STEP, originX = s.ox, originY = s.oy, sameFacing = 0.985, planeTolerance = 0.12,
-                    minArea = 0.3, simplify = FLOOR_STRAIGHT, linkSpacing = 3, twoWayHeight = 1 })
+                    minArea = 0.3, simplify = FLOOR_STRAIGHT, fit = true, linkSpacing = 3, twoWayHeight = 1 })
                 local floors, cuts = {}, {}
                 for _, floor in ipairs(made.floors) do
                     floors[#floors + 1] = { points = floor.points, surface = builder.surfaceAround(floor.points) }
