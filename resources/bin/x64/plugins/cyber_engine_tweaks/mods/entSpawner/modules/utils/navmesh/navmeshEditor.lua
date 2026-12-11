@@ -98,7 +98,7 @@ end
 ---The tools in the order the Navmesh tab lists them, with what each one's clicks do.
 navmeshEditor.toolList = {
     { id = "scan", icon = "Radar", label = "Scan",
-      hint = "Looks round V for missing floor, navmesh with something solid on it, and doors with no link. Walk somewhere else and it looks again. Click a suggestion in the world or in the list, then press Enter to accept it or Delete to reject it. Right click undoes the last one." },
+      hint = "Looks once round V for missing floor, navmesh with something solid on it, and doors with no link, then goes to Edit." },
     { id = "door", icon = "DoorOpen", label = "Door",
       hint = "Click a door. It gets the link the game gives its own doors, in the middle of the doorway, so NPCs can walk through and the door opens for them. Right click removes the last one." },
     { id = "ladder", icon = "Ladder", label = "Ladder",
@@ -116,7 +116,7 @@ navmeshEditor.toolList = {
     { id = "walk", icon = "Walk", label = "Test walk",
       hint = "Click where an NPC should start, then where it should go. It is spawned, sent, watched and removed, and you are told whether it got there. A drone is sent along the Drones floor over the two clicks. Right click stops the test or clears the first click." },
     { id = "select", icon = "CursorDefault", label = "Edit",
-      hint = "Click a shape, a corner or a link end. Drag a corner to move it. Delete removes it. Right click clears the selection." }
+      hint = "Click a shape, a corner or a link end. Drag a corner to move it. Delete removes it. Right click clears the selection. Click a suggestion of the scan, then Enter accepts it and Delete rejects it." }
 }
 
 local dragging = false
@@ -152,6 +152,9 @@ function navmeshEditor.setEnabled(state)
     navmeshEditor.linkStart = nil
     dragging = false
     scan.cancel()
+    if navmeshEditor.tool == navmeshEditor.tools.scan then
+        navmeshEditor.tool = navmeshEditor.tools.select
+    end
 end
 
 ---@param tool string One of `navmeshEditor.tools`.
@@ -163,7 +166,18 @@ function navmeshEditor.setTool(tool)
     navmeshEditor.walkStart = nil
     navmeshEditor.firstClick = nil
     dragging = false
-    scan.cancel()
+    if tool == navmeshEditor.tools.scan then
+        scan.request()
+    else
+        scan.withdraw()
+    end
+end
+
+-- Scan looks once. What it found is then gone through with Edit.
+scan.onDone = function()
+    if navmeshEditor.tool == navmeshEditor.tools.scan then
+        navmeshEditor.setTool(navmeshEditor.tools.select)
+    end
 end
 
 ---The surface that is a layer in the air.
@@ -591,32 +605,25 @@ local function suggestionShapes(item)
     return list
 end
 
-local function updateScanTool(ctx, clicked, undo, mouseX, mouseY)
-    if undo then scan.undo() end
-
-    if clicked then
-        local best, bestDistance = nil, SCAN_PICK_PIXELS
-        for index, item in ipairs(scan.suggestions) do
-            local distance = pixelDistance(ctx, item, mouseX, mouseY)
-            if distance < bestDistance then best, bestDistance = index, distance end
-        end
-        if not best and navmeshEditor.cursor then
-            for index, item in ipairs(scan.suggestions) do
-                for _, shape in ipairs(suggestionShapes(item)) do
-                    if not best and insideShape(shape, navmeshEditor.cursor) then best = index end
-                end
-            end
-        end
-        scan.selected = best
+---The suggestion whose number the cursor is on.
+local function suggestionMarked(ctx, mouseX, mouseY)
+    local best, bestDistance = nil, SCAN_PICK_PIXELS
+    for index, item in ipairs(scan.suggestions) do
+        local distance = pixelDistance(ctx, item, mouseX, mouseY)
+        if distance < bestDistance then best, bestDistance = index, distance end
     end
+    return best
+end
 
-    if scan.selected and ImGui.IsKeyPressed(ImGuiKey.Enter, false) then
-        scan.accept(scan.selected)
-    elseif scan.selected and ImGui.IsKeyPressed(ImGuiKey.Delete, false) then
-        scan.reject(scan.selected)
-    elseif ImGui.IsKeyPressed(ImGuiKey.Escape, false) then
-        scan.selected = nil
+---The suggestion whose outline the cursor is inside.
+local function suggestionUnder()
+    if not navmeshEditor.cursor then return nil end
+    for index, item in ipairs(scan.suggestions) do
+        for _, shape in ipairs(suggestionShapes(item)) do
+            if insideShape(shape, navmeshEditor.cursor) then return index end
+        end
     end
+    return nil
 end
 
 ---After an end of a ladder, climb or vault link was moved: lays the whole of it out again from
@@ -649,10 +656,17 @@ end
 local function updateSelectTool(ctx, clicked, undo, mouseX, mouseY)
     if undo then
         navmeshEditor.selected = nil
+        scan.selected = nil
     end
 
     if clicked then
-        navmeshEditor.selected = pick(ctx, mouseX, mouseY)
+        -- A corner under the cursor comes first, then a suggestion's number, then whole shapes.
+        local picked = pick(ctx, mouseX, mouseY)
+        scan.selected = nil
+        if not (picked and (picked.point or picked.endName)) then
+            scan.selected = suggestionMarked(ctx, mouseX, mouseY) or (not picked and suggestionUnder() or nil)
+        end
+        navmeshEditor.selected = not scan.selected and picked or nil
         dragging = selectedPoint() ~= nil
     end
 
@@ -676,10 +690,14 @@ local function updateSelectTool(ctx, clicked, undo, mouseX, mouseY)
         end
     end
 
+    local suggested = not navmeshEditor.selected and scan.selected or nil
     if ImGui.IsKeyPressed(ImGuiKey.Delete, false) then
-        navmeshEditor.deleteSelected()
+        if suggested then scan.reject(suggested) else navmeshEditor.deleteSelected() end
+    elseif suggested and ImGui.IsKeyPressed(ImGuiKey.Enter, false) then
+        scan.accept(suggested)
     elseif ImGui.IsKeyPressed(ImGuiKey.Escape, false) then
         navmeshEditor.selected = nil
+        scan.selected = nil
     end
 end
 
@@ -711,7 +729,7 @@ local function update()
     elseif navmeshEditor.tool == navmeshEditor.tools.select then
         updateSelectTool(ctx, clicked, undo, mouseX, mouseY)
     elseif navmeshEditor.tool == navmeshEditor.tools.scan then
-        updateScanTool(ctx, clicked, undo, mouseX, mouseY)
+        return -- It has no clicks.
     elseif navmeshEditor.tool == navmeshEditor.tools.walk then
         updateWalkTool(clicked, undo)
     elseif navmeshEditor.tool == navmeshEditor.tools.door then
@@ -763,10 +781,10 @@ end
 
 ---What the scan suggests, numbered as the Navmesh tab lists it.
 local function drawScan(ctx)
-    if navmeshEditor.tool ~= navmeshEditor.tools.scan then return end
-
     -- How far the scan looks. While it does, a ring sweeps out to there with its trail fading behind.
-    overlay.lines(ctx, outline(scan.ring(1), true), PENDING_COLOR, 200, 2)
+    if scan.running or scan.showReach or navmeshEditor.tool == navmeshEditor.tools.scan then
+        overlay.lines(ctx, outline(scan.ring(1), true), PENDING_COLOR, 200, 2)
+    end
     if scan.running then
         local head = os.clock() / SWEEP_SECONDS % 1
         for n = 0, SWEEP_TRAIL do
@@ -894,10 +912,11 @@ local function frame(overlayOpen)
 
     if overlayOpen and navmeshEditor.isActive() then
         update()
-        if navmeshEditor.tool == navmeshEditor.tools.scan then scan.tick() end
+        scan.tick(true)
     else
         navmeshEditor.cursor = nil
         dragging = false
+        scan.tick(false)
     end
 
     local ctx = overlay.begin(1e6, 2e6)
