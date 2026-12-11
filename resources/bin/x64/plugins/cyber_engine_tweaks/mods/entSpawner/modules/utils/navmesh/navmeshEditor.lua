@@ -8,6 +8,7 @@ local editor = require("modules/utils/editor/editor")
 local overlay = require("modules/utils/navmesh/navmeshOverlay")
 local colors = require("modules/utils/navmesh/navmeshColors")
 local document = require("modules/utils/navmesh/navmeshDocument")
+local navmeshData = require("modules/utils/navmesh/navmeshData")
 local builder = require("modules/utils/navmesh/navmeshBuilder")
 local scan = require("modules/utils/navmesh/navmeshScan")
 local doors = require("modules/utils/navmesh/navmeshDoors")
@@ -54,6 +55,8 @@ navmeshEditor.hoveredRows = {}
 ---The outline being edited is being turned or sized with the mouse. Nil when it is not.
 ---@type table?
 navmeshEditor.turning = nil
+---Set when the tab should ask which project the navmesh goes in.
+navmeshEditor.askProject = false
 ---Set when the list should start naming a group.
 ---@type navmeshGroup?
 navmeshEditor.renameGroup = nil
@@ -1249,7 +1252,7 @@ local function registerHotkeys()
     ctrl(ImGuiKey.Z, function()
         if navmeshEditor.editing then navmeshEditor.undoStep() else history.requestUndo() end
     end, ready)
-    ctrl(ImGuiKey.S, function() editor.spawnedUI.saveAllRootGroups() end, ready)
+    ctrl(ImGuiKey.S, function() navmeshEditor.saveAll() end, idle)
     ctrl(ImGuiKey.Y, function() history.requestRedo() end, idle)
     ctrl(ImGuiKey.D, function() navmeshEditor.duplicate(navmeshEditor.selectedItems()) end, idle)
     ctrl(ImGuiKey.G, function() navmeshEditor.moveToNewGroup(navmeshEditor.selectedItems()) end, idle)
@@ -1720,7 +1723,7 @@ end
 ---Puts every change of the navmesh on World Builder's own undo list. Something being dragged or edited
 ---is one change, when it is done.
 local function recordChanges()
-    if navmeshEditor.editing or grab or not document.root then return end
+    if navmeshEditor.editing or grab then return end
 
     local function capture()
         return { shapes = utils.deepcopy(document.shapes), links = utils.deepcopy(document.links), groups = utils.deepcopy(document.groups), rejected = utils.deepcopy(document.rejected),
@@ -1742,14 +1745,11 @@ local function recordChanges()
     seen = { opened = document.opened, changes = document.changes, state = after }
     if same(before.shapes, after.shapes) and same(before.links, after.links) and same(before.groups, after.groups) and same(before.rejected, after.rejected) then return end
 
-    local project = document.root and document.root.id
+    local project = document.root.id
     local function goTo(state)
         return function()
             -- The undo list outlives the project it was made in.
-            local root = nil
-            for _, other in ipairs(document.projects()) do
-                if other.id == project then root = other end
-            end
+            local root = document.rootById(project)
             if not root then return end
             document.select(root)
             if navmeshEditor.editing then navmeshEditor.acceptEdit() end
@@ -1766,6 +1766,46 @@ local function recordChanges()
     saveState.suppressDepth = saveState.suppressDepth + 1
     history.addAction({ undo = goTo(before), redo = goTo(after) })
     saveState.suppressDepth = saveState.suppressDepth - 1
+end
+
+---Puts the navmesh that has no project into one.
+---@param root positionableGroup
+function navmeshEditor.moveToProject(root)
+    local loose = document.loose
+    if navmeshEditor.editing or not loose.navmesh then return end
+    -- What was just drawn is a step of its own.
+    recordChanges()
+
+    local id = root.id
+    local before, drawn = utils.deepcopy(root.navmesh), utils.deepcopy(loose.navmesh)
+    navmeshData.merge(root, loose.navmesh)
+    loose.navmesh = nil
+    local after = utils.deepcopy(root.navmesh)
+    saveState.markDirty(root)
+    document.select(root)
+
+    local function put(inProject, outside, there)
+        return function()
+            local project = document.rootById(id)
+            if not project then return end
+            project.navmesh, loose.navmesh = utils.deepcopy(inProject), utils.deepcopy(outside)
+            saveState.markDirty(project)
+            document.select(there and project or loose)
+        end
+    end
+    -- The project is marked here: the undo list does not know what changed in it.
+    saveState.suppressDepth = saveState.suppressDepth + 1
+    history.addAction({ undo = put(before, drawn, false), redo = put(after, nil, true) })
+    saveState.suppressDepth = saveState.suppressDepth - 1
+end
+
+---Saves every project, as CTRL-S does, and asks where to put navmesh that has none.
+function navmeshEditor.saveAll()
+    editor.spawnedUI.saveAllRootGroups()
+    if document.loose.navmesh then
+        document.select(document.loose)
+        navmeshEditor.askProject = true
+    end
 end
 
 ---Called every frame in the world. Builds a changed file into the game's navmesh, and while the

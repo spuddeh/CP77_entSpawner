@@ -29,7 +29,12 @@ local function addProject(name)
     group.name = name
     group:setParent(editor.spawnedUI.root)
     history.addAction(history.getInsert({ group }))
-    navmeshDocument.select(group)
+    -- Navmesh with no project goes in the new one.
+    if navmeshDocument.root == navmeshDocument.loose and navmeshDocument.loose.navmesh then
+        navmeshEditor.moveToProject(group)
+    else
+        navmeshDocument.select(group)
+    end
 end
 
 -- What the info button lists: a heading, then what does what.
@@ -108,17 +113,59 @@ local function drawShortcuts()
     ImGui.End()
 end
 
+local saveName = ""
+
+---Asks which project navmesh with none goes in, and saves that project.
+local function drawProjectPopup()
+    if navmeshEditor.askProject then
+        navmeshEditor.askProject = false
+        saveName = ""
+        ImGui.OpenPopup("##navmeshSaveTo")
+    end
+    if not ImGui.BeginPopup("##navmeshSaveTo") then return end
+
+    style.mutedText("SAVE NAVMESH TO")
+    ImGui.Separator()
+    ImGui.Spacing()
+
+    local target = nil
+    for _, project in ipairs(navmeshDocument.projects()) do
+        if ImGui.MenuItem(project.name .. "##navmeshSaveTo" .. tostring(project.id)) then
+            target = project
+            navmeshEditor.moveToProject(project)
+        end
+    end
+    ImGui.SetNextItemWidth(160 * style.viewSize)
+    saveName = style.inputTextWithHint("##navmeshSaveName", "New project name...", saveName, 100)
+    ImGui.SameLine()
+    local name = elementClass.sanitizeDisplayName(saveName)
+    ImGui.BeginDisabled(name == "")
+    if ImGui.Button("Add project##navmeshSaveTo") then
+        addProject(name)
+        target = navmeshDocument.root
+    end
+    ImGui.EndDisabled()
+
+    if target then
+        ImGui.CloseCurrentPopup()
+        editor.spawnedUI.saveRootGroup(target)
+    end
+    ImGui.EndPopup()
+end
+
 ---The project, and what World Builder's other tabs have at their top.
 local function drawTop()
     local editing = navmeshEditor.editing ~= nil
     local root = navmeshDocument.root
+    local isLoose = root == navmeshDocument.loose
     local spacing = ImGui.GetStyle().ItemSpacing.x
 
     ImGui.BeginDisabled(editing)
     ImGui.SetNextItemWidth(200 * style.viewSize)
-    ImGui.BeginDisabled(root == nil)
-    if ImGui.BeginCombo("##navmeshProject", root and root.name or "No project loaded") then
-        for _, project in ipairs(navmeshDocument.projects()) do
+    if ImGui.BeginCombo("##navmeshProject", root.name) then
+        local choices = { navmeshDocument.loose }
+        for _, project in ipairs(navmeshDocument.projects()) do choices[#choices + 1] = project end
+        for _, project in ipairs(choices) do
             local parts = project.navmesh and #(project.navmesh.shapes or {}) + #(project.navmesh.links or {}) or 0
             if ImGui.Selectable(string.format("%s%s##navmeshProject%s", project.name, parts > 0 and string.format("  (%d)", parts) or "", tostring(project.id)), project == root) then
                 navmeshDocument.select(project)
@@ -126,8 +173,7 @@ local function drawTop()
         end
         ImGui.EndCombo()
     end
-    ImGui.EndDisabled()
-    style.tooltip("The loaded project whose navmesh this is. It is saved, loaded and exported with the project.", ImGuiHoveredFlags.AllowWhenDisabled)
+    style.tooltip("The loaded project this navmesh is in. It is saved, loaded and exported with the project.\nWith no project it can be drawn and tried, but not saved or exported.")
 
     -- On the same line when the window is wide enough for it.
     local needed = 340 * style.viewSize + spacing * 2 + ImGui.CalcTextSize("Add project") + ImGui.GetStyle().FramePadding.x * 2
@@ -146,14 +192,16 @@ local function drawTop()
     ImGui.EndDisabled()
 
     style.pushButtonNoBG(true)
-    ImGui.BeginDisabled(root == nil)
-    local icon, color, tooltip = IconGlyphs.ContentSaveOutline, nil, ""
-    if root then icon, color, tooltip = root:getSaveButton() end
+    local icon, color, tooltip = IconGlyphs.ContentSaveOutline, nil, "Put this navmesh in a project, to save it"
+    if not isLoose then icon, color, tooltip = root:getSaveButton() end
+    ImGui.BeginDisabled(editing or (isLoose and not root.navmesh))
     if color then ImGui.PushStyleColor(ImGuiCol.Text, color[1], color[2], color[3], color[4] or 1) end
-    if ImGui.Button(icon .. "##navmeshSave") then editor.spawnedUI.saveRootGroup(root) end
+    if ImGui.Button(icon .. "##navmeshSave") then
+        if isLoose then navmeshEditor.askProject = true else editor.spawnedUI.saveRootGroup(root) end
+    end
     if color then ImGui.PopStyleColor() end
-    style.tooltip(tooltip .. "\nCTRL-S saves every project")
     ImGui.EndDisabled()
+    style.tooltip(tooltip .. "\nCTRL-S saves every project", ImGuiHoveredFlags.AllowWhenDisabled)
     style.pushButtonNoBG(false)
     ImGui.SameLine()
 
@@ -480,13 +528,9 @@ navmeshEditor.onBuilt = viewer.refresh
 function navmeshUI.draw()
     navmeshEditor.tabShown()
     drawTop()
+    drawProjectPopup()
     ImGui.Separator()
     ImGui.Spacing()
-    if not navmeshDocument.root then
-        navmeshEditor.setTool(navmeshEditor.tools.select)
-        style.styledTextWrapped("Navmesh belongs to a project. Load one in the Projects tab, or add a new one above.", style.regularColor)
-        return
-    end
     drawTools()
     drawIssues()
     drawLegend()
