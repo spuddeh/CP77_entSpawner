@@ -1,15 +1,9 @@
 ---What the Navmesh tab works on: the navmesh of one loaded project. It lives in the project's root
 ---group (see `navmeshData`), so it is saved, loaded and unloaded with everything else in it.
 
-local config = require("modules/utils/core/config")
 local saveState = require("modules/utils/project/saveState")
-local navmeshData = require("modules/utils/navmesh/navmeshData")
-local navmeshDocument = {}
 
--- Navmesh files from before projects carried it.
-local FOLDER = "data/navmesh/"
--- The game's tiles are kept in that folder too, under this.
-local TILE_PREFIX = "tile_"
+local navmeshDocument = {}
 
 ---@class navmeshShape
 ---@field kind string "floor" or "cut".
@@ -181,34 +175,6 @@ end
 ---Marks a change that is no step of its own to undo, such as a group folded away.
 function navmeshDocument.keep()
     store()
-end
-
----Names of the navmesh files from before projects carried their navmesh.
----@return string[]
-function navmeshDocument.files()
-    local names = {}
-    for _, file in pairs(dir(FOLDER)) do
-        local name = type(file.name) == "string" and file.name:match("^(.+)%.json$")
-        if name and name:sub(1, #TILE_PREFIX) ~= TILE_PREFIX then names[#names + 1] = name end
-    end
-    table.sort(names)
-    return names
-end
-
----Adds one of those files to the project. The file stays.
----@param name string
-function navmeshDocument.addFile(name)
-    local root = navmeshDocument.root
-    local from = config.loadFile(FOLDER .. name .. ".json")
-    if not root or type(from) ~= "table" then return end
-
-    store()
-    navmeshData.merge(root, from)
-    data, stored = root.navmesh, true
-    moves = root.navmeshMoves or 0
-    navmeshDocument.shapes, navmeshDocument.links = data.shapes, data.links
-    navmeshDocument.groups, navmeshDocument.rejected = data.groups, data.rejected
-    navmeshDocument.touch()
 end
 
 ---@class navmeshItem

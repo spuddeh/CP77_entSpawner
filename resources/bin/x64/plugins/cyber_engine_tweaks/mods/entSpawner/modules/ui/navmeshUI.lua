@@ -21,8 +21,6 @@ local navmeshUI = {}
 local surfaceLabels, surfaceAreaIds = navmeshSettingsUI.newSurfaceLabels, navmeshSettingsUI.newSurfaceAreaIds
 
 local newName = ""
--- Names of navmesh files from before projects carried it, nil until they are looked for.
-local files = nil
 
 ---Makes an empty project to draw navmesh for.
 local function addProject(name)
@@ -145,18 +143,6 @@ local function drawTop()
     end
     ImGui.EndDisabled()
     style.tooltip("Make an empty project. It is in the Spawned tab too, and everything else can be added to it there.", ImGuiHoveredFlags.AllowWhenDisabled)
-
-    if files == nil then files = navmeshDocument.files() end
-    if root and #files > 0 then
-        ImGui.SetNextItemWidth(200 * style.viewSize)
-        if ImGui.BeginCombo("##navmeshFiles", "Add old navmesh file...") then
-            for _, name in ipairs(files) do
-                if ImGui.Selectable(name) then navmeshDocument.addFile(name) end
-            end
-            ImGui.EndCombo()
-        end
-        style.tooltip("Add a navmesh file from before projects carried their navmesh. The file stays where it is.")
-    end
     ImGui.EndDisabled()
 
     style.pushButtonNoBG(true)
