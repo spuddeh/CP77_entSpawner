@@ -138,7 +138,7 @@ end
 local function drawToolStatus(tool)
     local tools = navmeshEditor.tools
 
-    if (tool == tools.door or tool == tools.ladder) and navmeshEditor.toolStatus ~= "" then
+    if (tool == tools.door or tool == tools.ladder or tool == tools.climb or tool == tools.vault) and navmeshEditor.toolStatus ~= "" then
         style.styledTextWrapped(navmeshEditor.toolStatus, style.regularColor)
     elseif tool == tools.walk then
         local picked = toggleRow({
@@ -426,6 +426,7 @@ navmeshUI.suggest = navmeshSuggest
 navmeshUI.viewer = viewer
 navmeshUI.builder = navmeshBuilder
 navmeshUI.walk = walkTest
+navmeshUI.jumps = require("modules/utils/navmesh/navmeshJumps")
 
 -- A build changes the live mesh, so the viewer reads it again.
 navmeshEditor.onBuilt = viewer.refresh

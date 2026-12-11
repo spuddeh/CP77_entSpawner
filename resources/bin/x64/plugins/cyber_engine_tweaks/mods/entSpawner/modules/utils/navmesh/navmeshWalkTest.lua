@@ -37,7 +37,7 @@ local DRONE_ARRIVE, DRONE_ARRIVE_HEIGHT = 1.5, 4
 local STUCK_SECONDS, STUCK_DISTANCE = 5, 0.25
 -- Covering this many metres between two samples, at this many metres a second, is the game putting
 -- the character there, not it walking or flying.
-local JUMP_DISTANCE, JUMP_SPEED = 3, 15
+local JUMP_DISTANCE, JUMP_SPEED = 2.5, 9
 -- Seconds a test may take, and seconds the NPC is given to appear.
 local TIMEOUT, SPAWN_TIMEOUT = 90, 15
 -- A door within this many metres of the NPC is one it is passing.
