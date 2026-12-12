@@ -16,26 +16,25 @@ function navmeshData.onlyChanges(shape)
     return shape.onlyChange == true and shape.repaint == true and shape.kind == "floor" and shape.surface ~= 16
 end
 
----What a floor does where there is floor already: it joins up with it, takes its place, or adds nothing and
----only gives it a surface. `navmeshData.existingOf` and `setExisting` count from 0.
-navmeshData.existingLabels = { "Merge", "Replace and fill", "Surface only" }
+---What a floor does with floor already there, and with places that have none. `navmeshData.existingOf` and `setExisting` count from 0.
+navmeshData.existingLabels = { "Fill gaps", "Replace and fill", "Replace only" }
 navmeshData.existingTooltips = {
-    "Fills in where there is no floor, and joins up with the floor already there, which keeps its own surface.",
+    "Places with no floor are filled in and joined to the floor beside them. Floor already there keeps its surface.",
     "Floor already there gets this surface, and places with no floor are filled in.",
-    "Adds no floor. Floor already there gets this surface."
+    "Floor already there gets this surface. Places with no floor stay empty."
 }
-navmeshData.SURFACE_ONLY = 2
+navmeshData.REPLACE_ONLY = 2
 
 ---@param shape table
 ---@return integer
 function navmeshData.existingOf(shape)
-    return not shape.repaint and 0 or shape.onlyChange and navmeshData.SURFACE_ONLY or 1
+    return not shape.repaint and 0 or shape.onlyChange and navmeshData.REPLACE_ONLY or 1
 end
 
 ---@param shape table
 ---@param existing integer
 function navmeshData.setExisting(shape, existing)
-    shape.repaint, shape.onlyChange = existing > 0, existing == navmeshData.SURFACE_ONLY
+    shape.repaint, shape.onlyChange = existing > 0, existing == navmeshData.REPLACE_ONLY
 end
 
 ---The elements a group's list of navmesh stands for. Projects saved by early versions have one.
