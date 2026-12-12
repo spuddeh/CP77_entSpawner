@@ -429,8 +429,7 @@ function navmeshEditor.commitPending()
     if kind == "cut" then
         document.shapes[index].gameTile = true
     else
-        document.shapes[index].repaint = settings.navmeshNewRepaint
-        document.shapes[index].onlyChange = settings.navmeshNewOnlyChange
+        navmeshData.setExisting(document.shapes[index], settings.navmeshNewExisting)
     end
     navmeshEditor.pending = {}
 end
