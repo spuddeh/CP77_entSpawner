@@ -217,7 +217,7 @@ local function drawSurfaces()
             settings.save()
         end
 
-        if settings.navmeshNewExisting == navmeshData.SURFACE_ONLY then
+        if settings.navmeshNewExisting == navmeshData.REPLACE_ONLY then
             if settings.navmeshFloorSurface == 0 then
                 style.styledTextWrapped("Pick a surface above. Match only gives floor the surface most of it has already.", style.warnColor)
             end
