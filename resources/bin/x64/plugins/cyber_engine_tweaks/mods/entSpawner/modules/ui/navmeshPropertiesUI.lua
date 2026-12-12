@@ -3,12 +3,14 @@
 local style = require("modules/ui/style")
 local history = require("modules/utils/project/history")
 local document = require("modules/utils/navmesh/navmeshDocument")
+local navmeshData = require("modules/utils/navmesh/navmeshData")
 local navmeshEditor = require("modules/utils/navmesh/navmeshEditor")
 local options = require("modules/ui/navmeshSettingsUI")
 
 local navmeshPropertiesUI = {}
 
 navmeshPropertiesUI.REPAINT_TOOLTIP = "On: floor already inside the outline gets this surface too, and keeps its shape.\nOff: only places with no floor are filled in."
+navmeshPropertiesUI.ONLY_CHANGE_TOOLTIP = "On: no floor is added. Only floor already inside the outline gets the surface.\nOff: places with no floor are filled in too."
 
 ---@param area integer
 ---@return string
@@ -111,14 +113,17 @@ function navmeshPropertiesUI.draw(element)
 
     local kind = element:kind()
     if kind == "floor" then
-        choice(element, element.shape, "surface", "Surface", element.shape.paint and options.paintLabels or options.surfaceLabels, options.surfaceAreaIds, "What kind of ground it is.")
-        if element.shape.paint then
-            style.mutedText("It only changes floor that is already there.")
-        elseif element.shape.surface == navmeshEditor.DRONES then
+        choice(element, element.shape, "surface", "Surface", options.surfaceLabels, options.surfaceAreaIds, "What kind of ground it is.")
+        if element.shape.surface == navmeshEditor.DRONES then
             drawHeight(element)
         else
             toggle(element, "repaint", "Change floor that is already there", navmeshPropertiesUI.REPAINT_TOOLTIP)
-            toggle(element, "shrink", "Keep a person's width from the outline", "On: the floor is pulled in by the width of a person.\nOff: NPCs can walk right up to the outline.")
+            if element.shape.repaint then
+                toggle(element, "onlyChange", "Add no new floor", navmeshPropertiesUI.ONLY_CHANGE_TOOLTIP)
+            end
+            if not navmeshData.onlyChanges(element.shape) then
+                toggle(element, "shrink", "Keep a person's width from the outline", "On: the floor is pulled in by the width of a person.\nOff: NPCs can walk right up to the outline.")
+            end
         end
     elseif kind == "cut" then
         toggle(element, "gameTile", "Cut the game's navmesh", "On: it takes away the game's own navmesh, as well as floor you drew.\nOff: it only cuts floor you drew.")
@@ -145,7 +150,7 @@ function navmeshPropertiesUI.drawGrouped(entries)
     local items, floors = {}, {}
     for _, element in ipairs(entries) do
         items[#items + 1] = { element = element, object = element.shape or element.links[1], kind = element:kind() }
-        if element:kind() == "floor" and not element.shape.paint then floors[#floors + 1] = element end
+        if element:kind() == "floor" then floors[#floors + 1] = element end
     end
 
     ImGui.BeginDisabled(navmeshEditor.editing ~= nil)

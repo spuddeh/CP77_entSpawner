@@ -8,6 +8,14 @@ local ELEMENT = "modules/classes/editor/navmeshElement"
 ---@field shapes navmeshShape[]
 ---@field links navmeshLinkData[]
 
+---Whether a shape adds no floor, and only changes the surface of floor already there.
+---@param shape table
+---@return boolean
+function navmeshData.onlyChanges(shape)
+    -- A Drones floor is in the air: it never takes floor people walk on.
+    return shape.onlyChange == true and shape.repaint == true and shape.kind == "floor" and shape.surface ~= 16
+end
+
 ---The elements a group's list of navmesh stands for. Projects saved by early versions have one.
 ---@param list table
 ---@return { name: string?, visible: boolean, navmesh: { shape: navmeshShape?, links: navmeshLinkData[]? } }[]

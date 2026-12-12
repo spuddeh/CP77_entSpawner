@@ -8,6 +8,7 @@ local editor = require("modules/utils/editor/editor")
 local overlay = require("modules/utils/navmesh/navmeshOverlay")
 local colors = require("modules/utils/navmesh/navmeshColors")
 local document = require("modules/utils/navmesh/navmeshDocument")
+local navmeshData = require("modules/utils/navmesh/navmeshData")
 local builder = require("modules/utils/navmesh/navmeshBuilder")
 local scan = require("modules/utils/navmesh/navmeshScan")
 local doors = require("modules/utils/navmesh/navmeshDoors")
@@ -26,7 +27,7 @@ local history = require("modules/utils/project/history")
 local navmeshEditor = {}
 
 ---Tools of the editor.
-navmeshEditor.tools = { select = "select", floor = "floor", cut = "cut", link = "link", scan = "scan", walk = "walk", door = "door", split = "split", stairs = "stairs", paint = "paint", unlink = "unlink", ladder = "ladder", climb = "climb", vault = "vault", check = "check" }
+navmeshEditor.tools = { select = "select", floor = "floor", cut = "cut", link = "link", scan = "scan", walk = "walk", door = "door", split = "split", stairs = "stairs", unlink = "unlink", ladder = "ladder", climb = "climb", vault = "vault", check = "check" }
 
 ---Whether the viewport belongs to the navmesh editor.
 navmeshEditor.enabled = false
@@ -140,8 +141,6 @@ navmeshEditor.toolList = {
       hint = "Click the corners of a floor, or drag a rectangle. Right click undoes the last corner. Enter, or a click on the first corner, finishes. Hold CTRL to snap to corners and edges." },
     { id = "stairs", icon = "Stairs", label = "Stairs",
       hint = "Click the two ends of the bottom step, then the top step. It places a ramp over the steps, as the game's own stairs are. Draw one for each flight and a floor for each landing. Right click undoes the last click. Hold CTRL to snap to corners and edges." },
-    { id = "paint", icon = "FormatPaint", label = "Paint",
-      hint = "Click or drag over floor to change its surface. Where there is no floor, none is added. Right click gives up the stroke." },
     { id = "cut", icon = "ContentCut", label = "Cut-out",
       hint = "Click the corners of an area NPCs should not walk, or drag a rectangle: it is cut out of the game's navmesh and out of floor you drew. Right click undoes the last corner. Enter, or a click on the first corner, finishes. Hold CTRL to snap to corners and edges." },
     { id = "split", icon = "BoxCutter", label = "Split",
@@ -217,7 +216,6 @@ function navmeshEditor.setTool(tool)
     navmeshEditor.walkStart = nil
     navmeshEditor.firstClick = nil
     navmeshEditor.stairClicks = {}
-    navmeshEditor.stroke = nil
     rectangle = nil
     grab, hover = nil, nil
     navmeshEditor.checkAgain()
@@ -264,7 +262,7 @@ end
 ---Whether the keys of the Spawned tab are to be left alone.
 ---@return boolean
 function navmeshEditor.isBusy()
-    return navmeshEditor.editing ~= nil or #navmeshEditor.pending > 0 or rectangle ~= nil or navmeshEditor.stroke ~= nil
+    return navmeshEditor.editing ~= nil or #navmeshEditor.pending > 0 or rectangle ~= nil
         or (navmeshEditor.tool == navmeshEditor.tools.scan and scan.selected ~= nil)
 end
 
@@ -280,7 +278,7 @@ function navmeshEditor.canMerge(items)
     if #items < 2 then return false end
     for _, item in ipairs(items) do
         if not item.object.points or item.kind ~= items[1].kind then return false end
-        if (item.object.paint == true) ~= (items[1].object.paint == true) then return false end
+        if navmeshData.onlyChanges(item.object) ~= navmeshData.onlyChanges(items[1].object) then return false end
         -- A floor in the air and one on the ground are never one.
         if (item.object.surface == navmeshEditor.DRONES) ~= (items[1].object.surface == navmeshEditor.DRONES) then return false end
     end
@@ -432,6 +430,7 @@ function navmeshEditor.commitPending()
         document.shapes[index].gameTile = true
     else
         document.shapes[index].repaint = settings.navmeshNewRepaint
+        document.shapes[index].onlyChange = settings.navmeshNewOnlyChange
     end
     navmeshEditor.pending = {}
 end
@@ -826,49 +825,6 @@ local function updateStairsTool(clicked, undo)
         end
         table.insert(clicks, navmeshEditor.cursor)
         navmeshEditor.toolStatus = #clicks == 1 and "Now click the other end of the bottom step." or "Now click the top step."
-    end
-end
-
----Where the Paint tool's brush has gone since the button went down, nil while it is up.
----@type table[]?
-navmeshEditor.stroke = nil
-
--- A jump of the cursor further up or down than this (metres) is onto something else.
-local STROKE_STEP = 1
-
----Changes the surface of the floor along a path.
----@param path table[]
-function navmeshEditor.paint(path)
-    for _, points in ipairs(polygon.stroke(path, settings.navmeshBrush)) do
-        -- The floor under the brush's edge is not at the height of its middle where the ground slopes.
-        local flat = {}
-        for _, point in ipairs(points) do
-            local n = #flat
-            flat[n + 1], flat[n + 2], flat[n + 3] = point.x, point.y, point.z
-        end
-        local heights = Game.WBNavHeights(flat, 0)
-        for index, point in ipairs(points) do
-            local height = heights[index * 2 - 1]
-            if height and math.abs(height - point.z) <= settings.navmeshBrush + 0.5 then point.z = height end
-        end
-        local shape = document.shapes[document.addShape("floor", points, settings.navmeshPaintSurface, false)]
-        shape.repaint, shape.paint = true, true
-    end
-end
-
-local function updatePaintTool(clicked, undo)
-    local stroke, cursor = navmeshEditor.stroke, navmeshEditor.cursor
-    if undo or ImGui.IsKeyPressed(ImGuiKey.Escape, false) then
-        navmeshEditor.stroke = nil
-    elseif clicked and cursor then
-        navmeshEditor.stroke = { cursor }
-    elseif stroke and not ImGui.IsMouseDown(ImGuiMouseButton.Left) then
-        navmeshEditor.stroke = nil
-        navmeshEditor.paint(stroke)
-    elseif stroke and cursor then
-        local last = stroke[#stroke]
-        local far = math.sqrt((cursor.x - last.x) ^ 2 + (cursor.y - last.y) ^ 2)
-        if far >= math.max(0.2, settings.navmeshBrush * 0.3) and math.abs(cursor.z - last.z) <= STROKE_STEP + far then stroke[#stroke + 1] = cursor end
     end
 end
 
@@ -1425,7 +1381,7 @@ local function update()
     local clicked = free and ImGui.IsMouseClicked(ImGuiMouseButton.Left)
     local undo = free and ImGui.IsMouseClicked(ImGuiMouseButton.Right)
 
-    if not hovered and not grab and not rectangle and not navmeshEditor.turning and not navmeshEditor.stroke then
+    if not hovered and not grab and not rectangle and not navmeshEditor.turning then
         hover = nil
         return
     end
@@ -1446,8 +1402,6 @@ local function update()
         updateSplitTool(clicked, undo)
     elseif navmeshEditor.tool == navmeshEditor.tools.stairs then
         updateStairsTool(clicked, undo)
-    elseif navmeshEditor.tool == navmeshEditor.tools.paint then
-        updatePaintTool(clicked, undo)
     elseif navmeshEditor.tool == navmeshEditor.tools.unlink then
         if clicked and navmeshEditor.cursor then navmeshEditor.removeLink(navmeshEditor.cursor) end
     elseif TWO_CLICKS[navmeshEditor.tool] then
@@ -1599,7 +1553,7 @@ local function drawDocument(pen, onlyMarked)
                 if item.kind == "floor" then
                     local centre = middle(points)
                     if (centre.x - here.x) ^ 2 + (centre.y - here.y) ^ 2 <= LABEL_RANGE * LABEL_RANGE then
-                        pen.label(centre.x, centre.y, centre.z, (part.paint and "Paint: " or "New: ") .. (navmeshEditor.surfaceName(part.surface)), isSelected and SELECTED_COLOR or rgb)
+                        pen.label(centre.x, centre.y, centre.z, (navmeshData.onlyChanges(part) and "Change to: " or "New: ") .. (navmeshEditor.surfaceName(part.surface)), isSelected and SELECTED_COLOR or rgb)
                     end
                     rgb = colors.surface(part.surface)
                 end
@@ -1713,7 +1667,7 @@ local function drawPosts(pen, ground, corners)
     end
 end
 
----What the Stairs, Paint and Remove link tools are about to do.
+---What the Stairs and Remove link tools are about to do.
 local function drawToolPreview(ctx, pen)
     local cursor, tool, tools = navmeshEditor.cursor, navmeshEditor.tool, navmeshEditor.tools
 
@@ -1728,14 +1682,6 @@ local function drawToolPreview(ctx, pen)
             local rise = math.abs(corners[3].z - (corners[1].z + corners[2].z) / 2)
             overlay.badge(ctx, cursor.x, cursor.y, cursor.z, string.format("%.1f m up, %.0f deg", rise, math.deg(math.atan2(rise, run))), PENDING_COLOR, BADGE_TEXT_COLOR, 1)
         end
-    elseif tool == tools.paint then
-        local rgb = colors.surface(settings.navmeshPaintSurface)
-        local function ring(point, alpha, width)
-            local points = polygon.stroke({ point }, settings.navmeshBrush)[1]
-            overlay.lines(ctx, outline(points, true), rgb, alpha, width)
-        end
-        for _, point in ipairs(navmeshEditor.stroke or {}) do ring(point, 110, 1) end
-        if cursor then ring(cursor, 255, 2) end
     elseif tool == tools.unlink then
         local now = os.clock()
         if not cursor then
@@ -1891,7 +1837,7 @@ local function frame(overlayOpen)
         update()
     else
         navmeshEditor.cursor, navmeshEditor.snapped = nil, nil
-        grab, hover, rectangle, navmeshEditor.stroke = nil, nil, nil, nil
+        grab, hover, rectangle = nil, nil, nil
         if navmeshEditor.turning then navmeshEditor.endTurn(false) end
     end
 

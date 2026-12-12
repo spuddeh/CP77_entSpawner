@@ -2,6 +2,7 @@
 ---that did not come out, links that end nowhere, and cut-outs that close a place off.
 
 local document = require("modules/utils/navmesh/navmeshDocument")
+local navmeshData = require("modules/utils/navmesh/navmeshData")
 local builder = require("modules/utils/navmesh/navmeshBuilder")
 local polygon = require("modules/utils/navmesh/navmeshPolygon")
 
@@ -194,7 +195,7 @@ function navmeshCheck.run(linkIssues)
             far = far + 1
         elseif (object.points or object.removed) and said[object] then
             add(item, said[object])
-        elseif object.paint or object.removed then
+        elseif object.points and navmeshData.onlyChanges(object) or object.removed then
             -- Nothing more to ask of it.
         elseif item.kind == "floor" and object.surface ~= DRONES then
             local points, width, cutOut = inside(object.points, cuts)
