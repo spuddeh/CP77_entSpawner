@@ -61,6 +61,14 @@ target_include_directories(WorldBuilderNavmesh PRIVATE "${RED4EXT_SDK_DIR}/inclu
 target_link_libraries(WorldBuilderNavmesh PRIVATE navtile)
 target_compile_definitions(WorldBuilderNavmesh PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS)
 
+# A PDB for reading crash reports. /DEBUG turns off the linker's size options unless they are asked for, and
+# /PDBALTPATH keeps the build machine's folders out of the DLL. Keep the PDB of every build that is handed out.
+if (MSVC)
+    target_compile_options(navtile PRIVATE /Z7)
+    target_compile_options(WorldBuilderNavmesh PRIVATE /Z7)
+    target_link_options(WorldBuilderNavmesh PRIVATE /DEBUG /OPT:REF /OPT:ICF /INCREMENTAL:NO /PDBALTPATH:%_PDB%)
+endif()
+
 # RED4ext discovers plugins as red4ext/plugins/<dir>/<anything>.dll; the name is what shows up in
 # the RED4ext log, so keep it stable.
 set_target_properties(WorldBuilderNavmesh PROPERTIES
