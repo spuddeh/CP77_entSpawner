@@ -11,17 +11,21 @@
 // request more or fewer crashes the game.
 //
 // A frame is put together on several threads, and other mods may draw this way too. So the step is given
-// copies of what it reads, and a list of shapes of its own, and nothing that is shared is changed.
+// copies of what it reads, and a list of shapes of its own, nothing that is shared is changed, and it is run
+// past any hook on it.
 #include "Draw.hpp"
 
 #include <RED4ext/Scripting/Natives/Generated/Color.hpp>
 #include <RED4ext/Scripting/Natives/Vector4.hpp>
+
+#include <Windows.h>
 
 #include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <deque>
+#include <fstream>
 #include <map>
 #include <mutex>
 #include <string>
@@ -49,6 +53,7 @@ constexpr uint32_t kBuilderDtor = 3134196510;
 constexpr uint32_t kAddWorldText = 705305384;
 constexpr uint32_t kRegisterStage = 3460832650; // CRenderStageRegistry::RegisterStageId
 constexpr uint32_t kClearStage = 4193065760;    // RenderStageCollector::Clear(RenderStageId, SRenderStageCluster)
+constexpr uint32_t kReleaseDrawer = 2215321511; // red::SharedStorage<rend::IDebugDrawer>::~SharedStorage
 constexpr uint32_t kRenderer = 1931610229;      // GRender
 
 using Execute_t = void (*)(void *aNode, void *aContext, void *aJobs);
@@ -67,13 +72,14 @@ using RegisterStage_t = uint32_t *(*)(void *aRegistry, uint32_t *aOut, const Tex
 using ClearStage_t = void (*)(void *aCollector, uint32_t aStage, uint8_t aBucket);
 
 // Hooked: each calls the engine's own.
-Execute_t s_upscale = nullptr, s_glyph = nullptr, s_collect = nullptr;
+Execute_t s_upscale = nullptr, s_glyph = nullptr;
 using SubpixelOffset_t = void (*)(void *aCamera, float aX, float aY, uint32_t aWidth, uint32_t aHeight, uint32_t aPhase);
 SubpixelOffset_t s_subpixelOffset = nullptr;
-// Not hooked.
-Execute_t s_fragments = nullptr;
+// Not hooked, and called past any hook other mods have on them.
+Execute_t s_fragments = nullptr, s_collect = nullptr;
 RegisterStage_t s_registerStage = nullptr;
 ClearStage_t s_clearStage = nullptr;
+void (*s_releaseDrawer)(void *aSlot) = nullptr;
 void **s_renderer = nullptr;
 CreateDrawer_t s_createDrawer = nullptr;
 Settings_t s_settingsCtor = nullptr, s_settingsDtor = nullptr;
@@ -193,8 +199,8 @@ std::deque<Retired> s_retired;
 uint64_t s_frame = 0;
 alignas(16) uint8_t s_builder[kBuilderSize];
 
-// While this thread runs the debug step, and while it runs it for shapes.
-thread_local bool t_ours = false, t_keepOffset = false;
+// While this thread runs the debug step for shapes.
+thread_local bool t_keepOffset = false;
 // A drawer is kept this many frames after its last, for the graphics card to finish with it.
 constexpr uint64_t kKeepFrames = 8;
 
@@ -404,12 +410,22 @@ public:
     m_camera.resize(kCameraSize / sizeof(Block));
     std::memcpy(m_camera.data(), camera, kCameraSize);
     PointerAt(m_context, kContextCamera) = Camera();
+    // The slot is a drawer and its reference count, and the copy holds no reference. Another mod can put a drawer of
+    // its own in the slot during the step, which releases what was there: a count left here would be released once
+    // too often.
+    std::memset(Camera() + kCameraDrawer, 0, 2 * sizeof(void *));
     if (aKind == kShapes) {
       *reinterpret_cast<uint64_t *>(Camera() + kCameraFeatures) &= ~kUpscaled;
     }
   }
   // What the step bound, for the step it is in to let go of.
-  ~Copy() { std::memcpy(m_from + kContextBound, m_context + kContextBound, kContextSize - kContextBound); }
+  ~Copy() {
+    std::memcpy(m_from + kContextBound, m_context + kContextBound, kContextSize - kContextBound);
+    // A drawer another mod left in the slot came with a reference, which goes with the copy.
+    if (!m_camera.empty() && PointerAt(Camera(), kCameraDrawer + sizeof(void *))) {
+      s_releaseDrawer(Camera() + kCameraDrawer);
+    }
+  }
   Copy(const Copy &) = delete;
   Copy &operator=(const Copy &) = delete;
 
@@ -528,6 +544,57 @@ void CollectText(Copy &aCopy, void *aJobs) {
   s_retired.push_back({drawer, s_frame});
 }
 
+// The first instructions of the two steps, which hold no addresses, so a copy of them runs anywhere.
+constexpr size_t kStart = 22;
+constexpr uint8_t kFragmentsStart[kStart] = {0x48, 0x8B, 0xC4, 0x48, 0x89, 0x58, 0x10, 0x48, 0x89, 0x48, 0x08,
+                                             0x55, 0x56, 0x57, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57};
+constexpr uint8_t kCollectStart[kStart] = {0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x74, 0x24, 0x18, 0x55,
+                                           0x57, 0x41, 0x56, 0x48, 0x8D, 0xAC, 0x24, 0xD0, 0xFC, 0xFF, 0xFF};
+
+// Whether the game's exe, as it is on disk, has these bytes at an address. In memory another mod can have changed them.
+bool OnDisk(const uint8_t *aAddress, const uint8_t (&aBytes)[kStart]) {
+  const auto *base = reinterpret_cast<const uint8_t *>(GetModuleHandleW(nullptr));
+  const auto *headers = reinterpret_cast<const IMAGE_NT_HEADERS64 *>(base + reinterpret_cast<const IMAGE_DOS_HEADER *>(base)->e_lfanew);
+  const auto rva = static_cast<uint32_t>(aAddress - base);
+  const IMAGE_SECTION_HEADER *section = IMAGE_FIRST_SECTION(headers);
+  for (int n = 0; n < headers->FileHeader.NumberOfSections; ++n, ++section) {
+    if (rva < section->VirtualAddress || rva + kStart > section->VirtualAddress + section->SizeOfRawData) {
+      continue;
+    }
+    wchar_t path[MAX_PATH]{};
+    GetModuleFileNameW(nullptr, path, MAX_PATH);
+    std::ifstream exe(path, std::ios::binary);
+    uint8_t found[kStart]{};
+    exe.seekg(section->PointerToRawData + (rva - section->VirtualAddress));
+    exe.read(reinterpret_cast<char *>(found), kStart);
+    return exe && !std::memcmp(found, aBytes, kStart);
+  }
+  return false;
+}
+
+// A way into one of the engine's functions that no mod's hook on it is on: its first instructions, then a jump to the
+// rest. A hook replaces only those first ones. So what other mods do when the step runs stays out of the runs made
+// here. The function itself when the game's build has another start.
+Execute_t Unhooked(Execute_t aFunction, const uint8_t (&aStart)[kStart]) {
+  auto *address = reinterpret_cast<uint8_t *>(aFunction);
+  if (!address || !OnDisk(address, aStart)) {
+    return aFunction;
+  }
+  constexpr uint8_t kJump[] = {0xFF, 0x25, 0, 0, 0, 0}; // to the address that follows
+  const uint8_t *rest = address + kStart;
+  auto *code = static_cast<uint8_t *>(VirtualAlloc(nullptr, kStart + sizeof(kJump) + sizeof(rest), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+  if (!code) {
+    return aFunction;
+  }
+  std::memcpy(code, aStart, kStart);
+  std::memcpy(code + kStart, kJump, sizeof(kJump));
+  std::memcpy(code + kStart + sizeof(kJump), &rest, sizeof(rest));
+  DWORD before;
+  VirtualProtect(code, kStart, PAGE_EXECUTE_READ, &before);
+  FlushInstructionCache(GetCurrentProcess(), code, kStart + sizeof(kJump) + sizeof(rest));
+  return reinterpret_cast<Execute_t>(code);
+}
+
 bool Draws(const void *aContext) { return (static_cast<const uint8_t *>(aContext)[kContextFlags] & kDraws) != 0; }
 
 // Runs the engine's debug step inside another step. For shapes the camera keeps its offset for the frame,
@@ -535,23 +602,14 @@ bool Draws(const void *aContext) { return (static_cast<const uint8_t *>(aContext
 void RunStep(int32_t aKind, Copy &aCopy, void *aJobs) {
   Node node;
   node.kind = aKind;
-  t_ours = true;
   t_keepOffset = aKind == kShapes;
   s_fragments(&node, aCopy.Context(), aJobs);
   t_keepOffset = false;
-  t_ours = false;
 }
 
 void OnSubpixelOffset(void *aCamera, float aX, float aY, uint32_t aWidth, uint32_t aHeight, uint32_t aPhase) {
   if (!t_keepOffset) {
     s_subpixelOffset(aCamera, aX, aY, aWidth, aHeight, aPhase);
-  }
-}
-
-// Other mods that draw collect their shapes in the debug step. In a run of ours they wait for their own.
-void OnCollect(void *aNode, void *aContext, void *aJobs) {
-  if (!t_ours) {
-    s_collect(aNode, aContext, aJobs);
   }
 }
 
@@ -740,16 +798,18 @@ bool Load(const RED4ext::v1::Sdk *aSdk, RED4ext::v1::PluginHandle aHandle) {
   s_handle = aHandle;
   const auto find = [](uint32_t aHash) { return RED4ext::UniversalRelocBase::Resolve(aHash); };
   s_fragments = reinterpret_cast<Execute_t>(find(kFragmentsExecute));
+  s_collect = reinterpret_cast<Execute_t>(find(kCollectExecute));
   s_registerStage = reinterpret_cast<RegisterStage_t>(find(kRegisterStage));
   s_clearStage = reinterpret_cast<ClearStage_t>(find(kClearStage));
   s_renderer = reinterpret_cast<void **>(find(kRenderer));
+  s_releaseDrawer = reinterpret_cast<void (*)(void *)>(find(kReleaseDrawer));
   s_createDrawer = reinterpret_cast<CreateDrawer_t>(find(kCreateDrawer));
   s_settingsCtor = reinterpret_cast<Settings_t>(find(kSettingsCtor));
   s_settingsDtor = reinterpret_cast<Settings_t>(find(kSettingsDtor));
   s_builderCtor = reinterpret_cast<BuilderCtor_t>(find(kBuilderCtor));
   s_builderDtor = reinterpret_cast<BuilderDtor_t>(find(kBuilderDtor));
   s_addWorldText = reinterpret_cast<AddWorldText_t>(find(kAddWorldText));
-  if (!s_fragments || !s_registerStage || !s_clearStage || !s_renderer || !s_createDrawer || !s_settingsCtor || !s_settingsDtor || !s_builderCtor || !s_builderDtor || !s_addWorldText) {
+  if (!s_fragments || !s_collect || !s_registerStage || !s_clearStage || !s_renderer || !s_releaseDrawer || !s_createDrawer || !s_settingsCtor || !s_settingsDtor || !s_builderCtor || !s_builderDtor || !s_addWorldText) {
     aSdk->logger->Warn(aHandle, "a drawing address is missing, so shapes are drawn flat on the screen");
     return false;
   }
@@ -759,12 +819,13 @@ bool Load(const RED4ext::v1::Sdk *aSdk, RED4ext::v1::PluginHandle aHandle) {
     void *detour;
     void **original;
   };
-  const Hook hooks[] = {{kCollectExecute, reinterpret_cast<void *>(&OnCollect), reinterpret_cast<void **>(&s_collect)},
-                        {kUpscaleExecute, reinterpret_cast<void *>(&OnUpscale), reinterpret_cast<void **>(&s_upscale)},
+  const Hook hooks[] = {{kUpscaleExecute, reinterpret_cast<void *>(&OnUpscale), reinterpret_cast<void **>(&s_upscale)},
                         {kSubpixelOffset, reinterpret_cast<void *>(&OnSubpixelOffset), reinterpret_cast<void **>(&s_subpixelOffset)},
                         {kGlyphExecute, reinterpret_cast<void *>(&OnGlyph), reinterpret_cast<void **>(&s_glyph)}};
-  uintptr_t done[4]{};
-  for (size_t n = 0; n < 4; ++n) {
+  s_fragments = Unhooked(s_fragments, kFragmentsStart);
+  s_collect = Unhooked(s_collect, kCollectStart);
+  uintptr_t done[3]{};
+  for (size_t n = 0; n < 3; ++n) {
     const uintptr_t address = find(hooks[n].hash);
     if (!address || !aSdk->hooking->Attach(aHandle, reinterpret_cast<void *>(address), hooks[n].detour, hooks[n].original)) {
       aSdk->logger->Warn(aHandle, "a drawing step could not be hooked, so shapes are drawn flat on the screen");
