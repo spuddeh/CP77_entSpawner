@@ -2,6 +2,7 @@
 
 local editor = require("modules/utils/editor/editor")
 local document = require("modules/utils/navmesh/navmeshDocument")
+local navmeshData = require("modules/utils/navmesh/navmeshData")
 local polygon = require("modules/utils/navmesh/navmeshPolygon")
 local solids = require("modules/utils/navmesh/navmeshSolids")
 local builder = require("modules/utils/navmesh/navmeshBuilder")
@@ -134,6 +135,7 @@ function navmeshObjects.tick()
         end
         local shape = document.shapes[document.addShape(kind, points, surface, kind == "cut")]
         shape.name, shape.gameTile = name, kind == "cut" or nil
+        if kind ~= "cut" then navmeshData.setExisting(shape, settings.navmeshNewExisting) end
         made[#made + 1] = shape
     end
 

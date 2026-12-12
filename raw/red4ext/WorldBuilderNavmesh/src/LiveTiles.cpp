@@ -362,6 +362,22 @@ std::string FloorGame(const std::vector<navbuild::Area> &aAreas, int aAgent, std
   navbuild::Settings settings;
   std::vector<navbuild::Area> floors;
   std::copy_if(aAreas.begin(), aAreas.end(), std::back_inserter(floors), [](const navbuild::Area &a) { return !a.paintOnly; });
+
+  // Which of them are platforms or stairs over the game's floor. The tiles are only read here.
+  std::map<std::pair<int, int>, navtile::Tile> seen;
+  for (navbuild::Area &area : floors) {
+    area.raised = navbuild::IsRaised(area, [&](const navtile::GamePoint &aPoint) {
+      const std::pair<int, int> key{static_cast<int>(std::floor(aPoint.x / navtile::kCellSize)), static_cast<int>(std::floor(aPoint.y / navtile::kCellSize))};
+      if (!seen.count(key)) {
+        navtile::Tile &copy = seen[key];
+        EditGame(key.first, key.second, aAgent, [&](navtile::Tile &aTile) {
+          copy = aTile;
+          return std::string("only read");
+        });
+      }
+      return navbuild::HeightsAt(seen[key], aPoint);
+    });
+  }
   const auto cells = navbuild::FloorsByCell(floors, settings, aIssues);
 
   // Floors that also change what is there, the last drawn first so that it wins. The whole outline

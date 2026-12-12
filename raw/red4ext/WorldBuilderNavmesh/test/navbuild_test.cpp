@@ -162,6 +162,56 @@ void CheckUse(const char *aName, const std::vector<navtile::Tile> &aTiles, doubl
   s_failed += ok ? 0 : 1;
 }
 
+// Whether one place can be walked to from another over a tile's shared edges.
+bool Reach(const navtile::Tile &aTile, const GamePoint &aFrom, const GamePoint &aTo) {
+  const auto at = [&](const GamePoint &aP) {
+    int best = -1;
+    double bestOff = 0.5;
+    for (size_t i = 0; i < aTile.polys.size(); ++i) {
+      const navtile::Poly &p = aTile.polys[i];
+      if (p.Type() == 1) {
+        continue;
+      }
+      const navtile::Vert *v[3] = {&aTile.verts[p.verts[0]], &aTile.verts[p.verts[1]], &aTile.verts[p.verts[2]]};
+      double w[3], sum = 0;
+      for (int j = 0; j < 3; ++j) {
+        const navtile::Vert *a = v[(j + 1) % 3], *b = v[(j + 2) % 3];
+        w[j] = (static_cast<double>(b->x) - a->x) * (static_cast<double>(aP.y) - a->y) - (static_cast<double>(b->y) - a->y) * (static_cast<double>(aP.x) - a->x);
+        sum += w[j];
+      }
+      if (sum == 0 || w[0] / sum < 0 || w[1] / sum < 0 || w[2] / sum < 0) {
+        continue;
+      }
+      const double off = std::fabs((w[0] * v[0]->up + w[1] * v[1]->up + w[2] * v[2]->up) / sum - aP.z);
+      if (off < bestOff) {
+        best = static_cast<int>(i), bestOff = off;
+      }
+    }
+    return best;
+  };
+  const int from = at(aFrom), to = at(aTo);
+  if (from < 0 || to < 0) {
+    return false;
+  }
+  std::vector<int> open{from};
+  std::vector<bool> seen(aTile.polys.size(), false);
+  seen[static_cast<size_t>(from)] = true;
+  while (!open.empty()) {
+    const int now = open.back();
+    open.pop_back();
+    if (now == to) {
+      return true;
+    }
+    for (const uint16_t next : aTile.polys[static_cast<size_t>(now)].neis) {
+      if (next != 0 && (next & 0x8000) == 0 && !seen[static_cast<size_t>(next - 1)]) {
+        seen[static_cast<size_t>(next - 1)] = true;
+        open.push_back(next - 1);
+      }
+    }
+  }
+  return false;
+}
+
 Area Rect(const char *aName, float aX0, float aY0, float aX1, float aY1, float aZ, bool aShrink = false, bool aCut = false) {
   Area a;
   a.name = aName;
@@ -263,6 +313,106 @@ int main() {
     bow.name = "bow tie";
     bow.corners = {{5, 5, 10}, {15, 15, 10}, {15, 5, 10}, {5, 15, 10}};
     Check("outline crossing itself", navbuild::Build({bow}, {}, settings), 0, 0, 0, 1);
+  }
+  {
+    // Platforms and stairs over the game's ground. Raised is worked out from the tile, as the plugin does.
+    const auto over = [&](const char *aName, std::vector<Area> aDrawn, double aGround, double aNew, const GamePoint &aFrom, const GamePoint &aTo, bool aJoined,
+                          std::vector<Area> aUnder = {}) {
+      if (aUnder.empty()) {
+        aUnder = {Rect("ground", 0, 0, 32.4F, 32.4F, 6.3F)};
+      }
+      std::vector<navtile::Tile> tiles = navbuild::Build(aUnder, {}, settings).tiles;
+      const size_t before = tiles[0].polys.size();
+      for (Area &a : aDrawn) {
+        a.raised = navbuild::IsRaised(a, [&](const GamePoint &p) {
+          std::vector<double> heights;
+          for (const navtile::Tile &tile : tiles) {
+            for (const double height : navbuild::HeightsAt(tile, p)) {
+              heights.push_back(height);
+            }
+          }
+          return heights;
+        });
+      }
+      std::vector<std::string> issues;
+      double added = 0;
+      const auto byCell = navbuild::FloorsByCell(aDrawn, settings, issues);
+      std::string why;
+      for (navtile::Tile &tile : tiles) {
+        const auto here = byCell.find({tile.header.x, tile.header.y});
+        double some = 0;
+        if (here != byCell.end()) {
+          why = navbuild::MergeFloor(tile, here->second, settings, some);
+        }
+        added += some;
+      }
+      const double all = ByUse(tiles).ground;
+      bool joined = false;
+      for (const navtile::Tile &tile : tiles) {
+        joined = joined || Reach(tile, aFrom, aTo);
+      }
+      const bool ok = std::fabs(added - aNew) < 0.1 && std::fabs(all - aGround - aNew) < 0.15 && joined == aJoined && tiles[0].polys.size() < before + 60;
+      std::printf("%s %-34s new %.2f (want %.2f)  old left %.2f (want %.2f)  way up %s  polygons %zu to %zu %s\n", ok ? "ok  " : "FAIL", aName, added, aNew,
+                  all - added, aGround, joined ? "yes" : "no", before, tiles[0].polys.size(), why.c_str());
+      s_failed += ok ? 0 : 1;
+    };
+    const double whole = 32.4 * 32.4;
+    const auto ramp = [](float aX0, float aX1, float aY0, float aY1, float aLow, float aHigh) {
+      Area a;
+      a.name = "stairs";
+      a.shrinkEdges = false;
+      a.areaId = 15;
+      a.corners = {{aX0, aY0, aLow}, {aX1, aY0, aLow}, {aX1, aY1, aHigh}, {aX0, aY1, aHigh}};
+      return a;
+    };
+    const GamePoint out{20, 5, 6.3F};
+    over("platform 0.87 m up alone", {Rect("platform", 10, 12, 13, 15, 7.17F)}, whole - 9, 9, out, {11.5F, 13.5F, 7.17F}, false);
+    // Where the ramp is under 0.3 m up the ground stays and the two join there: 0.46 m of its 2 m.
+    const double low = 2 * (0.3 + 0.16) / (1.03 / 2);
+    over("platform with stairs to it", {ramp(10, 12, 10, 12, 6.14F, 7.17F), Rect("platform", 10, 12, 13, 15, 7.17F)}, whole - 9 - (4 - low), 9 + 4 - low, out,
+         {11.5F, 13.5F, 7.17F}, true);
+    over("the same, drawn the other way", {Rect("platform", 10, 12, 13, 15, 7.17F), ramp(10, 12, 10, 12, 6.14F, 7.17F)}, whole - 9 - (4 - low), 9 + 4 - low,
+         out, {11.5F, 13.5F, 7.17F}, true);
+    // Tall stairs: a person fits under the part more than 1.8 m up, so the ground there stays.
+    over("stairs to a floor 4 m up", {ramp(10, 12, 10, 18, 6.3F, 10.3F), Rect("up", 10, 18, 13, 21, 10.3F)}, whole - 2 * (1.8 - 0.3) / 0.5, 9 + 16 - 2 * 0.3 / 0.5,
+         out, {11.5F, 19.5F, 10.3F}, true);
+    over("floor drawn on the ground", {Rect("flat", 10, 12, 13, 15, 6.14F)}, whole, 0, out, {11.5F, 13.5F, 6.3F}, true);
+    {
+      // A flat floor with its corners on the ground, over a dip half a metre deep: it is the ground, not over it.
+      std::vector<Area> dip = {Rect("a", 0, 0, 32.4F, 12, 6.3F), ramp(0, 32.4F, 12, 13, 6.3F, 5.8F), Rect("c", 0, 13, 32.4F, 14, 5.8F), ramp(0, 32.4F, 14, 15, 5.8F, 6.3F),
+                               Rect("e", 0, 15, 32.4F, 32.4F, 6.3F)};
+      over("flat floor over a dip", {Rect("flat", 10, 11, 13, 16, 6.3F)}, whole, 0, out, {11.5F, 13.5F, 5.8F}, true, dip);
+    }
+    {
+      // As placed in World Builder, turned and far from the middle of the world.
+      const auto shape = [](uint8_t aSurface, std::vector<GamePoint> aCorners) {
+        Area a;
+        a.name = "turned";
+        a.shrinkEdges = false;
+        a.areaId = aSurface;
+        a.corners = std::move(aCorners);
+        return a;
+      };
+      // The platform lies over the line between two cells.
+      const float x0 = -214 * 32.4F, y0 = 130 * 32.4F;
+      over("turned platform and stairs",
+           {shape(15, {{-6929.24F, 4218.88F, 6.14F}, {-6930.29F, 4220.17F, 6.14F}, {-6931.61F, 4219.11F, 7.17F}, {-6930.56F, 4217.81F, 7.17F}}),
+            shape(3, {{-6932.41F, 4215.58F, 7.17F}, {-6930.09F, 4217.48F, 7.17F}, {-6931.99F, 4219.81F, 7.17F}, {-6934.31F, 4217.91F, 7.17F}})},
+           2 * whole - 10.33, 10.33, {-6927, 4222, 6.3F}, {-6932.2F, 4217.7F, 7.17F}, true,
+           {Rect("ground", x0, y0, x0 + 32.4F, y0 + 32.4F, 6.3F), Rect("ground beside", x0 - 32.4F, y0, x0, y0 + 32.4F, 6.3F)});
+    }
+    // Drawn floors treat each other the same way: the platform stays up, and the ground under it goes.
+    for (const bool first : {true, false}) {
+      const Area ground = Rect("g", 5, 5, 15, 15, 10), platform = Rect("p", 8, 8, 10, 10, 10.9F);
+      const navbuild::Result r = navbuild::Build(first ? std::vector<Area>{platform, ground} : std::vector<Area>{ground, platform}, {}, settings);
+      double up = 0, down = 0;
+      for (const Flat &t : Triangles(r)) {
+        (t.z[0] + t.z[1] + t.z[2] > 3 * 10.45 ? up : down) += AreaOf(t);
+      }
+      const bool ok = std::fabs(up - 4) < 0.05 && std::fabs(down - 96) < 0.05;
+      std::printf("%s drawn platform over drawn ground, %s: up %.2f (want 4) ground %.2f (want 96)\n", ok ? "ok  " : "FAIL", first ? "first" : "last", up, down);
+      s_failed += ok ? 0 : 1;
+    }
   }
   {
     // A drone floor half a metre over ground people walk: each keeps all of its own.
