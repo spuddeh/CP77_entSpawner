@@ -1056,6 +1056,9 @@ std::map<std::pair<int, int>, Cell> MakeCells(const std::vector<Area> &aAreas, c
       take(cut.tri, cut.plane);
     }
     for (size_t e = 0; e < f; ++e) {
+      if (InAir(floors[e].areaId) != InAir(floors[f].areaId)) {
+        continue; // A low drone floor and the ground under it each keep all of their own.
+      }
       for (const auto &t : floors[e].tris) {
         take(t, floors[e].plane);
       }
@@ -1823,7 +1826,7 @@ std::string PaintTile(navtile::Tile &aTile, const std::vector<FloorTri> &aPaint,
     std::vector<const Paint *> here;
     bool changes = false;
     for (const Paint &paint : paints) {
-      if (paint.maxX < minX || paint.minX > maxX || paint.maxY < minY || paint.minY > maxY) {
+      if (paint.maxX < minX || paint.minX > maxX || paint.maxY < minY || paint.minY > maxY || InAir(paint.areaId) != InAir(p.areaAndType)) {
         continue;
       }
       Poly overlap = {tri.p[0], tri.p[1], tri.p[2]};
