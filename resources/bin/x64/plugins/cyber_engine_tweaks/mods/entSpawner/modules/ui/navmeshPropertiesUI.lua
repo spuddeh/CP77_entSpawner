@@ -9,9 +9,6 @@ local options = require("modules/ui/navmeshSettingsUI")
 
 local navmeshPropertiesUI = {}
 
-navmeshPropertiesUI.REPAINT_TOOLTIP = "On: floor already inside the outline gets this surface too, and keeps its shape.\nOff: only places with no floor are filled in."
-navmeshPropertiesUI.ONLY_CHANGE_TOOLTIP = "On: no floor is added. Only floor already inside the outline gets the surface.\nOff: places with no floor are filled in too."
-
 ---@param area integer
 ---@return string
 function navmeshEditor.surfaceName(area)
@@ -117,10 +114,13 @@ function navmeshPropertiesUI.draw(element)
         if element.shape.surface == navmeshEditor.DRONES then
             drawHeight(element)
         else
-            toggle(element, "repaint", "Change floor that is already there", navmeshPropertiesUI.REPAINT_TOOLTIP)
-            if element.shape.repaint then
-                toggle(element, "onlyChange", "Add no new floor", navmeshPropertiesUI.ONLY_CHANGE_TOOLTIP)
+            local existing = navmeshData.existingOf(element.shape)
+            ImGui.SetNextItemWidth(150 * style.viewSize)
+            local picked, changed = ImGui.Combo("Existing floor##navmeshExisting", existing, navmeshData.existingLabels, #navmeshData.existingLabels)
+            if changed then
+                change(element, function() navmeshData.setExisting(element.shape, picked) end)
             end
+            style.tooltip(navmeshData.existingTooltips[existing + 1])
             if not navmeshData.onlyChanges(element.shape) then
                 toggle(element, "shrink", "Keep a person's width from the outline", "On: the floor is pulled in by the width of a person.\nOff: NPCs can walk right up to the outline.")
             end

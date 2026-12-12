@@ -12,9 +12,12 @@ local navmeshElement = require("modules/classes/editor/navmeshElement")
 local colors = require("modules/utils/navmesh/navmeshColors")
 local walkTest = require("modules/utils/navmesh/navmeshWalkTest")
 local navmeshSettingsUI = require("modules/ui/navmeshSettingsUI")
-local navmeshPropertiesUI = require("modules/ui/navmeshPropertiesUI")
+local navmeshData = require("modules/utils/navmesh/navmeshData")
 local history = require("modules/utils/project/history")
 local input = require("modules/utils/core/input")
+
+-- Gives the editor its names for surfaces.
+require("modules/ui/navmeshPropertiesUI")
 
 ---The Navmesh tab of Spawn New: the navmesh tools and the scan. What they make is in the Spawned tab,
 ---and how navmesh looks is set in the Settings tab's Navmesh section.
@@ -178,7 +181,7 @@ local SURFACE_TOOLTIPS = {
 ---The surface the next floor gets. Read when the outline is finished, so it can be changed midway.
 local function drawSurfaces()
     ImGui.Spacing()
-    style.mutedText("Surface of new floors")
+    style.mutedText("Surface")
 
     local buttons = {}
     for index, label in ipairs(surfaceLabels) do
@@ -201,23 +204,22 @@ local function drawSurfaces()
         end
         style.tooltip("How far up the floor goes. Most of the game's own are 5 to 13 m above the ground.")
     else
-        local repaint, toggled = ImGui.Checkbox("Change floor that is already there##navmeshNewRepaint", settings.navmeshNewRepaint)
-        if toggled then
-            settings.navmeshNewRepaint = repaint
+        ImGui.Spacing()
+        style.mutedText("Where there is floor already")
+        local choices = {}
+        for index, label in ipairs(navmeshData.existingLabels) do
+            choices[index] = { label = label, id = "navmeshExisting" .. index, on = settings.navmeshNewExisting == index - 1,
+                tooltip = navmeshData.existingTooltips[index] }
+        end
+        local chosen = toggleRow(choices)
+        if chosen then
+            settings.navmeshNewExisting = chosen - 1
             settings.save()
         end
-        style.tooltip(navmeshPropertiesUI.REPAINT_TOOLTIP)
-        if settings.navmeshNewRepaint then
-            local only, switched = ImGui.Checkbox("Add no new floor##navmeshNewOnlyChange", settings.navmeshNewOnlyChange)
-            if switched then
-                settings.navmeshNewOnlyChange = only
-                settings.save()
-            end
-            style.tooltip(navmeshPropertiesUI.ONLY_CHANGE_TOOLTIP)
-        end
-        if settings.navmeshNewRepaint and settings.navmeshNewOnlyChange then
+
+        if settings.navmeshNewExisting == navmeshData.SURFACE_ONLY then
             if settings.navmeshFloorSurface == 0 then
-                style.styledTextWrapped("Pick a surface above. Match gives the floor the surface most of it has.", style.warnColor)
+                style.styledTextWrapped("Pick a surface above. Match only gives floor the surface most of it has already.", style.warnColor)
             end
         else
             navmeshSettingsUI.drawKeepGap()
