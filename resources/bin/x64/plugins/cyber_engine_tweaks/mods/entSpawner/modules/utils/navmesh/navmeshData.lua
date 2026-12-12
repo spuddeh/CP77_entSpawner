@@ -18,10 +18,10 @@ end
 
 ---What a floor does where there is floor already: it joins up with it, takes its place, or adds nothing and
 ---only gives it a surface. `navmeshData.existingOf` and `setExisting` count from 0.
-navmeshData.existingLabels = { "Merge", "Replace", "Surface only" }
+navmeshData.existingLabels = { "Merge", "Replace and fill", "Surface only" }
 navmeshData.existingTooltips = {
     "Fills in where there is no floor, and joins up with the floor already there, which keeps its own surface.",
-    "Everything inside the outline becomes this floor. Floor already there gets its surface.",
+    "Floor already there gets this surface, and places with no floor are filled in.",
     "Adds no floor. Floor already there gets this surface."
 }
 navmeshData.SURFACE_ONLY = 2
