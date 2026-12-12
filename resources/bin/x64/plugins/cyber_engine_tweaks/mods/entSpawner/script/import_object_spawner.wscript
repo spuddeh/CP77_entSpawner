@@ -360,8 +360,8 @@ const readNavmeshTile = (base64) => {
 
 // Builds the navigation sector of an export: one node and one embedded tile resource per
 // 5 by 5 cells and agent size, as the game's own navigation sectors are laid out
-const addNavmeshSector = (block, navmesh, root) => {
-	const sectorName = `${root}_navigation`
+const addNavmeshSector = (block, navmesh, root, name) => {
+	const sectorName = `${name}_navigation`
 	let sector = createSectorFromData({ category: "Navigation", level: 3 })
 	// A new sector instance leaves these unset, and a navigation sector needs both
 	sector.Data.RootChunk.localInplaceResource = []
@@ -460,7 +460,7 @@ const addNavmeshSector = (block, navmesh, root) => {
 		sector.Data.RootChunk.persistentNodes.push(JSON.parse(JSON.stringify(nodeData)))
 
 		let node = JSON.parse(wkit.CreateInstanceAsJSON("worldNavigationNode"))
-		node.debugName.$value = `navNode_${root}_${entry.key}`
+		node.debugName.$value = `navNode_${name}_${entry.key}`
 		node.navigationTileResource = { "DepotPath": depotPath, "Flags": "Embedded" }
 		sector.Data.RootChunk.nodes.push({ HandleId: sector.Data.RootChunk.nodes.length.toString(), Data: node })
 
@@ -519,7 +519,7 @@ const navmeshSmartObjectUserData = (data, takeHandle) => {
 	}
 }
 
-const addGameNavmesh = (block, gameTiles, root, linkData = {}) => {
+const addGameNavmesh = (block, gameTiles, root, name, linkData = {}) => {
 	let resources = new Map()
 	gameTiles.forEach((tile) => {
 		if (!resources.has(tile.resource)) {
@@ -558,7 +558,7 @@ const addGameNavmesh = (block, gameTiles, root, linkData = {}) => {
 		const path = `${root}/navigation/navigation_${entry.key}.navmesh`
 		const depotPath = { "$type": "ResourcePath", "$storage": "string", "$value": path }
 		node.Data.navigationTileResource.DepotPath = depotPath
-		node.Data.debugName.$value = `navNode_${root}_${entry.key}`
+		node.Data.debugName.$value = `navNode_${name}_${entry.key}`
 		node.Data.sourcePrefabHash = "0"
 		row.nodeIdx = "0"
 		row.patchedNode.$value = "0"
@@ -640,7 +640,7 @@ const addGameNavmesh = (block, gameTiles, root, linkData = {}) => {
 			}
 		})
 
-		const sectorName = `${root}_navigation_${entry.key}`
+		const sectorName = `${name}_navigation_${entry.key}`
 		const position = row.transform.position
 		addSectorToBlock(block, {
 			category: "Navigation", level: 3, name: sectorName,
@@ -725,26 +725,28 @@ export function RunEntitySpawnerImport(filePath = inputFilePathInRawFolder, call
 			return
 		}
 
+		// The folder everything is written to, inside the project's archive folder
+		const root = data.archivePath || data.name
 		let block = getNewBlock()
 
 		data.sectors.forEach((entry) => {
-			addSectorToBlock(block, entry, data.name)
+			addSectorToBlock(block, entry, root)
 			let sector = createSectorFromData(entry)
 
 			entry.nodes.forEach((node) => {
 				insertNode(sector, node)
 			})
 
-			wkit.SaveToProject(`${data.name}/sectors/${entry.name}.streamingsector`, wkit.JsonToCR2W(JSON.stringify(sector)))
+			wkit.SaveToProject(`${root}/sectors/${entry.name}.streamingsector`, wkit.JsonToCR2W(JSON.stringify(sector)))
 		})
 
 		if (data.navmesh !== undefined && data.navmesh.tiles !== undefined && data.navmesh.tiles.length > 0) {
-			addNavmeshSector(block, data.navmesh, data.name)
+			addNavmeshSector(block, data.navmesh, root, data.name)
 		}
 
 		let navmeshDeletions = []
 		if (data.navmesh !== undefined && data.navmesh.gameTiles !== undefined && data.navmesh.gameTiles.length > 0) {
-			navmeshDeletions = addGameNavmesh(block, data.navmesh.gameTiles, data.name, data.navmesh.linkData ?? {})
+			navmeshDeletions = addGameNavmesh(block, data.navmesh.gameTiles, root, data.name, data.navmesh.linkData ?? {})
 		}
 
 		let hasDevices = data.devices !== undefined && Object.keys(data.devices).length > 0
@@ -772,7 +774,7 @@ export function RunEntitySpawnerImport(filePath = inputFilePathInRawFolder, call
 					"parents": device.parents
 				})
 			}
-			wkit.SaveToProject(`${data.name}/custom_devices.devices`, wkit.JsonToCR2W(JSON.stringify(devices)))
+			wkit.SaveToProject(`${root}/custom_devices.devices`, wkit.JsonToCR2W(JSON.stringify(devices)))
 		}
 
 		if (hasPS) {
@@ -783,13 +785,13 @@ export function RunEntitySpawnerImport(filePath = inputFilePathInRawFolder, call
 				ps.Data.RootChunk.buffer.Data.CruidDict[index.toString()] = entry.PSID
 				index++
 			}
-			wkit.SaveToProject(`${data.name}/custom_devices.psrep`, wkit.JsonToCR2W(JSON.stringify(ps)))
+			wkit.SaveToProject(`${root}/custom_devices.psrep`, wkit.JsonToCR2W(JSON.stringify(ps)))
 		}
 
 		let xl = {
 			streaming: {
 				blocks: [
-					`${data.name}/all.streamingblock`
+					`${root}/all.streamingblock`
 				]
 			}
 		}
@@ -804,12 +806,12 @@ export function RunEntitySpawnerImport(filePath = inputFilePathInRawFolder, call
 			}
 		}
 		if (hasDevices) {
-			xl.resource.patch[`${data.name}/custom_devices.devices`] = [
+			xl.resource.patch[`${root}/custom_devices.devices`] = [
 				"base\\worlds\\03_night_city\\_compiled\\default\\03_night_city.devices"
 			]
 		}
 		if (hasPS) {
-			xl.resource.patch[`${data.name}/custom_devices.psrep`] = [
+			xl.resource.patch[`${root}/custom_devices.psrep`] = [
 				"base\\worlds\\03_night_city\\_compiled\\default\\03_night_city.psrep"
 			]
 		}
@@ -821,7 +823,7 @@ export function RunEntitySpawnerImport(filePath = inputFilePathInRawFolder, call
 		}
 
 		wkit.SaveToResources(`${data.name}.xl`, xlBlob)
-		wkit.SaveToProject(`${data.name}/all.streamingblock`, wkit.JsonToCR2W(JSON.stringify(block)))
+		wkit.SaveToProject(`${root}/all.streamingblock`, wkit.JsonToCR2W(JSON.stringify(block)))
 
 		Logger.Success("Import finished.")
 	}
