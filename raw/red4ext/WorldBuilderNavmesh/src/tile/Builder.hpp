@@ -3,6 +3,7 @@
 
 #include "Tile.hpp"
 
+#include <functional>
 #include <map>
 #include <set>
 #include <string>
@@ -19,6 +20,7 @@ struct Area {
   bool shrinkEdges = true; // move the outline by the agent's radius: a floor in, a cut-out out
   bool repaint = false;   // a floor also changes the surface of floor already there
   bool paintOnly = false; // it adds no floor: it only changes the surface of what is there
+  bool raised = false;    // a platform or stairs over a tile's floor, see IsRaised
 };
 
 // A connection between two places no floor joins.
@@ -56,6 +58,7 @@ Result Build(const std::vector<Area> &aAreas, const std::vector<Link> &aLinks, c
 struct FloorTri {
   double x[3], y[3], z[3];
   uint8_t areaId;
+  bool raised;
 };
 
 // The areas' floors as triangles per cell, as Build would put them in tiles: shrunk, cut by the
@@ -63,8 +66,17 @@ struct FloorTri {
 std::map<std::pair<int, int>, std::vector<FloorTri>> FloorsByCell(const std::vector<Area> &aAreas, const Settings &aSettings,
                                                                   std::vector<std::string> &aIssues);
 
+// The heights of a tile's floor at a place, the layers drones fly along left out.
+std::vector<double> HeightsAt(const navtile::Tile &aTile, const navtile::GamePoint &aPoint);
+
+// Whether a floor stands over the one that is there: a corner is kRaised or more above the floor nearest
+// it. aHeights gives the heights of the floor at a place. A floor drawn on uneven ground has its
+// corners on the ground, so it is not raised.
+bool IsRaised(const Area &aArea, const std::function<std::vector<double>(const navtile::GamePoint &)> &aHeights);
+
 // Adds floor to an existing tile wherever the tile has none at that height, joined to the floor
-// it meets, and keeps the tile's links. Returns "" and the square metres added, or why nothing
+// it meets, and keeps the tile's links. Raised floor goes in at its own height, and takes away the
+// tile's floor under it where a person has no room to stand. Returns "" and the square metres added, or why nothing
 // was done; the tile is then untouched.
 std::string MergeFloor(navtile::Tile &aTile, const std::vector<FloorTri> &aFloor, const Settings &aSettings, double &aAdded);
 
@@ -88,5 +100,9 @@ std::string CutTile(navtile::Tile &aTile, const std::vector<Area> &aCuts, const 
 
 // Floors closer in height than this are one floor where they overlap.
 inline constexpr double kSameFloorHeight = 1.0;
+
+// Raised floor this far above another is a floor of its own. Less than the height two corners are joined
+// over, so stairs join the ground along the line where they reach it.
+inline constexpr double kRaised = 0.3;
 
 } // namespace navbuild

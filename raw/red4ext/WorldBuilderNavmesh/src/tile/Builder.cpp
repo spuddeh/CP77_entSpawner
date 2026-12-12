@@ -236,9 +236,50 @@ void Subtract(const Tri &aTri, const P2 aCut[3], const Plane &aTriPlane, const P
   }
 }
 
+// The part of a convex polygon where aOver is at least aLevel above aUnder, or with aAbove false less.
+Poly ClipLevel(const Poly &aPoly, const Plane &aOver, const Plane &aUnder, double aLevel, bool aAbove) {
+  Poly out;
+  const auto off = [&](const P2 &p) { return (aAbove ? 1.0 : -1.0) * (aOver.Z(p) - aUnder.Z(p) - aLevel); };
+  for (size_t i = 0; i < aPoly.size(); ++i) {
+    const P2 &p = aPoly[i], &q = aPoly[(i + 1) % aPoly.size()];
+    const double dp = off(p), dq = off(q);
+    if (dp >= 0) {
+      out.push_back(p);
+    }
+    if ((dp > 0 && dq < 0) || (dp < 0 && dq > 0)) {
+      const double t = dp / (dp - dq);
+      out.push_back({p.x + (q.x - p.x) * t, p.y + (q.y - p.y) * t});
+    }
+  }
+  return out;
+}
+
+// What is left of a triangle once the part of it under or over a second one is taken out, where the second is
+// from aFrom up to aTo above it. Appends the pieces (the whole triangle when nothing is taken).
+void SubtractBand(const Tri &aTri, const P2 aCut[3], const Plane &aTriPlane, const Plane &aCutPlane, double aFrom, double aTo, std::vector<Tri> &aOut) {
+  const Poly whole = {aTri.p[0], aTri.p[1], aTri.p[2]};
+  Poly overlap = whole;
+  for (int k = 0; k < 3 && !overlap.empty(); ++k) {
+    overlap = ClipHalf(overlap, aCut[k], aCut[(k + 1) % 3], true);
+  }
+  const Poly taken = overlap.size() < 3 ? Poly{} : ClipLevel(ClipLevel(overlap, aCutPlane, aTriPlane, aFrom, true), aCutPlane, aTriPlane, aTo, false);
+  if (taken.size() < 3 || SignedArea(taken) < kMinArea) {
+    aOut.push_back(aTri);
+    return;
+  }
+  Poly rest = whole;
+  for (int k = 0; k < 3 && rest.size() >= 3; ++k) {
+    Fan(ClipHalf(rest, aCut[k], aCut[(k + 1) % 3], false), aTri.floor, aOut);
+    rest = ClipHalf(rest, aCut[k], aCut[(k + 1) % 3], true);
+  }
+  Fan(ClipLevel(rest, aCutPlane, aTriPlane, aFrom, false), aTri.floor, aOut);
+  Fan(ClipLevel(rest, aCutPlane, aTriPlane, aTo, true), aTri.floor, aOut);
+}
+
 struct Floor {
   Plane plane;
   uint8_t areaId;
+  bool raised;
   std::vector<std::array<P2, 3>> tris;
 };
 
@@ -255,6 +296,7 @@ struct Cell {
   struct T {
     int v[3]; // counter-clockwise
     uint8_t areaId;
+    bool raised = false; // drawn over the floor that was there, see IsRaised
   };
   std::vector<V> verts;
   std::vector<T> tris;
@@ -1034,7 +1076,7 @@ std::map<std::pair<int, int>, Cell> MakeCells(const std::vector<Area> &aAreas, c
         cuts.push_back({t, o.plane});
       }
     } else {
-      floors.push_back({o.plane, o.area->areaId, tris});
+      floors.push_back({o.plane, o.area->areaId, o.area->raised, tris});
     }
   }
 
@@ -1055,12 +1097,24 @@ std::map<std::pair<int, int>, Cell> MakeCells(const std::vector<Area> &aAreas, c
     for (const Cut &cut : cuts) {
       take(cut.tri, cut.plane);
     }
-    for (size_t e = 0; e < f; ++e) {
-      if (InAir(floors[e].areaId) != InAir(floors[f].areaId)) {
+    // Of two on the same floor the first keeps the ground they share. Where one is over the other, the lower one
+    // goes when a person has no room under the higher.
+    for (size_t e = 0; e < floors.size(); ++e) {
+      if (e == f || InAir(floors[e].areaId) != InAir(floors[f].areaId)) {
         continue; // A low drone floor and the ground under it each keep all of their own.
       }
       for (const auto &t : floors[e].tris) {
-        take(t, floors[e].plane);
+        if (InAir(floors[f].areaId)) {
+          if (e < f) {
+            take(t, floors[e].plane);
+          }
+          continue;
+        }
+        std::vector<Tri> next;
+        for (const Tri &own : current) {
+          SubtractBand(own, t.data(), floors[f].plane, floors[e].plane, e < f ? -kRaised : kRaised, aSettings.agentHeight, next);
+        }
+        current = std::move(next);
       }
     }
     soup.insert(soup.end(), current.begin(), current.end());
@@ -1101,6 +1155,7 @@ std::map<std::pair<int, int>, Cell> MakeCells(const std::vector<Area> &aAreas, c
             t.v[j] = cell.Vertex(x, y, floor.plane.Z({x, y}), InAir(floor.areaId));
           }
           t.areaId = floor.areaId;
+          t.raised = floor.raised;
           if (t.v[0] != t.v[1] && t.v[1] != t.v[2] && t.v[2] != t.v[0]) {
             cell.tris.push_back(t);
           }
@@ -1211,6 +1266,7 @@ struct TileTri {
   Plane plane;
   double z[3];
   uint8_t areaId;
+  bool raised;
 };
 std::vector<TileTri> GroundOf(const navtile::Tile &aTile) {
   std::vector<TileTri> out;
@@ -1383,10 +1439,40 @@ std::map<std::pair<int, int>, std::vector<FloorTri>> FloorsByCell(const std::vec
         tri.x[j] = v.x, tri.y[j] = v.y, tri.z[j] = v.z;
       }
       tri.areaId = t.areaId;
+      tri.raised = t.raised;
       out[key].push_back(tri);
     }
   }
   return out;
+}
+
+std::vector<double> HeightsAt(const navtile::Tile &aTile, const navtile::GamePoint &aPoint) {
+  std::vector<double> out;
+  const P2 at{aPoint.x, aPoint.y};
+  for (const TileTri &g : GroundOf(aTile)) {
+    if (!InAir(g.areaId) && PointInTri(at, g.tri.p[0], g.tri.p[1], g.tri.p[2])) {
+      out.push_back(g.plane.Z(at));
+    }
+  }
+  return out;
+}
+
+bool IsRaised(const Area &aArea, const std::function<std::vector<double>(const navtile::GamePoint &)> &aHeights) {
+  if (aArea.cutOut || InAir(aArea.areaId)) {
+    return false;
+  }
+  for (const navtile::GamePoint &corner : aArea.corners) {
+    double over = -1e9;
+    for (const double height : aHeights(corner)) {
+      if (std::fabs(corner.z - height) < std::fabs(over)) {
+        over = corner.z - height;
+      }
+    }
+    if (over >= kRaised) {
+      return true;
+    }
+  }
+  return false;
 }
 
 std::string MergeFloor(navtile::Tile &aTile, const std::vector<FloorTri> &aFloor, const Settings &aSettings, double &aAdded) {
@@ -1400,19 +1486,65 @@ std::string MergeFloor(navtile::Tile &aTile, const std::vector<FloorTri> &aFloor
     if (std::fabs(y - y1) < kOnEdge) y = y1;
   };
 
-  // The tile's own floor goes in first and untouched.
+  // The new floor, counter-clockwise, with its planes.
+  std::vector<TileTri> floor;
+  for (const FloorTri &f : aFloor) {
+    TileTri t{};
+    t.tri = Tri{{{f.x[0], f.y[0]}, {f.x[1], f.y[1]}, {f.x[2], f.y[2]}}, 0};
+    t.z[0] = f.z[0], t.z[1] = f.z[1], t.z[2] = f.z[2];
+    if (Cross(t.tri.p[0], t.tri.p[1], t.tri.p[2]) < 0) {
+      std::swap(t.tri.p[1], t.tri.p[2]);
+      std::swap(t.z[1], t.z[2]);
+    }
+    const P2 *p = t.tri.p;
+    const double ux = p[1].x - p[0].x, uy = p[1].y - p[0].y, uz = t.z[1] - t.z[0];
+    const double wx = p[2].x - p[0].x, wy = p[2].y - p[0].y, wz = t.z[2] - t.z[0];
+    const double det = ux * wy - uy * wx;
+    if (std::fabs(det) > 1e-9) {
+      t.plane.a = (uz * wy - uy * wz) / det;
+      t.plane.b = (ux * wz - uz * wx) / det;
+    }
+    t.plane.c = t.z[0] - t.plane.a * p[0].x - t.plane.b * p[0].y;
+    t.areaId = f.areaId;
+    t.raised = f.raised;
+    floor.push_back(t);
+  }
+
+  // The tile's own floor goes in first. It is untouched but for what raised floor leaves no room to stand on.
   const std::vector<TileTri> ground = GroundOf(aTile);
   Cell cell;
   for (const TileTri &g : ground) {
-    Cell::T t{};
-    for (int j = 0; j < 3; ++j) {
-      double x = g.tri.p[j].x, y = g.tri.p[j].y;
-      snap(x, y);
-      t.v[j] = cell.Vertex(x, y, g.z[j], InAir(g.areaId));
+    std::vector<Tri> left{g.tri};
+    for (const TileTri &f : floor) {
+      if (!f.raised || InAir(g.areaId)) {
+        continue;
+      }
+      std::vector<Tri> next;
+      for (const Tri &t : left) {
+        SubtractBand(t, f.tri.p, g.plane, f.plane, kRaised, aSettings.agentHeight, next);
+      }
+      left = std::move(next);
     }
-    t.areaId = g.areaId;
-    if (t.v[0] != t.v[1] && t.v[1] != t.v[2] && t.v[2] != t.v[0]) {
-      cell.tris.push_back(t);
+    for (const Tri &piece : left) {
+      if (areaOf(piece.p[0], piece.p[1], piece.p[2]) < kMinArea) {
+        continue;
+      }
+      Cell::T t{};
+      for (int j = 0; j < 3; ++j) {
+        double x = piece.p[j].x, y = piece.p[j].y, z = g.plane.Z(piece.p[j]);
+        // A corner the tile already had keeps its own height.
+        for (int k = 0; k < 3; ++k) {
+          if (std::fabs(x - g.tri.p[k].x) < 1e-9 && std::fabs(y - g.tri.p[k].y) < 1e-9) {
+            z = g.z[k];
+          }
+        }
+        snap(x, y);
+        t.v[j] = cell.Vertex(x, y, z, InAir(g.areaId));
+      }
+      t.areaId = g.areaId;
+      if (t.v[0] != t.v[1] && t.v[1] != t.v[2] && t.v[2] != t.v[0]) {
+        cell.tris.push_back(t);
+      }
     }
   }
 
@@ -1423,23 +1555,9 @@ std::string MergeFloor(navtile::Tile &aTile, const std::vector<FloorTri> &aFloor
   std::set<int> loose;
   const int grounds = static_cast<int>(cell.verts.size());
   aAdded = 0;
-  for (const FloorTri &f : aFloor) {
-    Tri tri{{{f.x[0], f.y[0]}, {f.x[1], f.y[1]}, {f.x[2], f.y[2]}}, 0};
-    double z[3] = {f.z[0], f.z[1], f.z[2]};
-    if (Cross(tri.p[0], tri.p[1], tri.p[2]) < 0) {
-      std::swap(tri.p[1], tri.p[2]);
-      std::swap(z[1], z[2]);
-    }
-    Plane plane;
-    const double ux = tri.p[1].x - tri.p[0].x, uy = tri.p[1].y - tri.p[0].y, uz = z[1] - z[0];
-    const double wx = tri.p[2].x - tri.p[0].x, wy = tri.p[2].y - tri.p[0].y, wz = z[2] - z[0];
-    const double det = ux * wy - uy * wx;
-    if (std::fabs(det) > 1e-9) {
-      plane.a = (uz * wy - uy * wz) / det;
-      plane.b = (ux * wz - uz * wx) / det;
-    }
-    plane.c = z[0] - plane.a * tri.p[0].x - plane.b * tri.p[0].y;
-
+  for (const TileTri &f : floor) {
+    const Tri &tri = f.tri;
+    const Plane &plane = f.plane;
     double minX = std::min({tri.p[0].x, tri.p[1].x, tri.p[2].x}), maxX = std::max({tri.p[0].x, tri.p[1].x, tri.p[2].x});
     double minY = std::min({tri.p[0].y, tri.p[1].y, tri.p[2].y}), maxY = std::max({tri.p[0].y, tri.p[1].y, tri.p[2].y});
     std::vector<Tri> current{tri};
@@ -1451,7 +1569,11 @@ std::string MergeFloor(navtile::Tile &aTile, const std::vector<FloorTri> &aFloor
       }
       std::vector<Tri> next;
       for (const Tri &t : current) {
-        Subtract(t, g.tri.p, plane, g.plane, next);
+        if (f.raised) {
+          SubtractBand(t, g.tri.p, plane, g.plane, -kRaised, kSameFloorHeight, next);
+        } else {
+          Subtract(t, g.tri.p, plane, g.plane, next);
+        }
       }
       current = std::move(next);
     }
@@ -1475,7 +1597,7 @@ std::string MergeFloor(navtile::Tile &aTile, const std::vector<FloorTri> &aFloor
               continue;
             }
             const double z0 = g.z[k] + (g.z[(k + 1) % 3] - g.z[k]) * along;
-            if (std::fabs(z0 - at) <= kWeldHeight) {
+            if (std::fabs(z0 - at) <= (f.raised ? kRaised + 1e-6 : kWeldHeight)) {
               at = z0, meets = true;
             }
           }
@@ -1484,9 +1606,10 @@ std::string MergeFloor(navtile::Tile &aTile, const std::vector<FloorTri> &aFloor
           }
         }
         t.v[j] = cell.Vertex(x, y, at, InAir(f.areaId));
-        if (meets) {
+        // Raised floor stays at the height it was drawn, and moves nothing beside it.
+        if (meets && !f.raised) {
           met[t.v[j]] = at - drawn;
-        } else if (t.v[j] >= grounds) {
+        } else if (t.v[j] >= grounds && !f.raised) {
           loose.insert(t.v[j]);
         }
       }
