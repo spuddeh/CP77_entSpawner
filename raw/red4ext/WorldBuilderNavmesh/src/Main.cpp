@@ -41,7 +41,10 @@ void Return(RED4ext::CString *aOut, const std::string &aText) {
 // native func WBNavStatus() -> String
 void Native_Status(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::CString *aOut, int64_t) {
   aFrame->code++;
-  Return(aOut, LiveTiles::Status());
+  // Asked for on every frame the tab is drawn, so it is never logged.
+  if (aOut) {
+    *aOut = RED4ext::CString(LiveTiles::Status().c_str());
+  }
 }
 
 // native func WBNavAddTestSlab(center: Vector4, half: Float, link: Bool, linkTo: Vector4, twoWay: Bool) -> String
