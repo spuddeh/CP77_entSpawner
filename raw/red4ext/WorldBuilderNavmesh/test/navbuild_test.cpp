@@ -132,6 +132,36 @@ void Check(const char *aName, const navbuild::Result &aResult, double aArea, int
   s_failed += ok ? 0 : 1;
 }
 
+// The floor of some tiles that drones fly along, and the rest, in square metres.
+struct Split {
+  double air = 0, ground = 0;
+};
+
+Split ByUse(const std::vector<navtile::Tile> &aTiles) {
+  Split out;
+  for (const navtile::Tile &tile : aTiles) {
+    for (const navtile::Poly &p : tile.polys) {
+      if (p.Type() == 1) {
+        continue;
+      }
+      Flat f{};
+      for (int j = 0; j < 3; ++j) {
+        const navtile::Vert &v = tile.verts[p.verts[j]];
+        f.x[j] = v.x, f.y[j] = v.y, f.z[j] = v.up;
+      }
+      (p.Area() == 16 ? out.air : out.ground) += AreaOf(f);
+    }
+  }
+  return out;
+}
+
+void CheckUse(const char *aName, const std::vector<navtile::Tile> &aTiles, double aAir, double aGround) {
+  const Split got = ByUse(aTiles);
+  const bool ok = std::fabs(got.air - aAir) < 0.05 && std::fabs(got.ground - aGround) < 0.05;
+  std::printf("%s %-34s drones %.2f (want %.2f)  ground %.2f (want %.2f)\n", ok ? "ok  " : "FAIL", aName, got.air, aAir, got.ground, aGround);
+  s_failed += ok ? 0 : 1;
+}
+
 Area Rect(const char *aName, float aX0, float aY0, float aX1, float aY1, float aZ, bool aShrink = false, bool aCut = false) {
   Area a;
   a.name = aName;
@@ -233,6 +263,25 @@ int main() {
     bow.name = "bow tie";
     bow.corners = {{5, 5, 10}, {15, 15, 10}, {15, 5, 10}, {5, 15, 10}};
     Check("outline crossing itself", navbuild::Build({bow}, {}, settings), 0, 0, 0, 1);
+  }
+  {
+    // A drone floor half a metre over ground people walk: each keeps all of its own.
+    Area ground = Rect("ground", 5, 5, 15, 15, 10), drones = Rect("drones", 8, 8, 20, 12, 10.5F);
+    drones.areaId = 16;
+    CheckUse("low drone floor drawn last", navbuild::Build({ground, drones}, {}, settings).tiles, 48, 100);
+    CheckUse("low drone floor drawn first", navbuild::Build({drones, ground}, {}, settings).tiles, 48, 100);
+
+    std::vector<navtile::Tile> tiles = navbuild::Build({ground}, {}, settings).tiles;
+    std::vector<std::string> issues;
+    double square = 0;
+    navbuild::MergeFloor(tiles[0], navbuild::FloorsByCell({drones}, settings, issues).begin()->second, settings, square);
+    CheckUse("low drone floor over a game tile", tiles, 48, 100);
+    ground.areaId = 5;
+    const std::string why = navbuild::PaintTile(tiles[0], navbuild::PaintsByCell({ground}, settings).begin()->second, settings, square);
+    CheckUse("ground under it given a surface", tiles, 48, 100);
+    const bool all = why.empty() && std::fabs(square - 100) < 0.05;
+    std::printf("%s only the ground changed: %.2f m2 (want 100) %s\n", all ? "ok  " : "FAIL", square, why.c_str());
+    s_failed += all ? 0 : 1;
   }
   std::printf("%s\n", s_failed == 0 ? "all cases pass" : "SOME CASES FAILED");
   return s_failed == 0 ? 0 : 1;
