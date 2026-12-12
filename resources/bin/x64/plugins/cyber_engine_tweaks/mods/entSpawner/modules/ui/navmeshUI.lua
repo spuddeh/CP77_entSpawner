@@ -202,7 +202,7 @@ local function drawSurfaces()
             settings.navmeshDroneHeight = math.max(0, math.min(height, 30))
             settings.save()
         end
-        style.tooltip("How far up the floor goes. Most of the game's own are 5 to 13 m above the ground.")
+        style.tooltip("How far up the floor goes. Most of the game's own are 5 to 13 m above the ground.\nOver ground people walk, keep it 1.5 m up or more: lower than that, a drone flies along the ground instead.")
     else
         ImGui.Spacing()
         style.mutedText("Where there is floor already")
