@@ -37,9 +37,6 @@ local SHORTCUTS = {
         { "Remove the last corner", "RMB / BACKSPACE" },
         { "Start over", "ESC" },
         { "Snap to corners and edges", "Hold CTRL", "Magnet" } },
-    { "PAINTING",
-        { "Paint", "LMB Drag", "FormatPaint" },
-        { "Give up the stroke", "RMB / ESC" } },
     { "EDITING",
         { "Move a corner, or all of it by its middle", "LMB Drag" },
         { "Pull a new corner out of a side", "LMB Drag" },
@@ -59,7 +56,7 @@ local SHORTCUTS = {
         { "Reject it", "DEL", "Close" } }
 }
 -- The headings after this one go in the second column.
-local FIRST_COLUMN = 3
+local FIRST_COLUMN = 2
 
 ---The controls, while the mouse is on the info button.
 local function drawShortcuts()
@@ -210,26 +207,22 @@ local function drawSurfaces()
             settings.save()
         end
         style.tooltip(navmeshPropertiesUI.REPAINT_TOOLTIP)
-        navmeshSettingsUI.drawKeepGap()
+        if settings.navmeshNewRepaint then
+            local only, switched = ImGui.Checkbox("Add no new floor##navmeshNewOnlyChange", settings.navmeshNewOnlyChange)
+            if switched then
+                settings.navmeshNewOnlyChange = only
+                settings.save()
+            end
+            style.tooltip(navmeshPropertiesUI.ONLY_CHANGE_TOOLTIP)
+        end
+        if settings.navmeshNewRepaint and settings.navmeshNewOnlyChange then
+            if settings.navmeshFloorSurface == 0 then
+                style.styledTextWrapped("Pick a surface above. Match gives the floor the surface most of it has.", style.warnColor)
+            end
+        else
+            navmeshSettingsUI.drawKeepGap()
+        end
     end
-end
-
----The surface the Paint tool gives, and its brush.
-local function drawPaint()
-    ImGui.Spacing()
-    style.mutedText("Surface to paint")
-
-    local buttons = {}
-    for index, label in ipairs(navmeshSettingsUI.paintLabels) do
-        buttons[index] = { label = label, id = "navmeshPaint" .. index, on = settings.navmeshPaintSurface == navmeshSettingsUI.surfaceAreaIds[index],
-            tooltip = SURFACE_TOOLTIPS[index + 1] }
-    end
-    local picked = toggleRow(buttons)
-    if picked then
-        settings.navmeshPaintSurface = navmeshSettingsUI.surfaceAreaIds[picked]
-        settings.save()
-    end
-    navmeshSettingsUI.drawBrush()
 end
 
 ---What the tool in use has to say about the last click.
@@ -410,8 +403,6 @@ local function drawTools()
         drawSurfaces()
     elseif navmeshEditor.tool == navmeshEditor.tools.cut or navmeshEditor.tool == navmeshEditor.tools.stairs then
         navmeshSettingsUI.drawKeepGap()
-    elseif navmeshEditor.tool == navmeshEditor.tools.paint then
-        drawPaint()
     elseif navmeshEditor.tool == navmeshEditor.tools.link then
         navmeshSettingsUI.drawNewLinks()
     end

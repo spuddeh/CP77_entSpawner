@@ -19,7 +19,7 @@ local LOOK_SECONDS = 0.2
 ---@field surface integer Navmesh area id of a floor: 3 regular, 4 road, 5 pavement, 15 stairs, 1 terrain, 2 crouchable, 16 drones.
 ---@field shrink boolean Pull a floor's outline in by the width of a person.
 ---@field repaint boolean? A floor also gives its surface to floor already there.
----@field paint boolean? A floor that adds nothing: it only gives its surface to floor already there.
+---@field onlyChange boolean? With `repaint`: it adds no floor, and only gives its surface to floor already there.
 ---@field points table[] Corners in order, each { x, y, z } where it was clicked.
 ---@field gameTile boolean? A cut-out that also cuts the game's own navmesh where it overlaps it.
 

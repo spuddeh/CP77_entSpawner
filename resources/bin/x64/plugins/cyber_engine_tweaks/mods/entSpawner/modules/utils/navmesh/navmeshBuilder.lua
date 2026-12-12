@@ -3,6 +3,7 @@
 
 local config = require("modules/utils/core/config")
 local logger = require("modules/utils/core/logger")
+local navmeshData = require("modules/utils/navmesh/navmeshData")
 
 -- A navmesh resource covers this many cells each way.
 local CELLS_PER_RESOURCE = 5
@@ -121,7 +122,9 @@ function navmeshBuilder.build(document)
             table.insert(areas, shape.surface or 3)
             -- A Drones floor is in the air: it never takes floor people walk on.
             local repaint = shape.repaint and shape.kind ~= "cut" and shape.surface ~= 16
-            table.insert(areas, (shape.shrink and 1 or 0) + (repaint and 2 or 0) + (shape.paint and 4 or 0))
+            -- With nothing added there is no edge to keep off, and a strip left at it could be walked.
+            local only = navmeshData.onlyChanges(shape)
+            table.insert(areas, (shape.shrink and not only and 1 or 0) + (repaint and 2 or 0) + (only and 4 or 0))
             for _, point in ipairs(shape.points) do
                 table.insert(areas, point.x)
                 table.insert(areas, point.y)

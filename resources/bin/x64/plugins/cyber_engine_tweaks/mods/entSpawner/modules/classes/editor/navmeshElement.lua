@@ -1,6 +1,7 @@
 local utils = require("modules/utils/core/utils")
 local saveState = require("modules/utils/project/saveState")
 local positionable = require("modules/classes/editor/positionable")
+local navmeshData = require("modules/utils/navmesh/navmeshData")
 
 ---A piece of navmesh: a floor, a cut-out, or the links of one door, ladder or jump. It is not a node
 ---of its own: the export puts all of a project's navmesh together.
@@ -21,7 +22,6 @@ navmeshElement.kinds = {
 	vault = { name = "Vault", icon = IconGlyphs.DebugStepOver },
 	link = { name = "Link", icon = IconGlyphs.TransitConnectionVariant },
 	stairs = { name = "Stairs", icon = IconGlyphs.Stairs },
-	paint = { name = "Paint", icon = IconGlyphs.FormatPaint },
 	removed = { name = "Removed link", icon = IconGlyphs.LinkVariantOff }
 }
 
@@ -82,11 +82,11 @@ function navmeshElement:kind()
 	return (link.removed and "removed") or link.prefab or (link.linkType == "Ladder" and "ladder") or (link.door and "door") or "link"
 end
 
----What it is called and shown as, by its part in `navmeshElement.kinds`: a floor can be stairs or paint.
+---What it is called and shown as, by its part in `navmeshElement.kinds`: a floor can be stairs.
 ---@return string
 function navmeshElement:look()
 	local shape = self.shape
-	if shape and shape.kind ~= "cut" then return shape.paint and "paint" or shape.surface == 15 and "stairs" or "floor" end
+	if shape and shape.kind ~= "cut" then return shape.surface == 15 and not navmeshData.onlyChanges(shape) and "stairs" or "floor" end
 	return self:kind()
 end
 
