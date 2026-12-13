@@ -367,14 +367,14 @@ int main() {
     };
     const GamePoint out{20, 5, 6.3F};
     over("platform 0.87 m up alone", {Rect("platform", 10, 12, 13, 15, 7.17F)}, whole - 9, 9, out, {11.5F, 13.5F, 7.17F}, false);
-    // Where the ramp is under 0.3 m up the ground stays and the two join there: 0.46 m of its 2 m.
-    const double low = 2 * (0.3 + 0.16) / (1.03 / 2);
+    // Where the ramp is under 5 cm up the ground stays and the two join there: the first 0.4 m of its 2 m.
+    const double low = 2 * (0.05 + 0.16) / (1.03 / 2);
     over("platform with stairs to it", {ramp(10, 12, 10, 12, 6.14F, 7.17F), Rect("platform", 10, 12, 13, 15, 7.17F)}, whole - 9 - (4 - low), 9 + 4 - low, out,
          {11.5F, 13.5F, 7.17F}, true);
     over("the same, drawn the other way", {Rect("platform", 10, 12, 13, 15, 7.17F), ramp(10, 12, 10, 12, 6.14F, 7.17F)}, whole - 9 - (4 - low), 9 + 4 - low,
          out, {11.5F, 13.5F, 7.17F}, true);
     // Tall stairs: a person fits under the part more than 1.8 m up, so the ground there stays.
-    over("stairs to a floor 4 m up", {ramp(10, 12, 10, 18, 6.3F, 10.3F), Rect("up", 10, 18, 13, 21, 10.3F)}, whole - 2 * (1.8 - 0.3) / 0.5, 9 + 16 - 2 * 0.3 / 0.5,
+    over("stairs to a floor 4 m up", {ramp(10, 12, 10, 18, 6.3F, 10.3F), Rect("up", 10, 18, 13, 21, 10.3F)}, whole - 2 * (1.8 - 0.05) / 0.5, 9 + 16 - 2 * 0.05 / 0.5,
          out, {11.5F, 19.5F, 10.3F}, true);
     over("floor drawn on the ground", {Rect("flat", 10, 12, 13, 15, 6.14F)}, whole, 0, out, {11.5F, 13.5F, 6.3F}, true);
     {
@@ -398,7 +398,7 @@ int main() {
       over("turned platform and stairs",
            {shape(15, {{-6929.24F, 4218.88F, 6.14F}, {-6930.29F, 4220.17F, 6.14F}, {-6931.61F, 4219.11F, 7.17F}, {-6930.56F, 4217.81F, 7.17F}}),
             shape(3, {{-6932.41F, 4215.58F, 7.17F}, {-6930.09F, 4217.48F, 7.17F}, {-6931.99F, 4219.81F, 7.17F}, {-6934.31F, 4217.91F, 7.17F}})},
-           2 * whole - 10.33, 10.33, {-6927, 4222, 6.3F}, {-6932.2F, 4217.7F, 7.17F}, true,
+           2 * whole - 11.01, 11.01, {-6927, 4222, 6.3F}, {-6932.2F, 4217.7F, 7.17F}, true,
            {Rect("ground", x0, y0, x0 + 32.4F, y0 + 32.4F, 6.3F), Rect("ground beside", x0 - 32.4F, y0, x0, y0 + 32.4F, 6.3F)});
     }
     // Drawn floors treat each other the same way: the platform stays up, and the ground under it goes.

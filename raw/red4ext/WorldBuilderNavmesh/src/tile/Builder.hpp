@@ -101,8 +101,11 @@ std::string CutTile(navtile::Tile &aTile, const std::vector<Area> &aCuts, const 
 // Floors closer in height than this are one floor where they overlap.
 inline constexpr double kSameFloorHeight = 1.0;
 
-// Raised floor this far above another is a floor of its own. Less than the height two corners are joined
-// over, so stairs join the ground along the line where they reach it.
+// A floor with a corner this far above the one that is there is raised.
 inline constexpr double kRaised = 0.3;
+
+// Raised floor and the one under it are joined along the line where they are this far apart, so stairs run down
+// to their first step.
+inline constexpr double kJoin = 0.05;
 
 } // namespace navbuild
