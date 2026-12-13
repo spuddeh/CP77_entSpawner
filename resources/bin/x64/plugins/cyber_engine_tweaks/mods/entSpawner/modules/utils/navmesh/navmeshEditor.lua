@@ -21,6 +21,7 @@ local utils = require("modules/utils/core/utils")
 local polygon = require("modules/utils/navmesh/navmeshPolygon")
 local solids = require("modules/utils/navmesh/navmeshSolids")
 local pick = require("modules/utils/navmesh/navmeshPick")
+local steps = require("modules/utils/navmesh/navmeshSteps")
 local gameLinks = require("modules/utils/navmesh/navmeshLinks")
 local objects = require("modules/utils/navmesh/navmeshObjects")
 local check = require("modules/utils/navmesh/navmeshCheck")
@@ -795,40 +796,77 @@ end
 
 local STAIRS = 15
 
--- Collision of stairs, metres: how thick it is, how far it runs on past the bottom step, into the ground, so that it has no
--- edge to step over, and how high one step is on the game's own stairs.
-local STAIR_THICK, STAIR_SUNK, STEP_HEIGHT = 0.2, 0.5, 0.2
+-- Collision of stairs, metres: how thick it is, and how far it runs on past the bottom step, into the ground, so that it has
+-- no edge to step over.
+local STAIR_THICK, STAIR_SUNK = 0.2, 0.5
+-- Heights are read this often (metres) along stairs, from this far over the line between the clicks, and this far past both.
+local STAIR_LOOK, STAIR_OVER, STAIR_PAST = 0.02, 0.8, 0.4
+-- How high one step is on nearly all of the game's stairs, for those whose shape cannot be read.
+local STEP_HEIGHT = 0.2
+
+---Where the slope of stairs starts and ends, along the way they go up from their lower edge.
+---@param foot table The middle of the lower edge.
+---@param fx number The way up, on plan.
+---@param fy number
+---@param run number
+---@param high number
+---@return number from
+---@return number low Its height there.
+---@return number to
+local function stairSlope(foot, fx, fy, run, high)
+    local heights, ground = {}, foot.z
+    for t = -STAIR_PAST, run + STAIR_PAST, STAIR_LOOK do
+        local along = math.max(0, math.min(1, t / run))
+        local z = foot.z + (high - foot.z) * along + STAIR_OVER
+        local point = pick.along(Vector4.new(foot.x + fx * t, foot.y + fy * t, z, 1), Vector4.new(0, 0, -1, 0))
+        if point then
+            heights[#heights + 1] = { t = t, z = point.z }
+            -- The first click can be on the bottom step, and not on the ground before it.
+            if t < 0 and foot.z - point.z < STAIR_PAST then ground = math.min(ground, point.z) end
+        end
+    end
+    local from, to = steps.slope(heights, ground, high)
+    if from and math.abs(from) < 1 + STAIR_PAST and math.abs(to - run) < 1 + STAIR_PAST then return from, ground, to end
+
+    -- The clicks give the line through the inner corners of the steps. Half a step further out is their middle.
+    local mesh = solids.meshAt({ x = foot.x + fx * run / 2, y = foot.y + fy * run / 2, z = (foot.z + high) / 2 })
+    local count = math.max(1, math.floor((high - foot.z) / (STEP_HEIGHT * (mesh and math.abs(mesh.scale.z) or 1)) + 0.5))
+    return -run / count / 2, foot.z, run - run / count / 2
+end
 
 ---The box for the collision of stairs: as wide as the clicks, with its top through the middle of each step, as on the game's
----own. The clicks give a line through the inner corners, as a click on a mesh lands on the box round it. Half a step further
----out is the middle.
+---own.
 ---@param a table
 ---@param b table
 ---@param top table
----@param stepHeight number
 ---@return navmeshBox
-local function stairBox(a, b, top, stepHeight)
+local function stairBox(a, b, top)
     local ex, ey = b.x - a.x, b.y - a.y
     local width = math.sqrt(ex * ex + ey * ey)
     ex, ey = ex / width, ey / width
     local run = (top.y - a.y) * ex - (top.x - a.x) * ey
-    -- The way the stairs run from the bottom step, on plan.
+    -- The way the stairs run from the clicked edge, on plan.
     local side = run < 0 and -1 or 1
     local fx, fy = -ey * side, ex * side
     run = math.abs(run)
 
-    local low = (a.z + b.z) / 2
-    local length = math.sqrt(run * run + (top.z - low) ^ 2)
-    local across, up = run / length, (top.z - low) / length
-    -- The middle of the top side, along the slope from the bottom step. The lower end is the one that is sunk.
-    local along = (length - (up < 0 and -STAIR_SUNK or STAIR_SUNK)) / 2
-    local steps = math.max(1, math.floor(math.abs(top.z - low) / stepHeight + 0.5))
-    local out = run / steps / 2 * (up < 0 and -1 or 1)
+    local foot, high = { x = (a.x + b.x) / 2, y = (a.y + b.y) / 2, z = (a.z + b.z) / 2 }, top.z
+    if high < foot.z then
+        -- Drawn from the top down.
+        foot, high = { x = foot.x + fx * run, y = foot.y + fy * run, z = high }, foot.z
+        fx, fy = -fx, -fy
+    end
+
+    local from, low, to = stairSlope(foot, fx, fy, run, high)
+    local length = math.sqrt((to - from) ^ 2 + (high - low) ^ 2)
+    local across, up = (to - from) / length, (high - low) / length
+    -- The middle of the top side, along the slope from where it starts.
+    local along = (length - STAIR_SUNK) / 2
     local half = STAIR_THICK / 2
     return {
         position = {
-            x = (a.x + b.x) / 2 + fx * (across * along + up * half - out),
-            y = (a.y + b.y) / 2 + fy * (across * along + up * half - out),
+            x = foot.x + fx * (from + across * along + up * half),
+            y = foot.y + fy * (from + across * along + up * half),
             z = low + up * along - across * half
         },
         pitch = math.deg(math.atan2(up, across)),
@@ -851,11 +889,7 @@ function navmeshEditor.addStairs(a, b, top)
 
     local shape = document.shapes[document.addShape("floor", corners, STAIRS, false)]
     shape.repaint = true
-    if settings.navmeshStairCollision then
-        -- The steps of a mesh that was made taller or lower are too.
-        local mesh = solids.meshAt(polygon.middle(corners))
-        shape.box = stairBox(a, b, top, STEP_HEIGHT * (mesh and math.abs(mesh.scale.z) or 1))
-    end
+    if settings.navmeshStairCollision then shape.box = stairBox(a, b, top) end
     local rise = math.abs(top.z - (a.z + b.z) / 2)
     local slope = math.deg(math.atan2(rise, run))
     navmeshEditor.toolStatus = string.format("Stairs added: %.1f m high, %.1f m wide, %.0f degrees steep.%s", rise, width, slope,
