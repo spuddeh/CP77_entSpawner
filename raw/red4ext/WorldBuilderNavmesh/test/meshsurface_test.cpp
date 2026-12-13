@@ -1,0 +1,235 @@
+// Finds the floors and stairs of made-up shapes and checks them. With files of triangles, as meshshape_test writes them, it
+// prints what each one has: meshsurface_test <x y z scale> <file>...
+#include "mesh/Surfaces.hpp"
+
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <iterator>
+
+using namespace meshshape;
+
+namespace {
+
+double s_turn = 0, s_x = 0, s_y = 0, s_z = 0;
+
+void Corner(std::vector<double> &aOut, double x, double y, double z) {
+  aOut.insert(aOut.end(), {s_x + x * std::cos(s_turn) - y * std::sin(s_turn), s_y + x * std::sin(s_turn) + y * std::cos(s_turn), s_z + z});
+}
+
+// A box with its sides out.
+void Box(std::vector<double> &aOut, double x0, double y0, double z0, double x1, double y1, double z1) {
+  const double c[8][3] = {{x0, y0, z0}, {x1, y0, z0}, {x1, y1, z0}, {x0, y1, z0}, {x0, y0, z1}, {x1, y0, z1}, {x1, y1, z1}, {x0, y1, z1}};
+  const int quads[6][4] = {{3, 2, 1, 0}, {4, 5, 6, 7}, {0, 1, 5, 4}, {1, 2, 6, 5}, {2, 3, 7, 6}, {3, 0, 4, 7}};
+  for (const auto &q : quads) {
+    for (const int n : {0, 1, 2, 0, 2, 3}) {
+      Corner(aOut, c[q[n]][0], c[q[n]][1], c[q[n]][2]);
+    }
+  }
+}
+
+int s_failed = 0;
+void Expect(const char *aWhat, double aGot, double aWant, double aNear) {
+  if (!(std::fabs(aGot - aWant) <= aNear)) {
+    printf("fail %s: %.4f, not %.4f\n", aWhat, aGot, aWant);
+    ++s_failed;
+  }
+}
+
+// How high the top of a slab is at a place, in the shape's own space.
+double TopAt(const Slab &s, double x, double y) {
+  const double wx = s_x + x * std::cos(s_turn) - y * std::sin(s_turn), wy = s_y + x * std::sin(s_turn) + y * std::cos(s_turn);
+  const Point up{s.right.y * s.forward.z - s.right.z * s.forward.y, s.right.z * s.forward.x - s.right.x * s.forward.z,
+                 s.right.x * s.forward.y - s.right.y * s.forward.x};
+  const Point top{s.middle.x + up.x * s.half[2], s.middle.y + up.y * s.half[2], s.middle.z + up.z * s.half[2]};
+  return top.z - (up.x * (wx - top.x) + up.y * (wy - top.y)) / up.z - s_z;
+}
+
+void Print(const std::vector<Surface> &aSurfaces) {
+  for (const Surface &s : aSurfaces) {
+    double low = 1e30, high = -1e30;
+    for (const Point &p : s.corners) {
+      low = (std::min)(low, p.z), high = (std::max)(high, p.z);
+    }
+    printf("  %s %.2f m2, %zu corners, %zu holes, %zu boxes, %.2f to %.2f\n", s.stairs ? "stairs" : "floor", s.area, s.corners.size(), s.holes.size(),
+           s.slabs.size(), low, high);
+    if (std::getenv("SURFACE_POINTS")) {
+      const auto list = [](char kind, const std::vector<Point> &points) {
+        printf("%c", kind);
+        for (const Point &p : points) {
+          printf(" %.4f %.4f %.4f", p.x, p.y, p.z);
+        }
+        printf("\n");
+      };
+      list(s.stairs ? 'S' : 'F', s.corners);
+      for (const auto &hole : s.holes) {
+        list('H', hole);
+      }
+      for (const Slab &b : s.slabs) {
+        std::vector<Point> top;
+        const Point up{b.right.y * b.forward.z - b.right.z * b.forward.y, b.right.z * b.forward.x - b.right.x * b.forward.z, b.right.x * b.forward.y - b.right.y * b.forward.x};
+        for (const auto &[r, f] : {std::pair{-1, -1}, {1, -1}, {1, 1}, {-1, 1}}) {
+          const double x = r * b.half[0], y = f * b.half[1], z = b.half[2];
+          top.push_back({b.middle.x + b.right.x * x + b.forward.x * y + up.x * z, b.middle.y + b.right.y * x + b.forward.y * y + up.y * z,
+                         b.middle.z + b.right.z * x + b.forward.z * y + up.z * z});
+        }
+        list('B', top);
+      }
+    }
+  }
+}
+
+void Flight(double aRise, double aDeep, int aSteps, bool aLanding) {
+  std::vector<double> t;
+  for (int i = 0; i < aSteps; ++i) {
+    Box(t, 0, i * aDeep, 0, 2, (i + 1) * aDeep, (i + 1) * aRise);
+  }
+  const double end = aSteps * aDeep;
+  if (aLanding) {
+    Box(t, -1, end, 0, 3, end + 2, (aSteps + 1) * aRise);
+  }
+  const auto found = FindSurfaces(t);
+  char name[96];
+  snprintf(name, sizeof name, "%.2f high %.2f deep x%d%s turned %.1f", aRise, aDeep, aSteps, aLanding ? " landing" : "", s_turn);
+  const size_t want = aLanding ? 2 : 1;
+  if (found.size() != want || !found[0].stairs) {
+    printf("fail %s: %zu surfaces\n", name, found.size());
+    Print(found);
+    ++s_failed;
+    return;
+  }
+  Expect(name, found[0].area, 2 * end, 0.03);
+  double low = 1e30, high = -1e30;
+  for (const Point &p : found[0].corners) {
+    low = (std::min)(low, p.z - s_z), high = (std::max)(high, p.z - s_z);
+  }
+  Expect(name, low, 0, 0.005);
+  Expect(name, high, (aLanding ? aSteps + 1 : aSteps) * aRise, 0.005);
+  for (int i = 0; i < aSteps; ++i) {
+    Expect(name, TopAt(found[0].slabs[0], 1, (i + 0.5) * aDeep), (i + 1) * aRise, 0.01);
+  }
+  if (aLanding) {
+    Expect("landing", found[1].area, 4.02 * 2.02, 0.03);
+  }
+}
+
+} // namespace
+
+int main(int argc, char **argv) {
+  if (argc > 2) {
+    const double scale = std::atof(argv[1]);
+    for (int a = 2; a < argc; ++a) {
+      std::ifstream in(argv[a], std::ios::binary);
+      const std::vector<char> bytes((std::istreambuf_iterator<char>(in)), {});
+      std::vector<double> t(bytes.size() / sizeof(float));
+      for (size_t i = 0; i < t.size(); ++i) {
+        float value;
+        std::memcpy(&value, bytes.data() + i * sizeof(float), sizeof value);
+        t[i] = value * scale;
+      }
+      const auto start = std::chrono::steady_clock::now();
+      const auto found = FindSurfaces(t);
+      const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+      printf("%s: %zu triangles, %.1f ms, %zu surfaces\n", argv[a], t.size() / 9, ms, found.size());
+      Print(found);
+    }
+    return 0;
+  }
+
+  for (const double turn : {0.0, 0.4, 2.2}) {
+    s_turn = turn;
+    s_x = turn * -3000, s_y = turn * 1900, s_z = turn * 10;
+    Flight(0.2, 0.3, 10, true);
+    Flight(0.2, 0.3, 10, false);
+    Flight(0.12, 0.5, 6, true);
+    Flight(0.18, 0.28, 17, true);
+    Flight(0.3, 0.4, 10, true);
+    Flight(0.35, 0.26, 5, true);
+
+    std::vector<double> t;
+    Box(t, 0, 0, 0, 6, 4, 0.2);
+    auto found = FindSurfaces(t);
+    Expect("a slab is one floor", static_cast<double>(found.size()), 1, 0);
+    if (found.size() == 1) {
+      Expect("its size", found[0].area, 6.02 * 4.02, 0.01);
+      Expect("its corners", static_cast<double>(found[0].corners.size()), 4, 0);
+      Expect("its boxes", static_cast<double>(found[0].slabs.size()), 1, 0);
+      Expect("its top", TopAt(found[0].slabs[0], 3, 2), 0.2, 1e-4);
+      Expect("half its length", (std::max)(found[0].slabs[0].half[0], found[0].slabs[0].half[1]), 3, 0.002);
+    }
+
+    Box(t, 2, 1, 0, 3, 2, 3);
+    found = FindSurfaces(t);
+    Expect("a pillar is a hole", found.empty() ? -1 : static_cast<double>(found.back().holes.size()), 1, 0);
+
+    t.clear();
+    Box(t, 0, 0, 0, 5, 2, 0.2);
+    Box(t, 0, 2, 0, 2, 6, 0.2);
+    found = FindSurfaces(t);
+    Expect("an L is one floor", static_cast<double>(found.size()), 1, 0);
+    if (found.size() == 1) {
+      Expect("the L's corners", static_cast<double>(found[0].corners.size()), 6, 0);
+      Expect("the L's boxes", static_cast<double>(found[0].slabs.size()), 2, 0);
+    }
+
+    t.clear();
+    Box(t, 0, 0, 0, 5, 5, 0.2);
+    Box(t, 0, 0, 2.5, 5, 5, 2.7);
+    Expect("two storeys", static_cast<double>(FindSurfaces(t).size()), 2, 0);
+
+    t.clear();
+    Box(t, 0, 0, 0, 5, 5, 0.2);
+    Box(t, 0, 0, 1.2, 5, 5, 1.4);
+    Expect("no room under a low roof", static_cast<double>(FindSurfaces(t).size()), 1, 0);
+
+    t.clear();
+    Box(t, 0, 0, 0, 0.1, 4, 3);
+    Expect("a thin wall has no floor", static_cast<double>(FindSurfaces(t).size()), 0, 0);
+
+    t.clear();
+    Box(t, 0, 0, 0, 5, 3, 0.2);
+    Box(t, 0, 3, 0, 5, 6, 0.45);
+    found = FindSurfaces(t);
+    Expect("one step between two floors", static_cast<double>(found.size()), 3, 0);
+  }
+  {
+    // Both sides of every triangle, as parts marked two-sided have.
+    std::vector<double> open;
+    for (int i = 0; i < 8; ++i) {
+      Box(open, 0, i * 0.3, (i + 1) * 0.2 - 0.02, 2, i * 0.3 + 0.26, (i + 1) * 0.2);
+    }
+    const size_t had = open.size();
+    for (size_t i = 0; i < had; i += 9) {
+      for (const size_t corner : {0, 6, 3}) {
+        for (size_t axis = 0; axis < 3; ++axis) {
+          const double value = open[i + corner + axis];
+          open.push_back(value);
+        }
+      }
+    }
+    const auto found = FindSurfaces(open);
+    Expect("two-sided open steps", found.size() == 1 && found[0].stairs ? 1 : 0, 1, 0);
+  }
+
+  // A spiral: twelve steps round a post.
+  s_turn = s_x = s_y = s_z = 0;
+  std::vector<double> t;
+  for (int i = 0; i < 12; ++i) {
+    const double a = i * 0.4, b = (i + 1) * 0.4, z = (i + 1) * 0.2;
+    const double p[4][2] = {{0.4 * std::cos(a), 0.4 * std::sin(a)}, {1.8 * std::cos(a), 1.8 * std::sin(a)}, {1.8 * std::cos(b), 1.8 * std::sin(b)}, {0.4 * std::cos(b), 0.4 * std::sin(b)}};
+    for (const int n : {0, 1, 2, 0, 2, 3}) {
+      Corner(t, p[n][0], p[n][1], z);
+    }
+  }
+  const auto spiral = FindSurfaces(t);
+  int stairs = 0;
+  for (const Surface &s : spiral) {
+    stairs += s.stairs;
+  }
+  Expect("a spiral's steps", stairs, 12, 0);
+  printf(s_failed ? "%d failed\n" : "all pass\n", s_failed);
+  return s_failed ? 1 : 0;
+}

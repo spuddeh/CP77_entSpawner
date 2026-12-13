@@ -22,12 +22,14 @@ local LOOK_SECONDS = 0.2
 ---@field onlyChange boolean? With `repaint`: it adds no floor, and only gives its surface to floor already there.
 ---@field points table[] Corners in order, each { x, y, z } where it was clicked.
 ---@field gameTile boolean? A cut-out that also cuts the game's own navmesh where it overlaps it.
----@field box navmeshBox? Collision to place with a new shape. It is taken off the shape when its element is made.
+---@field boxes navmeshBox[]? Collision to place with a new shape. It is taken off the shape when its element is made.
+---@field together table? New shapes with the same one go in one group, called its `name`. It is taken off as well.
 
 ---@class navmeshBox
 ---@field position table { x, y, z }
 ---@field pitch number
 ---@field yaw number
+---@field roll number?
 ---@field extents table Half its size: { x, y, z }.
 ---@field stairs boolean
 
@@ -114,7 +116,7 @@ end
 local function makeBox(box, name, parent)
     local collider = require("modules/classes/spawn/collision/collider"):new()
     collider:loadSpawnData({ shape = 0, extents = box.extents, stairs = box.stairs }, Vector4.new(box.position.x, box.position.y, box.position.z, 0),
-        EulerAngles.new(0, box.pitch, box.yaw))
+        EulerAngles.new(box.roll or 0, box.pitch, box.yaw))
 
     local element = require("modules/classes/editor/spawnableElement"):new(saveState.spawnedUI)
     element:load({ name = name, spawnable = collider:save(), modulePath = "modules/classes/editor/spawnableElement" })
@@ -123,22 +125,30 @@ local function makeBox(box, name, parent)
 end
 
 ---Makes the element of a shape, in a group with its collision when it has some.
+---@param groups table<table, element> The groups made so far, by `navmeshShape.together`.
 ---@return navmeshElement element
----@return element top What was added to the parent.
-local function makeShape(shape, parent)
-    local name, box = shape.name, shape.box
-    shape.name, shape.box = nil, nil
-    if not box then
+---@return element? top What was added to the parent, nil when it went into a group that was there.
+local function makeShape(shape, parent, groups)
+    local name, boxes, together = shape.name, shape.boxes or {}, shape.together
+    shape.name, shape.boxes, shape.together = nil, nil, nil
+    if #boxes == 0 and not together then
         local element = navmeshDocument.make({ shape = shape }, name, parent)
         return element, element
     end
 
-    local group = require("modules/classes/editor/positionableGroup"):new(saveState.spawnedUI)
-    group:setParent(parent)
+    local group, top = together and groups[together], nil
+    if not group then
+        group = require("modules/classes/editor/positionableGroup"):new(saveState.spawnedUI)
+        group:setParent(parent)
+        top = group
+        if together then groups[together], group.name = group, together.name end
+    end
     local element = navmeshDocument.make({ shape = shape }, name, group)
-    group.name = element.name .. " with collision"
-    makeBox(box, element.name .. " collision", group)
-    return element, group
+    if not together then group.name = element.name .. " with collision" end
+    for index, box in ipairs(boxes) do
+        makeBox(box, element.name .. " collision" .. (#boxes > 1 and " " .. index or ""), group)
+    end
+    return element, top
 end
 
 ---Selects elements, and nothing else.
@@ -163,10 +173,11 @@ local function flush()
 
     sessionSnapshot.consume("drew navmesh")
     local parent = saveState.spawnedUI.spawner.baseUI.spawnUI.getSpawnTargetParent()
-    local made, tops, byPair = {}, {}, {}
+    local made, tops, byPair, groups = {}, {}, {}, {}
     for _, object in ipairs(list) do
         if object.points then
-            made[#made + 1], tops[#made + 1] = makeShape(object, parent)
+            local element, top = makeShape(object, parent, groups)
+            made[#made + 1], tops[#tops + 1] = element, top
         else
             local links = object.pair and byPair[object.pair]
             if links then
@@ -182,7 +193,7 @@ local function flush()
     for index, links in ipairs(made) do
         if not links.isNavmesh then
             made[index] = navmeshDocument.make({ links = links }, nil, parent)
-            tops[index] = made[index]
+            tops[#tops + 1] = made[index]
         end
     end
 

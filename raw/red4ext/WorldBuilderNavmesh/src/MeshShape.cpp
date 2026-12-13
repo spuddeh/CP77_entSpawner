@@ -3,6 +3,7 @@
 
 #include "mesh/File.hpp"
 #include "mesh/Shape.hpp"
+#include "mesh/Surfaces.hpp"
 
 #include <RED4ext/RED4ext.hpp>
 #include <RED4ext/ResourceDepot.hpp>
@@ -15,7 +16,9 @@
 
 #include <algorithm>
 #include <malloc.h>
+#include <chrono>
 #include <cstdlib>
+#include <future>
 #include <memory>
 #include <string_view>
 #include <unordered_map>
@@ -298,33 +301,112 @@ void MakeRoom(const std::string &aFor) {
   }
 }
 
-} // namespace
-
-float Cast(const char *aPath, const float aOrigin[3], const float aDirection[3]) {
-  const std::string path = aPath;
-  Kept &kept = s_kept[path];
+// The shape of a mesh, read when it is not kept. Null when there is none, and aLoading says whether there will be.
+const meshshape::Shape *ShapeOf(const std::string &aPath, bool &aLoading) {
+  aLoading = false;
+  Kept &kept = s_kept[aPath];
   kept.used = ++s_uses;
   if (kept.shape.triangles.empty()) {
     const ULONGLONG now = GetTickCount64();
     if (kept.failedAt != 0 && now - kept.failedAt < kRetryMs) {
-      return -2.0F;
+      return nullptr;
     }
     std::vector<float> triangles;
-    if (Read(aPath, triangles, kept.token) == kLoading) {
-      return -2.0F;
+    if (Read(aPath.c_str(), triangles, kept.token) == kLoading) {
+      aLoading = true;
+      return nullptr;
     }
     kept.token = nullptr;
     if (triangles.empty()) {
       kept.failedAt = now;
-      return -2.0F;
+      return nullptr;
     }
     triangles.shrink_to_fit();
     kept.shape = meshshape::Make(std::move(triangles));
     kept.failedAt = 0;
     s_bytes += BytesOf(kept);
-    MakeRoom(path);
+    MakeRoom(aPath);
   }
-  return meshshape::Cast(kept.shape, aOrigin, aDirection);
+  return &kept.shape;
+}
+
+std::unordered_map<int, std::future<std::vector<float>>> s_jobs;
+int s_lastJob = 0;
+
+std::vector<float> Told(const std::vector<meshshape::Surface> &aSurfaces) {
+  std::vector<float> out{1.0F};
+  const auto add = [&](double value) { out.push_back(static_cast<float>(value)); };
+  const auto point = [&](const meshshape::Point &p) { add(p.x), add(p.y), add(p.z); };
+  for (const meshshape::Surface &surface : aSurfaces) {
+    add(surface.stairs), add(surface.area), add(static_cast<double>(surface.corners.size()));
+    for (const meshshape::Point &p : surface.corners) {
+      point(p);
+    }
+    add(static_cast<double>(surface.holes.size()));
+    for (const auto &hole : surface.holes) {
+      add(static_cast<double>(hole.size()));
+      for (const meshshape::Point &p : hole) {
+        point(p);
+      }
+    }
+    add(static_cast<double>(surface.slabs.size()));
+    for (const meshshape::Slab &slab : surface.slabs) {
+      point(slab.middle), point(slab.right), point(slab.forward);
+      add(slab.half[0]), add(slab.half[1]), add(slab.half[2]), add(slab.stairs);
+    }
+  }
+  return out;
+}
+
+} // namespace
+
+int StartSurfaces(const std::vector<Placed> &aMeshes) {
+  if (aMeshes.empty()) {
+    return -1;
+  }
+  std::vector<double> triangles;
+  for (const Placed &mesh : aMeshes) {
+    bool loading = false;
+    const meshshape::Shape *shape = ShapeOf(mesh.path, loading);
+    if (!shape) {
+      return loading ? 0 : -1;
+    }
+    const double *x = mesh.x, *y = mesh.y, *z = mesh.z;
+    const double size = x[0] * (y[1] * z[2] - y[2] * z[1]) - x[1] * (y[0] * z[2] - y[2] * z[0]) + x[2] * (y[0] * z[1] - y[1] * z[0]);
+    // The front of a triangle in the game's files is clockwise, unless the mesh is mirrored.
+    const size_t order[3] = {0, size > 0 ? 6U : 3U, size > 0 ? 3U : 6U};
+    const std::vector<float> &from = shape->triangles;
+    for (size_t i = 0; i + 8 < from.size(); i += 9) {
+      for (const size_t corner : order) {
+        const float *p = &from[i + corner];
+        for (int axis = 0; axis < 3; ++axis) {
+          triangles.push_back(mesh.at[axis] - aMeshes[0].at[axis] + x[axis] * p[0] + y[axis] * p[1] + z[axis] * p[2]);
+        }
+      }
+    }
+  }
+  const int number = ++s_lastJob;
+  s_jobs[number] = std::async(std::launch::async, [triangles = std::move(triangles)] { return Told(meshshape::FindSurfaces(triangles)); });
+  return number;
+}
+
+std::vector<float> Surfaces(int aNumber) {
+  const auto job = s_jobs.find(aNumber);
+  if (job == s_jobs.end()) {
+    return {-1.0F};
+  }
+  if (job->second.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+    return {0.0F};
+  }
+  std::vector<float> out = job->second.get();
+  s_jobs.erase(job);
+  return out;
+}
+
+float Cast(const char *aPath, const float aOrigin[3], const float aDirection[3]) {
+  bool loading = false;
+  const meshshape::Shape *shape = ShapeOf(aPath, loading);
+  return shape ? meshshape::Cast(*shape, aOrigin, aDirection) : -2.0F;
 }
 
 std::string Status() {

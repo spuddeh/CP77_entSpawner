@@ -44,7 +44,7 @@ add_executable(navbuild_paint test/navbuild_paint.cpp)
 target_link_libraries(navbuild_paint PRIVATE navtile)
 
 # The triangles of a mesh, with no game or SDK dependency.
-add_library(meshshape STATIC src/mesh/Shape.cpp src/mesh/File.cpp)
+add_library(meshshape STATIC src/mesh/Shape.cpp src/mesh/File.cpp src/mesh/Surfaces.cpp)
 target_include_directories(meshshape PUBLIC src)
 
 add_executable(meshshape_test test/meshshape_test.cpp)
@@ -52,6 +52,9 @@ target_link_libraries(meshshape_test PRIVATE meshshape)
 
 add_executable(meshcast_test test/meshcast_test.cpp)
 target_link_libraries(meshcast_test PRIVATE meshshape)
+
+add_executable(meshsurface_test test/meshsurface_test.cpp)
+target_link_libraries(meshsurface_test PRIVATE meshshape)
 
 # Unpacks a block of a game file with the game's own oo2ext_7_win64.dll.
 add_executable(meshfile_test test/meshfile_test.cpp)

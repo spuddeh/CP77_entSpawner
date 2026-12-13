@@ -383,6 +383,28 @@ local function drawCheck()
     end
 end
 
+---A button that makes navmesh from what is selected in the Spawned tab.
+---@param kind string "floor" or "cut".
+local function drawFromSelection(kind, label, tooltip)
+    local count = objects.count()
+    ImGui.BeginDisabled(count == 0 or objects.busy() or scan.running or navmeshEditor.editing ~= nil)
+    if ImGui.Button(string.format("%s (%d)##navmeshObjects%s", label, count, kind)) then objects.make(kind) end
+    ImGui.EndDisabled()
+    style.wrappedTooltip(tooltip .. "\nThe markers of a selected area outline are used as its corners.", ImGuiHoveredFlags.AllowWhenDisabled)
+end
+
+---Navmesh and collision for what is selected, all at once.
+local function drawWalkable()
+    style.sectionHeaderStart("SELECTION", "Select what you built in the Spawned tab: one thing, several or a whole group.")
+    drawFromSelection("floor", IconGlyphs.AutoFix .. " Make walkable", "Find every floor and flight of stairs on what is selected in the Spawned tab, and give them navmesh. They go in a new group, where each can be changed or deleted."
+        .. "\nSelect stairs together with the floors they lead to, so that they join up.")
+    ImGui.PushID("walkable")
+    navmeshSettingsUI.drawStairs()
+    ImGui.PopID()
+    if objects.status ~= "" then style.styledTextWrapped(objects.status, style.mutedColor) end
+    style.sectionHeaderEnd()
+end
+
 ---The tools, and what the one in use needs.
 local function drawTools()
     style.sectionHeaderStart("TOOLS", "Pick a tool, then click in the world. Click it again to put it down.")
@@ -409,15 +431,8 @@ local function drawTools()
     elseif navmeshEditor.tool == navmeshEditor.tools.link then
         navmeshSettingsUI.drawNewLinks()
     end
-    if navmeshEditor.tool == navmeshEditor.tools.floor or navmeshEditor.tool == navmeshEditor.tools.cut then
-        local count = objects.count()
-        local kind = navmeshEditor.tool == navmeshEditor.tools.floor and "floor" or "cut"
-        ImGui.BeginDisabled(count == 0 or objects.busy() or scan.running)
-        if ImGui.Button(string.format("%s From selection (%d)##navmeshObjects", IconGlyphs.CubeOutline, count)) then objects.make(kind) end
-        ImGui.EndDisabled()
-        style.wrappedTooltip((kind == "floor" and "Make a floor on top of each thing selected in the Spawned tab."
-            or "Make a cut-out round each thing selected in the Spawned tab, with a person's width to spare.")
-            .. "\nThe markers of a selected area outline are used as its corners.", ImGuiHoveredFlags.AllowWhenDisabled)
+    if navmeshEditor.tool == navmeshEditor.tools.cut then
+        drawFromSelection("cut", IconGlyphs.CubeOutline .. " From selection", "Make a cut-out round each thing selected in the Spawned tab, with a person's width to spare.")
     end
     drawToolStatus(navmeshEditor.tool)
     drawScan()
@@ -513,6 +528,7 @@ function navmeshUI.draw()
     drawTop()
     ImGui.Separator()
     ImGui.Spacing()
+    drawWalkable()
     drawTools()
     drawIssues()
     drawView()

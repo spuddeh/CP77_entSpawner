@@ -706,6 +706,46 @@ void Native_MeshCast(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, float
   }
 }
 
+// native func WBMeshFindSurfaces(paths: array<String>, places: array<Float>) -> Int32
+// See MeshShape::StartSurfaces. Twelve numbers a mesh: where it is, then its x, y and z axes, each as long as its size.
+void Native_MeshFindSurfaces(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, int32_t *aOut, int64_t) {
+  RED4ext::DynArray<RED4ext::CString> paths;
+  RED4ext::DynArray<float> places;
+  RED4ext::GetParameter(aFrame, &paths);
+  RED4ext::GetParameter(aFrame, &places);
+  aFrame->code++;
+  std::vector<MeshShape::Placed> meshes;
+  for (uint32_t i = 0; i < paths.size() && (i + 1) * 12 <= places.size(); ++i) {
+    MeshShape::Placed mesh;
+    mesh.path = paths[i].c_str();
+    double *parts[4] = {mesh.at, mesh.x, mesh.y, mesh.z};
+    for (uint32_t n = 0; n < 12; ++n) {
+      parts[n / 3][n % 3] = places[i * 12 + n];
+    }
+    meshes.push_back(std::move(mesh));
+  }
+  const int number = MeshShape::StartSurfaces(meshes);
+  if (aOut) {
+    *aOut = number;
+  }
+}
+
+// native func WBMeshSurfaces(number: Int32) -> array<Float>
+// See MeshShape::Surfaces.
+void Native_MeshSurfaces(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::DynArray<float> *aOut, int64_t) {
+  int32_t number = 0;
+  RED4ext::GetParameter(aFrame, &number);
+  aFrame->code++;
+  const std::vector<float> values = MeshShape::Surfaces(number);
+  if (aOut) {
+    aOut->Clear();
+    aOut->Reserve(static_cast<uint32_t>(values.size()));
+    for (const float value : values) {
+      aOut->PushBack(value);
+    }
+  }
+}
+
 // native func WBMeshStatus() -> String
 void Native_MeshStatus(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::CString *aOut, int64_t) {
   aFrame->code++;
@@ -764,6 +804,8 @@ void RegisterNatives() {
   RegisterNative("WBNavRestoreGame", &Native_RestoreGame, {});
   RegisterNative("WBNavRemoveBuilt", &Native_RemoveBuilt, {});
   RegisterNative("WBMeshCast", &Native_MeshCast, {{"String", "path"}, {"Vector4", "origin"}, {"Vector4", "direction"}}, "Float");
+  RegisterNative("WBMeshFindSurfaces", &Native_MeshFindSurfaces, {{"array:String", "paths"}, {"array:Float", "places"}}, "Int32");
+  RegisterNative("WBMeshSurfaces", &Native_MeshSurfaces, {{"Int32", "number"}}, "array:Float");
   RegisterNative("WBMeshStatus", &Native_MeshStatus, {});
   RegisterNative("WBMeshShape", &Native_MeshShape, {{"String", "path"}}, "array:Float");
   RegisterNative("WBCollisionFlags", &Native_CollisionFlags, {{"handle:entIComponent", "component"}, {"Int32", "flags"}});
