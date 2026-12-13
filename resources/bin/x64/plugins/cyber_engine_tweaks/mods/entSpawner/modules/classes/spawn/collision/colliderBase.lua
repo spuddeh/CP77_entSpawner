@@ -239,7 +239,7 @@ function colliderBase:draw()
     ImGui.SetCursorPosX(self.maxPropertyWidth)
     local stairsChanged, climbChanged
     self.stairs, stairsChanged = style.trackedCheckbox(self.object, "##collisionStairs", self.stairs)
-    style.wrappedTooltip("NPCs take this as stairs: they slow down and step, instead of walking as on level ground.\nUse one slope over the front edges of the steps, not a box for each step.")
+    style.wrappedTooltip("NPCs take this as stairs: they slow down and step, instead of walking as on level ground.\nUse one slope through the middle of the steps, as the game's own stairs have, not a box for each step.")
 
     style.mutedText("Not Climbable")
     ImGui.SameLine()
