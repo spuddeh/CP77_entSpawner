@@ -1804,6 +1804,9 @@ local function drawPending(ctx, pen)
     end
 end
 
+-- Whether what a build before a reload left in the navmesh has been taken out.
+local cleared = false
+
 ---Called every frame in the world. Builds a changed file into the game's navmesh, and while the
 ---editor is on draws the file and, with the CET overlay open, takes the mouse.
 ---@param overlayOpen boolean Whether the CET overlay is open.
@@ -1831,6 +1834,12 @@ local function frame(overlayOpen)
         if (builder.last and not builder.last.ok) or moved > REBUILD_DISTANCE then
             builtRevision = -1
         end
+    end
+
+    -- The plugin keeps what it built when CET reloads its mods, and the Spawned tab does not.
+    if not cleared and builder.available() then
+        cleared = true
+        builder.clear()
     end
 
     if document.revision ~= builtRevision and now - builtTime >= BUILD_INTERVAL and builder.available() then
