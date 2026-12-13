@@ -1,5 +1,6 @@
 local utils = require("modules/utils/core/utils")
 local settings = require("modules/utils/core/settings")
+local logger = require("modules/utils/core/logger")
 local style = require("modules/ui/style")
 local history = require("modules/utils/project/history")
 local visualizer = require("modules/utils/preview/visualizer")
@@ -109,7 +110,10 @@ function colliderBase:applyObjectFlags(entity)
 
     for _, component in pairs(entity:GetComponents()) do
         if component:IsA("entColliderComponent") then
-            pcall(function () Game.WBCollisionFlags(component, self:getObjectFlags()) end)
+            local ok, answer = pcall(function () return Game.WBCollisionFlags(component, self:getObjectFlags()) end)
+            if not ok or not string.find(tostring(answer), "^ok") then
+                logger:warn(string.format("[Collision] Stairs and Not Climbable only work once exported: %s", tostring(answer)))
+            end
         end
     end
 end
