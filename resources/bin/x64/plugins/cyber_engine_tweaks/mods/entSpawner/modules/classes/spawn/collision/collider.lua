@@ -118,8 +118,7 @@ function collider:onAssemble(entity)
 
     local query = physicsQueryFilter.new()
     query.mask1 = 0
-    -- Groups by bit, 4 being Static: NPCs put their feet on that, and not on the rest.
-    query.mask2 = 70107400 + 4
+    query.mask2 = colliderBase.getQueryMask(presets[self.preset + 1])
 
     local sim = physicsSimulationFilter.new()
     sim.mask1 = 114696

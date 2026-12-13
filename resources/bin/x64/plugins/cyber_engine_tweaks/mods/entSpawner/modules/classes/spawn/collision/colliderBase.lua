@@ -133,6 +133,31 @@ function colliderBase:save()
     return data
 end
 
+-- The game's collision groups, then its query groups, in the order of their bits in a filter's mask2.
+local GROUPS = {
+    "Player", "AI", "Static", "Dynamic", "Vehicle", "Tank", "Destructible", "Terrain", "Collider", "Particle", "Ragdoll", "Ragdoll Inner",
+    "Debris", "Cloth", "PlayerBlocker", "VehicleBlocker", "TankBlocker", "DestructibleCluster", "NPCBlocker", "PhotomodeCensorship",
+    "Visibility", "Audible", "Interaction", "Shooting", "Water", "NetworkDevice", "NPCTraceObstacle", "PhotoModeCamera",
+    "FoliageDestructible", "NPCNameplate", "NPCCollision"
+}
+-- What collision made by World Builder is always found by, as the cursor needs: Dynamic, Collider, PlayerBlocker, VehicleBlocker,
+-- TankBlocker, NPCBlocker, PhotomodeCensorship, Audible and NPCTraceObstacle.
+local EDITOR_MASK = 70107400
+
+---What finds collision with a preset: the groups the preset has in the game, and what the editor needs. An NPC's feet go
+---through collision that Visibility and Shooting do not find.
+---@param preset string
+---@return integer mask2 Of a `physicsQueryFilter`.
+function colliderBase.getQueryMask(preset)
+    local mask = EDITOR_MASK
+    local hint = " + " .. (colliderGenerics.hints[(presetToIndex[preset] or -1) + 1] or "") .. " + "
+    for index, group in ipairs(GROUPS) do
+        local bit = 2 ^ (index - 1)
+        if math.floor(mask / bit) % 2 == 0 and hint:find(" + " .. group .. " + ", 1, true) then mask = mask + bit end
+    end
+    return mask
+end
+
 function colliderBase.getColliderGenerics()
     return colliderGenerics
 end

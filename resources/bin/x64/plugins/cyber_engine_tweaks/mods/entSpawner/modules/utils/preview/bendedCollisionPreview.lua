@@ -108,7 +108,7 @@ local function makeFilter(preset)
 
     local query = physicsQueryFilter.new()
     query.mask1 = 0
-    query.mask2 = 70107400
+    query.mask2 = require("modules/classes/spawn/collision/colliderBase").getQueryMask(preset)
 
     local sim = physicsSimulationFilter.new()
     sim.mask1 = 114696
