@@ -41,8 +41,9 @@ local function partsOf(spawnable)
     for _, component in ipairs(entity:GetComponents()) do
         local ok, use = pcall(entityBuilder.shouldUseMesh, component)
         if ok and use.use then
+            -- A mesh with bones has no size of its own.
+            local scale = component.visualScale or { x = 1, y = 1, z = 1 }
             -- The number a path stands for, as not every mesh of a mod has its path known.
-            local scale = component.visualScale
             parts[#parts + 1] = { component = component, mesh = (tostring(component.mesh.hash):gsub("ULL$", "")), scale = { x = scale.x, y = scale.y, z = scale.z } }
         end
     end

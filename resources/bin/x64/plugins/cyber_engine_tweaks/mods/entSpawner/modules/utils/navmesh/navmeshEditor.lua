@@ -20,7 +20,7 @@ local settings = require("modules/utils/core/settings")
 local utils = require("modules/utils/core/utils")
 local polygon = require("modules/utils/navmesh/navmeshPolygon")
 local solids = require("modules/utils/navmesh/navmeshSolids")
-local pick = require("modules/utils/navmesh/navmeshPick")
+local surface = require("modules/utils/navmesh/navmeshPick")
 local steps = require("modules/utils/navmesh/navmeshSteps")
 local gameLinks = require("modules/utils/navmesh/navmeshLinks")
 local objects = require("modules/utils/navmesh/navmeshObjects")
@@ -818,7 +818,7 @@ local function stairSlope(foot, fx, fy, run, high)
     for t = -STAIR_PAST, run + STAIR_PAST, STAIR_LOOK do
         local along = math.max(0, math.min(1, t / run))
         local z = foot.z + (high - foot.z) * along + STAIR_OVER
-        local point = pick.along(Vector4.new(foot.x + fx * t, foot.y + fy * t, z, 1), Vector4.new(0, 0, -1, 0))
+        local point = surface.along(Vector4.new(foot.x + fx * t, foot.y + fy * t, z, 1), Vector4.new(0, 0, -1, 0))
         if point then
             heights[#heights + 1] = { t = t, z = point.z }
             -- The first click can be on the bottom step, and not on the ground before it.
@@ -1448,7 +1448,7 @@ local function update()
     navmeshEditor.cursor = nil
 
     if hovered then
-        navmeshEditor.cursor = pick.cursor()
+        navmeshEditor.cursor = surface.cursor()
     end
 
     local ctx = overlay.begin(1, 2)
