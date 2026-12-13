@@ -358,6 +358,40 @@ function style.tooltipHovered(hovered, text)
     ImGui.EndTooltip()
 end
 
+-- How wide a wrapped tooltip gets, in unscaled style units.
+local TOOLTIP_WIDTH = 380
+
+---Breaks text into lines between words, and keeps the line breaks it has.
+---@param text string
+---@param width number
+---@return string
+local function wrapText(text, width)
+    local lines = {}
+    for paragraph in (text .. "\n"):gmatch("(.-)\n") do
+        local line = ""
+        for word in paragraph:gmatch("%S+") do
+            local longer = line == "" and word or line .. " " .. word
+            if line ~= "" and ImGui.CalcTextSize(longer) > width then
+                lines[#lines + 1] = line
+                line = word
+            else
+                line = longer
+            end
+        end
+        lines[#lines + 1] = line
+    end
+    return table.concat(lines, "\n")
+end
+
+---Show a tooltip for the currently hovered item, wrapped when it is long.
+---@param text string Tooltip body text.
+---@param hoveredFlags number? Optional `ImGuiHoveredFlags` bitmask, e.g. `ImGuiHoveredFlags.AllowWhenDisabled`.
+function style.wrappedTooltip(text, hoveredFlags)
+    local hovered
+    if hoveredFlags ~= nil then hovered = ImGui.IsItemHovered(hoveredFlags) else hovered = ImGui.IsItemHovered() end
+    if hovered then style.tooltipHovered(true, wrapText(text, TOOLTIP_WIDTH * style.viewSize)) end
+end
+
 ---Show a tooltip for the currently hovered item.
 ---@param text string Tooltip body text.
 ---@param hoveredFlags number? Optional `ImGuiHoveredFlags` bitmask, e.g. `ImGuiHoveredFlags.AllowWhenDisabled`.

@@ -102,7 +102,7 @@ local function drawTop()
 
     local nextState, toggled = style.toggleButton(IconGlyphs.Rotate3d, editor.active)
     if toggled then editor.toggle(nextState) end
-    style.tooltip("Toggle 3D-Editor mode")
+    style.wrappedTooltip("Toggle 3D-Editor mode")
     ImGui.SameLine()
     nextState, toggled = style.toggleButton(IconGlyphs.EyeOutline, navmeshEditor.showLoaded or settings.navmeshShow)
     if toggled then
@@ -113,16 +113,16 @@ local function drawTop()
             settings.save()
         end
     end
-    style.tooltip("Show the navmesh the game has loaded round you. What you drew is always shown.")
+    style.wrappedTooltip("Show the navmesh the game has loaded round you. What you drew is always shown.")
 
     style.pushButtonNoBG(true)
     ImGui.SameLine()
     ImGui.BeginDisabled(editing)
     if ImGui.Button(IconGlyphs.Undo) then history.requestUndo() end
-    style.tooltip(tostring(history.index) .. " actions left\nCTRL-Z")
+    style.wrappedTooltip(tostring(history.index) .. " actions left\nCTRL-Z")
     ImGui.SameLine()
     if ImGui.Button(IconGlyphs.Redo) then history.requestRedo() end
-    style.tooltip(tostring(#history.actions - history.index) .. " actions left\nCTRL-Y")
+    style.wrappedTooltip(tostring(#history.actions - history.index) .. " actions left\nCTRL-Y")
     ImGui.EndDisabled()
     style.pushButtonNoBG(false)
     ImGui.SameLine()
@@ -160,7 +160,7 @@ local function toggleRow(buttons)
         used = used + width
 
         local _, clicked = style.toggleButton(button.label .. "##" .. button.id, button.on)
-        style.tooltip(button.tooltip)
+        style.wrappedTooltip(button.tooltip)
         if clicked then picked = index end
     end
 
@@ -202,7 +202,7 @@ local function drawSurfaces()
             settings.navmeshDroneHeight = math.max(0, math.min(height, 30))
             settings.save()
         end
-        style.tooltip("How far up the floor goes. Most of the game's own are 5 to 13 m above the ground.\nOver ground people walk, keep it 1.5 m up or more: lower than that, a drone flies along the ground instead.")
+        style.wrappedTooltip("How far up the floor goes. Most of the game's own are 5 to 13 m above the ground.\nOver ground people walk, keep it 1.5 m up or more: lower than that, a drone flies along the ground instead.")
     else
         ImGui.Spacing()
         style.mutedText("Where there is floor already")
@@ -256,7 +256,7 @@ local function drawToolStatus(tool)
                 walkTest.replay()
             end
             ImGui.EndDisabled()
-            style.tooltip("Run the last test again, between the same two points. Use it after changing the navmesh to see what the change did.", ImGuiHoveredFlags.AllowWhenDisabled)
+            style.wrappedTooltip("Run the last test again, between the same two points. Use it after changing the navmesh to see what the change did.", ImGuiHoveredFlags.AllowWhenDisabled)
         end
         if walkTest.status ~= "" then
             local failed = walkTest.last and not walkTest.running and walkTest.last.outcome ~= "arrived"
@@ -284,7 +284,7 @@ local function drawScan()
         settings.navmeshScanReach = math.max(5, math.min(reach, 25))
         settings.save()
     end
-    style.tooltip("How far round V the scan looks. It sees collision, and the meshes of any project loaded in World Builder whether they have collision or not.")
+    style.wrappedTooltip("How far round V the scan looks. It sees collision, and the meshes of any project loaded in World Builder whether they have collision or not.")
 
     ImGui.SetNextItemWidth(150 * style.viewSize)
     local height
@@ -293,19 +293,19 @@ local function drawScan()
         settings.navmeshScanMinHeight = math.max(0, math.min(height, 1.2))
         settings.save()
     end
-    style.tooltip("How tall something has to be to count as blocking the navmesh. NPCs step over or onto what is lower.\nThe game's own navmesh goes over things up to about 0.45 m. Lower this to have NPCs walk round those too.")
+    style.wrappedTooltip("How tall something has to be to count as blocking the navmesh. NPCs step over or onto what is lower.\nThe game's own navmesh goes over things up to about 0.45 m. Lower this to have NPCs walk round those too.")
     ImGui.EndDisabled()
 
     if not scan.placed then
         if style.successButton(IconGlyphs.Radar .. " Start scan##navmeshScan") then scan.start() end
-        style.tooltip("Scan inside the ring. It stays where it is until Re-scan.")
+        style.wrappedTooltip("Scan inside the ring. It stays where it is until Re-scan.")
     elseif scan.running then
         ImGui.BeginDisabled(true)
         ImGui.Button(IconGlyphs.Radar .. " Scanning...##navmeshScan")
         ImGui.EndDisabled()
     else
         if ImGui.Button(IconGlyphs.Refresh .. " Re-scan##navmeshScan") then scan.cancel() end
-        style.tooltip("Drop what is left on the list and bring the ring back to V.")
+        style.wrappedTooltip("Drop what is left on the list and bring the ring back to V.")
         ImGui.SameLine()
         style.mutedText(scan.status)
     end
@@ -314,7 +314,7 @@ local function drawScan()
         if ImGui.Button(string.format("%s Forget %d rejected##navmeshScanRejected", IconGlyphs.Restore, #navmeshDocument.rejected)) then
             scan.forgetRejected()
         end
-        style.tooltip("Scans leave out what was rejected. This has them suggest it again.")
+        style.wrappedTooltip("Scans leave out what was rejected. This has them suggest it again.")
     end
 
     local count = #scan.suggestions
@@ -327,11 +327,11 @@ local function drawScan()
             local about = SUGGESTIONS[item.kind]
             ImGui.PushID(index)
             if ImGui.Button(IconGlyphs.Check .. "##accept") then accepted = index end
-            style.tooltip("Accept.")
+            style.wrappedTooltip("Accept.")
             if ImGui.IsItemHovered() then scan.hovered = index end
             ImGui.SameLine()
             if ImGui.Button(IconGlyphs.Close .. "##reject") then rejected = index end
-            style.tooltip("Reject. It is not suggested again.")
+            style.wrappedTooltip("Reject. It is not suggested again.")
             if ImGui.IsItemHovered() then scan.hovered = index end
             ImGui.SameLine()
             ImGui.AlignTextToFramePadding()
@@ -342,7 +342,7 @@ local function drawScan()
                 scan.selected = index
             end
             if ImGui.IsItemHovered() then scan.hovered = index end
-            style.tooltip(about.tooltip)
+            style.wrappedTooltip(about.tooltip)
             ImGui.PopID()
         end
     end
@@ -351,10 +351,10 @@ local function drawScan()
     if accepted then scan.accept(accepted) elseif rejected then scan.reject(rejected) end
 
     if ImGui.Button(IconGlyphs.CheckAll .. " Accept all##navmeshScan") then scan.acceptAll() end
-    style.tooltip("Accept everything on the list.")
+    style.wrappedTooltip("Accept everything on the list.")
     ImGui.SameLine()
     if ImGui.Button(IconGlyphs.CloseBoxMultipleOutline .. " Reject all##navmeshScan") then scan.rejectAll() end
-    style.tooltip("Reject everything on the list.")
+    style.wrappedTooltip("Reject everything on the list.")
 end
 
 ---What the Check tool found.
@@ -363,7 +363,7 @@ local function drawCheck()
     if navmeshEditor.tool ~= navmeshEditor.tools.check then return end
 
     if ImGui.Button(IconGlyphs.Refresh .. " Check again##navmeshCheck") then navmeshEditor.checkAgain() end
-    style.tooltip("It also checks again whenever the navmesh changes.")
+    style.wrappedTooltip("It also checks again whenever the navmesh changes.")
     style.styledTextWrapped(check.status, #check.problems > 0 and style.warnColor or style.regularColor)
 
     for index, problem in ipairs(check.problems) do
@@ -374,7 +374,7 @@ local function drawCheck()
                 navmeshDocument.selectElements({ problem.element })
                 editor.spawnedUI.spawner.baseUI.selectTab("spawned")
             end
-            style.tooltip("Show it in the Spawned tab.")
+            style.wrappedTooltip("Show it in the Spawned tab.")
             if ImGui.IsItemHovered() then check.hovered = index end
         end
         style.styledTextWrapped(problem.text, style.mutedColor)
@@ -405,6 +405,7 @@ local function drawTools()
         drawSurfaces()
     elseif navmeshEditor.tool == navmeshEditor.tools.cut or navmeshEditor.tool == navmeshEditor.tools.stairs then
         navmeshSettingsUI.drawKeepGap()
+        if navmeshEditor.tool == navmeshEditor.tools.stairs then navmeshSettingsUI.drawStairs() end
     elseif navmeshEditor.tool == navmeshEditor.tools.link then
         navmeshSettingsUI.drawNewLinks()
     end
@@ -414,7 +415,7 @@ local function drawTools()
         ImGui.BeginDisabled(count == 0 or objects.busy() or scan.running)
         if ImGui.Button(string.format("%s From selection (%d)##navmeshObjects", IconGlyphs.CubeOutline, count)) then objects.make(kind) end
         ImGui.EndDisabled()
-        style.tooltip((kind == "floor" and "Make a floor on top of each thing selected in the Spawned tab."
+        style.wrappedTooltip((kind == "floor" and "Make a floor on top of each thing selected in the Spawned tab."
             or "Make a cut-out round each thing selected in the Spawned tab, with a person's width to spare.")
             .. "\nThe markers of a selected area outline are used as its corners.", ImGuiHoveredFlags.AllowWhenDisabled)
     end

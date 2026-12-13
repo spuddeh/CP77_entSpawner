@@ -22,6 +22,14 @@ local LOOK_SECONDS = 0.2
 ---@field onlyChange boolean? With `repaint`: it adds no floor, and only gives its surface to floor already there.
 ---@field points table[] Corners in order, each { x, y, z } where it was clicked.
 ---@field gameTile boolean? A cut-out that also cuts the game's own navmesh where it overlaps it.
+---@field box navmeshBox? Collision to place with a new shape. It is taken off the shape when its element is made.
+
+---@class navmeshBox
+---@field position table { x, y, z }
+---@field pitch number
+---@field yaw number
+---@field extents table Half its size: { x, y, z }.
+---@field stairs boolean
 
 ---@class navmeshLinkData
 ---@field from table { x, y, z }
@@ -98,6 +106,41 @@ function navmeshDocument.make(navmesh, name, parent, index)
     return element
 end
 
+---A Collision Shape box as an element.
+---@param box navmeshBox
+---@param name string
+---@param parent element
+---@return element
+local function makeBox(box, name, parent)
+    local collider = require("modules/classes/spawn/collision/collider"):new()
+    collider:loadSpawnData({ shape = 0, extents = box.extents, stairs = box.stairs }, Vector4.new(box.position.x, box.position.y, box.position.z, 0),
+        EulerAngles.new(0, box.pitch, box.yaw))
+
+    local element = require("modules/classes/editor/spawnableElement"):new(saveState.spawnedUI)
+    element:load({ name = name, spawnable = collider:save(), modulePath = "modules/classes/editor/spawnableElement" })
+    element:setParent(parent)
+    return element
+end
+
+---Makes the element of a shape, in a group with its collision when it has some.
+---@return navmeshElement element
+---@return element top What was added to the parent.
+local function makeShape(shape, parent)
+    local name, box = shape.name, shape.box
+    shape.name, shape.box = nil, nil
+    if not box then
+        local element = navmeshDocument.make({ shape = shape }, name, parent)
+        return element, element
+    end
+
+    local group = require("modules/classes/editor/positionableGroup"):new(saveState.spawnedUI)
+    group:setParent(parent)
+    local element = navmeshDocument.make({ shape = shape }, name, group)
+    group.name = element.name .. " with collision"
+    makeBox(box, element.name .. " collision", group)
+    return element, group
+end
+
 ---Selects elements, and nothing else.
 ---@param elements element[]
 function navmeshDocument.selectElements(elements)
@@ -120,12 +163,10 @@ local function flush()
 
     sessionSnapshot.consume("drew navmesh")
     local parent = saveState.spawnedUI.spawner.baseUI.spawnUI.getSpawnTargetParent()
-    local made, byPair = {}, {}
+    local made, tops, byPair = {}, {}, {}
     for _, object in ipairs(list) do
         if object.points then
-            local name = object.name
-            object.name = nil
-            made[#made + 1] = navmeshDocument.make({ shape = object }, name, parent)
+            made[#made + 1], tops[#made + 1] = makeShape(object, parent)
         else
             local links = object.pair and byPair[object.pair]
             if links then
@@ -139,10 +180,13 @@ local function flush()
     end
     -- Links are made into elements once those that go together are.
     for index, links in ipairs(made) do
-        if not links.isNavmesh then made[index] = navmeshDocument.make({ links = links }, nil, parent) end
+        if not links.isNavmesh then
+            made[index] = navmeshDocument.make({ links = links }, nil, parent)
+            tops[index] = made[index]
+        end
     end
 
-    history.addAction(history.getInsert(made))
+    history.addAction(history.getInsert(tops))
     navmeshDocument.selectElements(made)
 end
 

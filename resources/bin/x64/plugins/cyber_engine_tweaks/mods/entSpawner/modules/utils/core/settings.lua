@@ -138,6 +138,7 @@ local config = require("modules/utils/core/config")
 ---@field public navmeshTestDrone boolean Navmesh editor: a walk test sends a drone instead of a person.
 ---@field public navmeshDroneRecord string Navmesh editor: TweakDB record of the drone a test sends.
 ---@field public navmeshKeepGap boolean Navmesh editor: what is drawn keeps a person's width from its outline.
+---@field public navmeshStairCollision boolean Navmesh editor: new stairs get a Collision Shape too.
 ---@field public navmeshNewLinkArea integer Navmesh editor: navmesh area id drawn links get.
 ---@field public navmeshNewTwoWay boolean Navmesh editor: drawn links run both ways.
 ---@field public navmeshScanReach number Navmesh editor: metres round the player a scan looks.
@@ -294,6 +295,7 @@ local settingsData = {
     navmeshTestDrone = false,
     navmeshDroneRecord = "Character.mq001_nomad_drone_bombus",
     navmeshKeepGap = false,
+    navmeshStairCollision = true,
     navmeshNewLinkArea = 3, -- Join
     navmeshNewTwoWay = true,
     navmeshScanReach = 12,

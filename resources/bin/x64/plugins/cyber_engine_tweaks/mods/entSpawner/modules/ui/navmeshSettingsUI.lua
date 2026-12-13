@@ -46,7 +46,7 @@ local function checkbox(label, key, tooltip)
         settings[key] = value
         settings.save()
     end
-    style.tooltip(tooltip)
+    style.wrappedTooltip(tooltip)
 end
 
 local function slider(label, key, min, max, format, tooltip)
@@ -56,7 +56,7 @@ local function slider(label, key, min, max, format, tooltip)
         settings[key] = math.max(min, math.min(value, max))
         settings.save()
     end
-    style.tooltip(tooltip)
+    style.wrappedTooltip(tooltip)
 end
 
 ---A combo for a setting that stores the 0-based index.
@@ -67,7 +67,7 @@ local function combo(label, key, labels, tooltip)
         settings[key] = index
         settings.save()
     end
-    style.tooltip(tooltip)
+    style.wrappedTooltip(tooltip)
 end
 
 ---A combo for a setting that stores one of `values`.
@@ -78,13 +78,19 @@ local function valueCombo(label, key, labels, values, tooltip)
         settings[key] = values[index + 1]
         settings.save()
     end
-    style.tooltip(tooltip)
+    style.wrappedTooltip(tooltip)
 end
 
 ---Whether what is drawn keeps off its outline.
 function navmeshSettingsUI.drawKeepGap()
     checkbox("Keep a person's width from what is drawn", "navmeshKeepGap",
         "On: click along the walls, and the floor is pulled in so NPCs do not walk into them.\nOff: the floor is exactly what was clicked.")
+end
+
+---Whether new stairs get collision.
+function navmeshSettingsUI.drawStairs()
+    checkbox("Add collision", "navmeshStairCollision",
+        "Also places a Collision Shape along the steps, with Stairs ticked, for V and NPCs to walk on.\nTurn it off for stairs that have collision already.")
 end
 
 ---What links get when they are drawn.
@@ -102,7 +108,7 @@ function navmeshSettingsUI.drawDrone()
         settings.navmeshDroneRecord = record
         settings.save()
     end
-    style.tooltip("The TweakDB record of the drone that is sent.")
+    style.wrappedTooltip("The TweakDB record of the drone that is sent.")
 end
 
 ---What the colors of the loaded navmesh stand for, by `navmeshColorBy`.
