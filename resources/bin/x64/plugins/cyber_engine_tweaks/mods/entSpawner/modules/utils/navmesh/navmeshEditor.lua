@@ -19,6 +19,7 @@ local jumps = require("modules/utils/navmesh/navmeshJumps")
 local settings = require("modules/utils/core/settings")
 local utils = require("modules/utils/core/utils")
 local polygon = require("modules/utils/navmesh/navmeshPolygon")
+local solids = require("modules/utils/navmesh/navmeshSolids")
 local gameLinks = require("modules/utils/navmesh/navmeshLinks")
 local objects = require("modules/utils/navmesh/navmeshObjects")
 local check = require("modules/utils/navmesh/navmeshCheck")
@@ -803,8 +804,9 @@ local STAIR_THICK, STAIR_SUNK, STEP_HEIGHT = 0.2, 0.5, 0.2
 ---@param a table
 ---@param b table
 ---@param top table
+---@param stepHeight number
 ---@return navmeshBox
-local function stairBox(a, b, top)
+local function stairBox(a, b, top, stepHeight)
     local ex, ey = b.x - a.x, b.y - a.y
     local width = math.sqrt(ex * ex + ey * ey)
     ex, ey = ex / width, ey / width
@@ -819,7 +821,7 @@ local function stairBox(a, b, top)
     local across, up = run / length, (top.z - low) / length
     -- The middle of the top side, along the slope from the bottom step. The lower end is the one that is sunk.
     local along = (length - (up < 0 and -STAIR_SUNK or STAIR_SUNK)) / 2
-    local steps = math.max(1, math.floor(math.abs(top.z - low) / STEP_HEIGHT + 0.5))
+    local steps = math.max(1, math.floor(math.abs(top.z - low) / stepHeight + 0.5))
     local out = run / steps / 2 * (up < 0 and -1 or 1)
     local half = STAIR_THICK / 2
     return {
@@ -848,7 +850,11 @@ function navmeshEditor.addStairs(a, b, top)
 
     local shape = document.shapes[document.addShape("floor", corners, STAIRS, false)]
     shape.repaint = true
-    if settings.navmeshStairCollision then shape.box = stairBox(a, b, top) end
+    if settings.navmeshStairCollision then
+        -- The steps of a mesh that was made taller or lower are too.
+        local mesh = solids.meshAt(polygon.middle(corners))
+        shape.box = stairBox(a, b, top, STEP_HEIGHT * (mesh and math.abs(mesh.scale.z) or 1))
+    end
     local rise = math.abs(top.z - (a.z + b.z) / 2)
     local slope = math.deg(math.atan2(rise, run))
     navmeshEditor.toolStatus = string.format("Stairs added: %.1f m high, %.1f m wide, %.0f degrees steep.%s", rise, width, slope,
