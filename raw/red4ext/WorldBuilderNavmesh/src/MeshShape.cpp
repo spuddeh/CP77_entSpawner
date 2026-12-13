@@ -64,6 +64,8 @@ struct Source {
 
 using CreateSource_t = RED4ext::SharedPtr<Source> *(*)(RED4ext::ResourceDepot *, RED4ext::SharedPtr<Source> *, RED4ext::ResourcePath);
 using Decompress_t = int64_t (*)(const void *, int64_t, void *, int64_t, int, int, int, void *, int64_t, void *, void *, void *, int64_t, int);
+// How much memory unpacking to a size takes, for any kind of stream.
+using MemoryNeeded_t = int64_t (*)(int, int64_t);
 
 constexpr uint32_t kPage = 4096;
 // No mesh comes near this.
@@ -75,12 +77,20 @@ struct FreePages {
 using Pages = std::unique_ptr<uint8_t, FreePages>;
 
 int64_t UnpackWithGame(const uint8_t *aIn, int64_t aInSize, uint8_t *aOut, int64_t aOutSize) {
-  static const auto decompress = [] {
-    const HMODULE library = GetModuleHandleW(L"oo2ext_7_win64.dll");
-    return library ? reinterpret_cast<Decompress_t>(GetProcAddress(library, "OodleLZ_Decompress")) : nullptr;
-  }();
+  static const HMODULE library = GetModuleHandleW(L"oo2ext_7_win64.dll");
+  static const auto decompress = library ? reinterpret_cast<Decompress_t>(GetProcAddress(library, "OodleLZ_Decompress")) : nullptr;
+  static const auto memoryNeeded =
+      library ? reinterpret_cast<MemoryNeeded_t>(GetProcAddress(library, "OodleLZDecoder_MemorySizeNeeded")) : nullptr;
+  if (!decompress || !memoryNeeded) {
+    return 0;
+  }
+  // The game ends itself when the library asks for memory, so it is given all it needs.
+  std::vector<uint8_t> memory(static_cast<size_t>((std::max)(memoryNeeded(-1, aOutSize), int64_t{0})));
+  if (memory.empty()) {
+    return 0;
+  }
   // Checks the stream as it goes, and never writes past the end.
-  return decompress ? decompress(aIn, aInSize, aOut, aOutSize, 1, 0, 0, nullptr, 0, nullptr, nullptr, nullptr, 0, 3) : 0;
+  return decompress(aIn, aInSize, aOut, aOutSize, 1, 0, 0, nullptr, 0, nullptr, nullptr, memory.data(), static_cast<int64_t>(memory.size()), 3);
 }
 
 bool ReadStored(const Source &aSource, uint32_t aOffset, uint32_t aSize, Pages &aOut, std::string &aError) {
