@@ -43,6 +43,13 @@ target_link_libraries(navbuild_rect PRIVATE navtile)
 add_executable(navbuild_paint test/navbuild_paint.cpp)
 target_link_libraries(navbuild_paint PRIVATE navtile)
 
+# The triangles of a mesh, with no game or SDK dependency.
+add_library(meshshape STATIC src/mesh/Shape.cpp)
+target_include_directories(meshshape PUBLIC src)
+
+add_executable(meshshape_test test/meshshape_test.cpp)
+target_link_libraries(meshshape_test PRIVATE meshshape)
+
 # RED4ext.SDK is used header-only. It defaults to the checkout WorldBuilderTools builds against.
 set(RED4EXT_SDK_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../WorldBuilder/vendor/RED4ext.SDK" CACHE PATH "RED4ext.SDK checkout")
 if (NOT EXISTS "${RED4EXT_SDK_DIR}/include/RED4ext/RED4ext.hpp")
@@ -55,11 +62,12 @@ add_library(WorldBuilderNavmesh SHARED
     src/LiveTiles.cpp
     src/Links.cpp
     src/Collision.cpp
+    src/MeshShape.cpp
     src/View.cpp
     src/Draw.cpp
 )
 target_include_directories(WorldBuilderNavmesh PRIVATE "${RED4EXT_SDK_DIR}/include")
-target_link_libraries(WorldBuilderNavmesh PRIVATE navtile)
+target_link_libraries(WorldBuilderNavmesh PRIVATE navtile meshshape)
 target_compile_definitions(WorldBuilderNavmesh PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS)
 
 # A PDB for reading crash reports. /DEBUG turns off the linker's size options unless they are asked for, and

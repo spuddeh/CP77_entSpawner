@@ -9,6 +9,7 @@
 #include "Engine.hpp"
 #include "Links.hpp"
 #include "LiveTiles.hpp"
+#include "MeshShape.hpp"
 #include "View.hpp"
 #include "tile/Builder.hpp"
 #include "tile/Tile.hpp"
@@ -672,6 +673,23 @@ void Native_CollisionFlags(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame,
   Return(aOut, Collision::SetObjectFlags(static_cast<RED4ext::ent::ColliderComponent *>(component.GetPtr()), static_cast<uint8_t>(flags)));
 }
 
+// native func WBMeshShape(path: String) -> array<Float>
+// See MeshShape::Read. The caller keeps the mesh loaded. Empty when it could not be read, and the log says why.
+void Native_MeshShape(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::DynArray<float> *aOut, int64_t) {
+  RED4ext::CString path;
+  RED4ext::GetParameter(aFrame, &path);
+  aFrame->code++;
+  std::vector<float> triangles;
+  Log("mesh " + std::string(path.c_str()) + ": " + MeshShape::Read(path.c_str(), triangles));
+  if (aOut) {
+    aOut->Clear();
+    aOut->Reserve(static_cast<uint32_t>(triangles.size()));
+    for (const float value : triangles) {
+      aOut->PushBack(value);
+    }
+  }
+}
+
 void RegisterNative(const char *aName, void *aFunc, std::vector<std::pair<const char *, const char *>> aParams,
                     const char *aReturn = "String") {
   using F = RED4ext::ScriptingFunction_t<void *>;
@@ -723,6 +741,7 @@ void RegisterNatives() {
   RegisterNative("WBNavCutGame", &Native_CutGame, {{"array:Float", "shapes"}});
   RegisterNative("WBNavRestoreGame", &Native_RestoreGame, {});
   RegisterNative("WBNavRemoveBuilt", &Native_RemoveBuilt, {});
+  RegisterNative("WBMeshShape", &Native_MeshShape, {{"String", "path"}}, "array:Float");
   RegisterNative("WBCollisionFlags", &Native_CollisionFlags, {{"handle:entIComponent", "component"}, {"Int32", "flags"}});
 }
 
