@@ -519,6 +519,33 @@ const navmeshSmartObjectUserData = (data, takeHandle) => {
 	}
 }
 
+// What each handle in a file stands for, by its id
+const collectHandles = (value, found = new Map()) => {
+	if (value === null || typeof value !== "object") return found
+	if (value.HandleId !== undefined && value.Data !== undefined) found.set(value.HandleId.toString(), value.Data)
+	Object.values(value).forEach((child) => collectHandles(child, found))
+	return found
+}
+
+// The first use of a handle in a file holds its data and the others point to it. Where the one that held
+// the data was taken out, the first that is left gets it
+const restoreHandles = (value, known, seen = new Set()) => {
+	if (value === null || typeof value !== "object") return
+	if (value.HandleRefId !== undefined && !seen.has(value.HandleRefId.toString()) && known.has(value.HandleRefId.toString())) {
+		const id = value.HandleRefId.toString()
+		delete value.HandleRefId
+		value.HandleId = id
+		value.Data = JSON.parse(JSON.stringify(known.get(id)))
+	} else if (value.HandleId !== undefined && value.Data !== undefined && seen.has(value.HandleId.toString())) {
+		const id = value.HandleId.toString()
+		delete value.HandleId
+		delete value.Data
+		value.HandleRefId = id
+	}
+	if (value.HandleId !== undefined) seen.add(value.HandleId.toString())
+	Object.values(value).forEach((child) => restoreHandles(child, known, seen))
+}
+
 const addGameNavmesh = (block, gameTiles, root, name, linkData = {}) => {
 	let resources = new Map()
 	gameTiles.forEach((tile) => {
@@ -570,6 +597,7 @@ const addGameNavmesh = (block, gameTiles, root, name, linkData = {}) => {
 		sector.Data.EmbeddedFiles = [embedded]
 
 		let content = embedded.Content
+		const handles = collectHandles(sector)
 		// Handles of the user data added below must not repeat one the file already has
 		let handleId = 0
 		JSON.stringify(sector).replace(/"HandleId":"(\d+)"/g, (_, id) => { handleId = Math.max(handleId, parseInt(id) + 1) })
@@ -639,6 +667,8 @@ const addGameNavmesh = (block, gameTiles, root, name, linkData = {}) => {
 				links[key] = next[key]
 			}
 		})
+
+		restoreHandles(sector, handles)
 
 		const sectorName = `${name}_navigation_${entry.key}`
 		const position = row.transform.position
