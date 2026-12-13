@@ -1112,7 +1112,7 @@ std::map<std::pair<int, int>, Cell> MakeCells(const std::vector<Area> &aAreas, c
         }
         std::vector<Tri> next;
         for (const Tri &own : current) {
-          SubtractBand(own, t.data(), floors[f].plane, floors[e].plane, e < f ? -kRaised : kRaised, aSettings.agentHeight, next);
+          SubtractBand(own, t.data(), floors[f].plane, floors[e].plane, e < f ? -kJoin : kJoin, aSettings.agentHeight, next);
         }
         current = std::move(next);
       }
@@ -1521,7 +1521,7 @@ std::string MergeFloor(navtile::Tile &aTile, const std::vector<FloorTri> &aFloor
       }
       std::vector<Tri> next;
       for (const Tri &t : left) {
-        SubtractBand(t, f.tri.p, g.plane, f.plane, kRaised, aSettings.agentHeight, next);
+        SubtractBand(t, f.tri.p, g.plane, f.plane, kJoin, aSettings.agentHeight, next);
       }
       left = std::move(next);
     }
@@ -1570,7 +1570,7 @@ std::string MergeFloor(navtile::Tile &aTile, const std::vector<FloorTri> &aFloor
       std::vector<Tri> next;
       for (const Tri &t : current) {
         if (f.raised) {
-          SubtractBand(t, g.tri.p, plane, g.plane, -kRaised, kSameFloorHeight, next);
+          SubtractBand(t, g.tri.p, plane, g.plane, -kJoin, kSameFloorHeight, next);
         } else {
           Subtract(t, g.tri.p, plane, g.plane, next);
         }
@@ -1597,7 +1597,7 @@ std::string MergeFloor(navtile::Tile &aTile, const std::vector<FloorTri> &aFloor
               continue;
             }
             const double z0 = g.z[k] + (g.z[(k + 1) % 3] - g.z[k]) * along;
-            if (std::fabs(z0 - at) <= (f.raised ? kRaised + 1e-6 : kWeldHeight)) {
+            if (std::fabs(z0 - at) <= (f.raised ? kJoin + 1e-6 : kWeldHeight)) {
               at = z0, meets = true;
             }
           }
