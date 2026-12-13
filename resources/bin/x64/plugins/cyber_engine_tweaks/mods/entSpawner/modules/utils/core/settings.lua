@@ -335,6 +335,8 @@ function settingsFNs.load()
     for k, v in pairs(data) do
         settingsData[k] = v
     end
+    -- On only for the session it is turned on in.
+    settingsData.navmeshShow = false
 end
 
 function settingsFNs.save()
