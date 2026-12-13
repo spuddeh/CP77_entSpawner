@@ -140,7 +140,7 @@ navmeshEditor.toolList = {
     { id = "floor", icon = "VectorPolygon", label = "Floor",
       hint = "Click the corners of a floor, or drag a rectangle. Right click undoes the last corner. Enter, or a click on the first corner, finishes. Hold CTRL to snap to corners and edges." },
     { id = "stairs", icon = "Stairs", label = "Stairs",
-      hint = "Click the two ends of the bottom step, then the top step. It places a ramp over the steps, as the game's own stairs are. NPCs only step on it once it is exported with a Collision Shape over it that has Stairs ticked. Draw one for each flight and a floor for each landing. Right click undoes the last click. Hold CTRL to snap to corners and edges." },
+      hint = "Click the two ends of the bottom step, then the top step. It places a ramp over the steps, as the game's own stairs are. NPCs only step on it where a Collision Shape with Stairs ticked lies over it. Draw one for each flight and a floor for each landing. Right click undoes the last click. Hold CTRL to snap to corners and edges." },
     { id = "cut", icon = "ContentCut", label = "Cut-out",
       hint = "Click the corners of an area NPCs should not walk, or drag a rectangle: it is cut out of the game's navmesh and out of floor you drew. Right click undoes the last corner. Enter, or a click on the first corner, finishes. Hold CTRL to snap to corners and edges." },
     { id = "split", icon = "BoxCutter", label = "Split",

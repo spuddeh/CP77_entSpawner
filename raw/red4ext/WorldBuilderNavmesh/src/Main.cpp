@@ -4,6 +4,7 @@
 #include <cstring>
 #include <RED4ext/RED4ext.hpp>
 
+#include "Collision.hpp"
 #include "Draw.hpp"
 #include "Engine.hpp"
 #include "Links.hpp"
@@ -654,6 +655,17 @@ void Native_RemoveBuilt(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RE
   Return(aOut, LiveTiles::RemoveBuilt());
 }
 
+// native func WBCollisionFlags(component: handle:entColliderComponent, flags: Int32) -> String
+// See Collision::SetObjectFlags.
+void Native_CollisionFlags(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::CString *aOut, int64_t) {
+  RED4ext::Handle<RED4ext::ent::ColliderComponent> component;
+  int32_t flags = 0;
+  RED4ext::GetParameter(aFrame, &component);
+  RED4ext::GetParameter(aFrame, &flags);
+  aFrame->code++;
+  Return(aOut, Collision::SetObjectFlags(component.GetPtr(), static_cast<uint8_t>(flags)));
+}
+
 void RegisterNative(const char *aName, void *aFunc, std::vector<std::pair<const char *, const char *>> aParams,
                     const char *aReturn = "String") {
   using F = RED4ext::ScriptingFunction_t<void *>;
@@ -703,6 +715,7 @@ void RegisterNatives() {
   RegisterNative("WBNavCutGame", &Native_CutGame, {{"array:Float", "shapes"}});
   RegisterNative("WBNavRestoreGame", &Native_RestoreGame, {});
   RegisterNative("WBNavRemoveBuilt", &Native_RemoveBuilt, {});
+  RegisterNative("WBCollisionFlags", &Native_CollisionFlags, {{"handle:entColliderComponent", "component"}, {"Int32", "flags"}});
 }
 
 // IRTTISystem::AddPostRegisterCallback (vtable 0xC8) takes a Callback by value, which the x64 ABI
@@ -731,6 +744,9 @@ RED4EXT_C_EXPORT bool RED4EXT_CALL Main(RED4ext::v1::PluginHandle aHandle, RED4e
     if (!Engine::Load()) {
       aSdk->logger->Error(aHandle, "an engine address is missing, so World Builder's navmesh plugin stays off");
       return true;
+    }
+    if (!Collision::Load()) {
+      aSdk->logger->Warn(aHandle, "collision flags are only seen once exported: an engine address is missing");
     }
     AddPostRegisterCallback(&RegisterNatives);
     if (Draw::Load(aSdk, aHandle)) {
