@@ -655,15 +655,21 @@ void Native_RemoveBuilt(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RE
   Return(aOut, LiveTiles::RemoveBuilt());
 }
 
-// native func WBCollisionFlags(component: handle:entColliderComponent, flags: Int32) -> String
-// See Collision::SetObjectFlags.
+// native func WBCollisionFlags(component: handle:entIComponent, flags: Int32) -> String
+// See Collision::SetObjectFlags. A parameter can only have a type the game knows by the time natives are registered, and a handle
+// to a collider component is not one yet, so the kind is checked here.
 void Native_CollisionFlags(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::CString *aOut, int64_t) {
-  RED4ext::Handle<RED4ext::ent::ColliderComponent> component;
+  RED4ext::Handle<RED4ext::ent::IComponent> component;
   int32_t flags = 0;
   RED4ext::GetParameter(aFrame, &component);
   RED4ext::GetParameter(aFrame, &flags);
   aFrame->code++;
-  Return(aOut, Collision::SetObjectFlags(component.GetPtr(), static_cast<uint8_t>(flags)));
+  auto *collider = RED4ext::CRTTISystem::Get()->GetClass("entColliderComponent");
+  if (!component || !collider || !component->GetType()->IsA(collider)) {
+    Return(aOut, "fail not a collider component");
+    return;
+  }
+  Return(aOut, Collision::SetObjectFlags(static_cast<RED4ext::ent::ColliderComponent *>(component.GetPtr()), static_cast<uint8_t>(flags)));
 }
 
 void RegisterNative(const char *aName, void *aFunc, std::vector<std::pair<const char *, const char *>> aParams,
@@ -671,7 +677,9 @@ void RegisterNative(const char *aName, void *aFunc, std::vector<std::pair<const 
   using F = RED4ext::ScriptingFunction_t<void *>;
   auto function = RED4ext::CGlobalFunction::Create(aName, aName, reinterpret_cast<F>(aFunc));
   for (const auto &[type, name] : aParams) {
-    function->AddParam(type, name);
+    if (!function->AddParam(type, name)) {
+      Log(std::string("fail ") + aName + " has no parameter " + name + ": the game does not know " + type);
+    }
   }
   function->SetReturnType(aReturn);
   RED4ext::CRTTISystem::Get()->RegisterFunction(function);
@@ -715,7 +723,7 @@ void RegisterNatives() {
   RegisterNative("WBNavCutGame", &Native_CutGame, {{"array:Float", "shapes"}});
   RegisterNative("WBNavRestoreGame", &Native_RestoreGame, {});
   RegisterNative("WBNavRemoveBuilt", &Native_RemoveBuilt, {});
-  RegisterNative("WBCollisionFlags", &Native_CollisionFlags, {{"handle:entColliderComponent", "component"}, {"Int32", "flags"}});
+  RegisterNative("WBCollisionFlags", &Native_CollisionFlags, {{"handle:entIComponent", "component"}, {"Int32", "flags"}});
 }
 
 // IRTTISystem::AddPostRegisterCallback (vtable 0xC8) takes a Callback by value, which the x64 ABI
