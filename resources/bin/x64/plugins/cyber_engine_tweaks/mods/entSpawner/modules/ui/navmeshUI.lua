@@ -491,6 +491,7 @@ end
 navmeshUI.editor = navmeshEditor
 navmeshUI.document = navmeshDocument
 navmeshUI.scan = scan
+navmeshUI.pick = require("modules/utils/navmesh/navmeshPick")
 navmeshUI.viewer = viewer
 navmeshUI.builder = navmeshBuilder
 navmeshUI.walk = walkTest

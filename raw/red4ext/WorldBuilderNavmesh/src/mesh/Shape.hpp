@@ -29,4 +29,18 @@ struct Buffer {
 // as a share of the scale; indices are 16-bit. False, with the reason, when something lies outside the buffer.
 bool Read(const Buffer &aBuffer, const Part &aPart, std::vector<float> &aOut, std::string &aError);
 
+// A mesh's triangles, nine numbers each, and the box round them.
+struct Shape {
+  std::vector<float> triangles;
+  float low[3] = {0, 0, 0};
+  float high[3] = {0, 0, 0};
+};
+
+// Takes the triangles and works out their box.
+Shape Make(std::vector<float> aTriangles);
+
+// How far along a ray the nearest triangle is, as a share of its direction's length, or less than 0 for none. Both sides of a
+// triangle are hit.
+float Cast(const Shape &aShape, const float aOrigin[3], const float aDirection[3]);
+
 } // namespace meshshape

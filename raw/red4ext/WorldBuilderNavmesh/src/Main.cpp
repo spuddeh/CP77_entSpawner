@@ -690,6 +690,28 @@ void Native_MeshShape(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4
   }
 }
 
+// native func WBMeshCast(path: String, origin: Vector4, direction: Vector4) -> Float
+// See MeshShape::Cast. Both are in the mesh's own space.
+void Native_MeshCast(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, float *aOut, int64_t) {
+  RED4ext::CString path;
+  RED4ext::Vector4 origin{}, direction{};
+  RED4ext::GetParameter(aFrame, &path);
+  RED4ext::GetParameter(aFrame, &origin);
+  RED4ext::GetParameter(aFrame, &direction);
+  aFrame->code++;
+  const float from[3] = {origin.X, origin.Y, origin.Z}, along[3] = {direction.X, direction.Y, direction.Z};
+  const float distance = MeshShape::Cast(path.c_str(), from, along);
+  if (aOut) {
+    *aOut = distance;
+  }
+}
+
+// native func WBMeshStatus() -> String
+void Native_MeshStatus(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::CString *aOut, int64_t) {
+  aFrame->code++;
+  Return(aOut, MeshShape::Status());
+}
+
 void RegisterNative(const char *aName, void *aFunc, std::vector<std::pair<const char *, const char *>> aParams,
                     const char *aReturn = "String") {
   using F = RED4ext::ScriptingFunction_t<void *>;
@@ -741,6 +763,8 @@ void RegisterNatives() {
   RegisterNative("WBNavCutGame", &Native_CutGame, {{"array:Float", "shapes"}});
   RegisterNative("WBNavRestoreGame", &Native_RestoreGame, {});
   RegisterNative("WBNavRemoveBuilt", &Native_RemoveBuilt, {});
+  RegisterNative("WBMeshCast", &Native_MeshCast, {{"String", "path"}, {"Vector4", "origin"}, {"Vector4", "direction"}}, "Float");
+  RegisterNative("WBMeshStatus", &Native_MeshStatus, {});
   RegisterNative("WBMeshShape", &Native_MeshShape, {{"String", "path"}}, "array:Float");
   RegisterNative("WBCollisionFlags", &Native_CollisionFlags, {{"handle:entIComponent", "component"}, {"Int32", "flags"}});
 }

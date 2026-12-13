@@ -15,7 +15,11 @@
 
 #include <algorithm>
 #include <malloc.h>
+#include <cstdlib>
 #include <memory>
+#include <string_view>
+#include <unordered_map>
+#include <utility>
 
 namespace MeshShape {
 
@@ -111,6 +115,15 @@ bool ReadStored(const Source &aSource, uint32_t aOffset, uint32_t aSize, Pages &
   return true;
 }
 
+// A path, or the number one stands for, in decimal.
+RED4ext::ResourcePath PathOf(const char *aPath) {
+  const std::string_view text = aPath;
+  if (!text.empty() && text.find_first_not_of("0123456789") == std::string_view::npos) {
+    return RED4ext::ResourcePath(std::strtoull(aPath, nullptr, 10));
+  }
+  return RED4ext::ResourcePath(aPath);
+}
+
 // The block of a mesh's file that is as big as its points and indices.
 bool ReadPoints(const char *aPath, uint32_t aSize, std::vector<uint8_t> &aOut, std::string &aError) {
   static const auto create = reinterpret_cast<CreateSource_t>(RED4ext::UniversalRelocBase::Resolve(kCreateSource));
@@ -120,7 +133,7 @@ bool ReadPoints(const char *aPath, uint32_t aSize, std::vector<uint8_t> &aOut, s
     return false;
   }
   RED4ext::SharedPtr<Source> source;
-  create(depot, &source, RED4ext::ResourcePath(aPath));
+  create(depot, &source, PathOf(aPath));
   if (!source) {
     aError = "no such file";
     return false;
@@ -160,7 +173,7 @@ std::string Read(const char *aPath, std::vector<float> &aOut) {
   using Usage = RED4ext::GpuWrapApi::VertexPacking::ePackingUsage;
   using Type = RED4ext::GpuWrapApi::VertexPacking::ePackingType;
 
-  auto token = RED4ext::ResourceLoader::Get()->FindToken<RED4ext::CMesh>(RED4ext::ResourcePath(aPath));
+  auto token = RED4ext::ResourceLoader::Get()->FindToken<RED4ext::CMesh>(PathOf(aPath));
   if (!token || !token->IsLoaded()) {
     return "fail not loaded";
   }
@@ -227,6 +240,74 @@ std::string Read(const char *aPath, std::vector<float> &aOut) {
     return "fail " + (error.empty() ? std::string("no parts") : error);
   }
   return "ok " + std::to_string(aOut.size() / 9) + (error.empty() ? "" : ", a part left out: " + error);
+}
+
+namespace {
+
+constexpr size_t kMostKept = size_t{64} << 20;
+// A mesh that could not be read, such as one still loading, is tried again after this long.
+constexpr ULONGLONG kRetryMs = 2000;
+
+struct Kept {
+  meshshape::Shape shape;
+  uint64_t used = 0;
+  ULONGLONG failedAt = 0;
+};
+
+std::unordered_map<std::string, Kept> s_kept;
+size_t s_bytes = 0;
+uint64_t s_uses = 0;
+
+size_t BytesOf(const Kept &aKept) { return aKept.shape.triangles.capacity() * sizeof(float); }
+
+void MakeRoom(const std::string &aFor) {
+  while (s_bytes > kMostKept) {
+    auto oldest = s_kept.end();
+    for (auto it = s_kept.begin(); it != s_kept.end(); ++it) {
+      if (it->first != aFor && BytesOf(it->second) > 0 && (oldest == s_kept.end() || it->second.used < oldest->second.used)) {
+        oldest = it;
+      }
+    }
+    if (oldest == s_kept.end()) {
+      return;
+    }
+    s_bytes -= BytesOf(oldest->second);
+    s_kept.erase(oldest);
+  }
+}
+
+} // namespace
+
+float Cast(const char *aPath, const float aOrigin[3], const float aDirection[3]) {
+  const std::string path = aPath;
+  Kept &kept = s_kept[path];
+  kept.used = ++s_uses;
+  if (kept.shape.triangles.empty()) {
+    const ULONGLONG now = GetTickCount64();
+    if (kept.failedAt != 0 && now - kept.failedAt < kRetryMs) {
+      return -2.0F;
+    }
+    std::vector<float> triangles;
+    Read(aPath, triangles);
+    if (triangles.empty()) {
+      kept.failedAt = now;
+      return -2.0F;
+    }
+    triangles.shrink_to_fit();
+    kept.shape = meshshape::Make(std::move(triangles));
+    kept.failedAt = 0;
+    s_bytes += BytesOf(kept);
+    MakeRoom(path);
+  }
+  return meshshape::Cast(kept.shape, aOrigin, aDirection);
+}
+
+std::string Status() {
+  size_t unread = 0;
+  for (const auto &[path, kept] : s_kept) {
+    unread += kept.shape.triangles.empty() ? 1 : 0;
+  }
+  return "shapes " + std::to_string(s_kept.size() - unread) + ", " + std::to_string(s_bytes >> 20) + " MB, unread " + std::to_string(unread);
 }
 
 } // namespace MeshShape

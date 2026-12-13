@@ -779,7 +779,7 @@ end
 ---is asked first. Only those tested as meshes or entities are ever left out.
 ---@param line { x: number, y: number, z: number, dx: number, dy: number, dz: number } Where it starts and its direction, one metre long.
 ---@return boolean
-local function mayHit(spawnable, line)
+function editor.mayHit(spawnable, line)
     meshIntersection = meshIntersection or require("modules/classes/spawn/mesh/mesh").calculateIntersection
     entityIntersection = entityIntersection or require("modules/classes/spawn/entity/entity").calculateIntersection
 
@@ -823,7 +823,7 @@ function editor.getRaySceneIntersection(ray, origin, excludeIds, usePhysical)
 
     for _, element in pairs(editor.spawnedUI.paths) do
         local spawnable = element.ref.spawnable
-        if spawnable and element.ref.visible and mayHit(spawnable, line) and not element.ref:isLocked() and utils.isA(element.ref, "spawnableElement") then
+        if spawnable and element.ref.visible and editor.mayHit(spawnable, line) and not element.ref:isLocked() and utils.isA(element.ref, "spawnableElement") then
             local hit = element.ref.spawnable:calculateIntersection(origin, ray)
 
             if hit.hit and (not excludeIds or (excludeIds and not excludeIds[element.ref.id])) then
