@@ -4,6 +4,8 @@
 ---Cells are on a grid fixed to the world, so a place measures the same wherever the scan is made from.
 
 local document = require("modules/utils/navmesh/navmeshDocument")
+local navmeshData = require("modules/utils/navmesh/navmeshData")
+local polygon = require("modules/utils/navmesh/navmeshPolygon")
 local outline = require("modules/utils/navmesh/navmeshOutline")
 local doors = require("modules/utils/navmesh/navmeshDoors")
 local builder = require("modules/utils/navmesh/navmeshBuilder")
@@ -379,9 +381,33 @@ local function readTop(cell)
     cell.top = hit and hit.z - cell.z or nil
 end
 
+---Whether the navmesh at a cell is a floor that was drawn. It lies on what it was drawn on, and the ground beside something
+---raised is no part of that.
+local function isDrawn(cell)
+    local x, y = s.ox + cell.i * STEP, s.oy + cell.j * STEP
+    for _, floor in ipairs(s.drawn) do
+        if cell.z > floor.low - SAME_FLOOR and cell.z < floor.high + SAME_FLOOR and polygon.contains(floor.points, x, y) then return true end
+    end
+    return false
+end
+
+---The floors that were drawn, and between which heights each lies.
+local function listDrawn()
+    local list = {}
+    for _, shape in ipairs(document.shapes) do
+        if shape.kind == "floor" and not shape.off and not navmeshData.onlyChanges(shape) then
+            local low, high = math.huge, -math.huge
+            for _, point in ipairs(shape.points) do low, high = math.min(low, point.z), math.max(high, point.z) end
+            list[#list + 1] = { points = shape.points, low = low, high = high }
+        end
+    end
+    return list
+end
+
 ---How far the floor is below the navmesh at each cell: the lowest found close by, so that what
 ---stands on the floor is not taken for it. Then what stands on it.
 local function findFloors()
+    s.drawn = listDrawn()
     for _, cell in ipairs(s.navList) do
         local low = 0
         for di = -2, 2 do
@@ -390,7 +416,7 @@ local function findFloors()
                 if near and near.top and near.top < low then low = near.top end
             end
         end
-        cell.low = math.max(low, -NAV_LIFT)
+        cell.low = isDrawn(cell) and 0 or math.max(low, -NAV_LIFT)
         cell.base = cell.z + cell.low
         if cell.top and not cell.crouch and cell.top > cell.low + s.minHeight then s.blocked[key(cell.i, cell.j)] = cell end
     end
