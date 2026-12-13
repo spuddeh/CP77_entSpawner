@@ -1,5 +1,6 @@
 local logger = require("modules/utils/core/logger")
 local utils = require("modules/utils/core/utils")
+local colliderBase = require("modules/classes/spawn/collision/colliderBase")
 
 ---Exports the collision of bended meshes. The pieces of the bended meshes sharing a parent group become
 ---`worldEntityNode`s of a vanilla collider entity whose collider component is replaced through instance
@@ -87,7 +88,7 @@ local function createComponent(pieces, origin, preset)
             Data = {
                 ["$type"] = "physicsFilterData",
                 preset = cname(preset),
-                queryFilter = { ["$type"] = "physicsQueryFilter", mask1 = "0", mask2 = "70107400" },
+                queryFilter = { ["$type"] = "physicsQueryFilter", mask1 = "0", mask2 = string.format("%d", colliderBase.getQueryMask(preset)) },
                 simulationFilter = { ["$type"] = "physicsSimulationFilter", mask1 = "114696", mask2 = "23627" }
             }
         },
