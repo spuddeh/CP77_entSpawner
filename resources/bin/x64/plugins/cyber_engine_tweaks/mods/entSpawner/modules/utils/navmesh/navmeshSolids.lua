@@ -3,6 +3,8 @@
 ---has when the game places it, and that is read from there.
 
 local editor = require("modules/utils/editor/editor")
+local document = require("modules/utils/navmesh/navmeshDocument")
+local polygon = require("modules/utils/navmesh/navmeshPolygon")
 
 local navmeshSolids = {}
 
@@ -197,6 +199,25 @@ function navmeshSolids.ready()
     return true
 end
 
+-- The navmesh area of stairs.
+local STAIRS = 15
+
+---Whether stairs are drawn through a box. Then it is the box round their mesh, and mostly air.
+---@param box table[] Corners.
+local function holdsStairs(box)
+    local hull, low, high = polygon.hull(box), math.huge, -math.huge
+    for _, corner in ipairs(box) do low, high = math.min(low, corner.z), math.max(high, corner.z) end
+    for _, shape in ipairs(document.shapes) do
+        if shape.kind == "floor" and shape.surface == STAIRS then
+            local x, y, z = 0, 0, 0
+            for _, point in ipairs(shape.points) do x, y, z = x + point.x, y + point.y, z + point.z end
+            local count = #shape.points
+            if z / count > low and z / count < high and polygon.contains(hull, x / count, y / count) then return true end
+        end
+    end
+    return false
+end
+
 ---The shapes of the meshes asked for, each a list of corners { x, y, z } in the world.
 ---@return table[]
 function navmeshSolids.collect()
@@ -209,7 +230,8 @@ function navmeshSolids.collect()
         local building = shapes.guessed and shapes.size[1] * scale.x > BOX_LIMIT and shapes.size[2] * scale.y > BOX_LIMIT
 
         for _, shape in ipairs(building and {} or shapes) do
-            solids[#solids + 1] = placedShape(spawnable, shape)
+            local placed = placedShape(spawnable, shape)
+            if not shapes.guessed or not holdsStairs(placed) then solids[#solids + 1] = placed end
         end
     end
 
