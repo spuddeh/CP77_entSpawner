@@ -202,20 +202,40 @@ end
 -- The navmesh area of stairs.
 local STAIRS = 15
 
----Whether stairs are drawn through a box. Then it is the box round their mesh, and mostly air.
+---Whether a point is in a box that is turned about the upright.
 ---@param box table[] Corners.
-local function holdsStairs(box)
-    local hull, low, high = polygon.hull(box), math.huge, -math.huge
+local function inBox(box, point)
+    local low, high = math.huge, -math.huge
     for _, corner in ipairs(box) do low, high = math.min(low, corner.z), math.max(high, corner.z) end
+    return point.z > low and point.z < high and polygon.contains(polygon.hull(box), point.x, point.y)
+end
+
+---Whether stairs are drawn through a box. Then it is the box round their mesh, and mostly air.
+local function holdsStairs(box)
     for _, shape in ipairs(document.shapes) do
-        if shape.kind == "floor" and shape.surface == STAIRS then
-            local x, y, z = 0, 0, 0
-            for _, point in ipairs(shape.points) do x, y, z = x + point.x, y + point.y, z + point.z end
-            local count = #shape.points
-            if z / count > low and z / count < high and polygon.contains(hull, x / count, y / count) then return true end
-        end
+        if shape.kind == "floor" and shape.surface == STAIRS and inBox(box, polygon.middle(shape.points)) then return true end
     end
     return false
+end
+
+---The static mesh loaded in World Builder that has a point in its box: the smallest when there are several.
+---@param point table
+---@return table? spawnable
+function navmeshSolids.meshAt(point)
+    local best, least = nil, math.huge
+    for _, entry in pairs(editor.spawnedUI.paths) do
+        local element = entry.ref
+        local spawnable = element and element.spawnable
+        if spawnable and spawnable.modulePath == "mesh/mesh" and element.visible ~= false then
+            local box = navmeshSolids.box(spawnable)
+            if box and inBox(box, point) then
+                local a, b = box[1], box[#box]
+                local size = (a.x - b.x) ^ 2 + (a.y - b.y) ^ 2 + (a.z - b.z) ^ 2
+                if size < least then best, least = spawnable, size end
+            end
+        end
+    end
+    return best
 end
 
 ---The shapes of the meshes asked for, each a list of corners { x, y, z } in the world.
