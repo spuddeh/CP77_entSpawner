@@ -228,9 +228,10 @@ function navmeshBuilder.build(document)
     return result
 end
 
----Takes the last build's tiles out of the live navmesh and forgets them.
+---Takes everything built out of the live navmesh and puts the game's own tiles back.
 function navmeshBuilder.clear()
     if navmeshBuilder.available() then
+        Game.WBNavRestoreGame()
         Game.WBNavRemoveBuilt()
     end
     navmeshBuilder.last = nil
