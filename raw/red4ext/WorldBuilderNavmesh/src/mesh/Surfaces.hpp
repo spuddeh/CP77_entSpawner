@@ -29,4 +29,10 @@ struct Surface {
 // floors from the smallest up, as an earlier floor is cut out of a later one when tiles are built.
 std::vector<Surface> FindSurfaces(const std::vector<double> &aTriangles);
 
+// Which cells something solid is over. Cells are x, y and the height of the floor, three numbers each, on a grid with sides of
+// aStep. 2 for one with something between aTall and aTop over its floor, 1 for one with something from aLow up, and 0 for none.
+// The inside of something closed counts as solid.
+std::vector<float> FindBlocked(const std::vector<double> &aTriangles, const std::vector<double> &aCells, double aStep, double aLow, double aTall,
+                               double aTop);
+
 } // namespace meshshape

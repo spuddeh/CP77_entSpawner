@@ -214,6 +214,32 @@ int main(int argc, char **argv) {
     Expect("two-sided open steps", found.size() == 1 && found[0].stairs ? 1 : 0, 1, 0);
   }
 
+  {
+    // A closed box, a wall round a room with a way in, and a low kerb, on a floor of cells 0.1 m wide.
+    s_turn = s_x = s_y = s_z = 0;
+    std::vector<double> t, cells;
+    Box(t, 1, 1, 0, 3, 3, 4);
+    Box(t, 5, 1, 0, 5.1, 4, 3);
+    Box(t, 5, 4, 0, 8, 4.1, 3);
+    Box(t, 8, 1, 0, 8.1, 4, 3);
+    Box(t, 5, 1, 0, 6, 1.1, 3);
+    Box(t, 5, 1, 3, 8.1, 4.1, 3.1);
+    Box(t, 1, 5, 0, 3, 5.3, 0.2);
+    for (int i = 0; i < 100; ++i) {
+      for (int j = 0; j < 70; ++j) {
+        cells.insert(cells.end(), {i * 0.1, j * 0.1, 0.0});
+      }
+    }
+    const auto blocked = FindBlocked(t, cells, 0.1, 0.1, 0.45, 1.5);
+    const auto at = [&](double x, double y) { return blocked[std::lround(x * 10) * 70 + std::lround(y * 10)]; };
+    Expect("inside a closed box", at(2, 2), 2, 0);
+    Expect("beside it", at(3.5, 2), 0, 0);
+    Expect("a thin wall", at(5, 2.5), 2, 0);
+    Expect("inside a room", at(6.5, 2.5), 0, 0);
+    Expect("its way in", at(7, 1), 0, 0);
+    Expect("a kerb", at(2, 5.1), 1, 0);
+  }
+
   // A spiral: twelve steps round a post.
   s_turn = s_x = s_y = s_z = 0;
   std::vector<double> t;

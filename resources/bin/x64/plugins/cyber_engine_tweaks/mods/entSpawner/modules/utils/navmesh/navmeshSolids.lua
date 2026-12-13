@@ -108,28 +108,6 @@ local function placedShape(spawnable, shape)
     return out
 end
 
----Asks for the meshes loaded in World Builder near a point.
-function navmeshSolids.ask(x, y, reach)
-    wanted = {}
-    giveUpAt = os.clock() + LOAD_SECONDS
-
-    for _, entry in pairs(editor.spawnedUI.paths) do
-        local element = entry.ref
-        local spawnable = element and element.spawnable
-        local position = spawnable and spawnable.position
-        if position and MESHES[spawnable.modulePath] and spawnable.spawned and element.visible ~= false
-            and (position.x - x) ^ 2 + (position.y - y) ^ 2 <= (reach + 10) ^ 2 then
-            local path = spawnable.spawnData
-            local item = { path = path, spawnable = spawnable }
-            if not known[path] then
-                local ok, token = pcall(function() return Game.GetResourceDepot():LoadResource(path) end)
-                item.token = ok and token or nil
-            end
-            wanted[#wanted + 1] = item
-        end
-    end
-end
-
 ---Asks for the shapes of some World Builder elements.
 ---@param elements table[]
 function navmeshSolids.askFor(elements)

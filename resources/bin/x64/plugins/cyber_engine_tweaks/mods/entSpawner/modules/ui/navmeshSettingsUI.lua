@@ -90,7 +90,7 @@ end
 ---Whether what is made gets collision.
 function navmeshSettingsUI.drawStairs()
     checkbox("Add collision", "navmeshStairCollision",
-        "Also places Collision Shapes for V and NPCs to walk on: along the steps of stairs, with Stairs ticked, and under floors made with Make walkable.\nTurn it off for what has collision already.")
+        "Also places Collision Shapes for V and NPCs to walk on: along the steps of stairs, with Stairs ticked, and under floors made with Make walkable or found by Scan on what you built.\nTurn it off for what has collision already.")
 end
 
 ---What links get when they are drawn.

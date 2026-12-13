@@ -55,6 +55,7 @@ target_link_libraries(meshcast_test PRIVATE meshshape)
 
 add_executable(meshsurface_test test/meshsurface_test.cpp)
 target_link_libraries(meshsurface_test PRIVATE meshshape)
+target_compile_definitions(meshsurface_test PRIVATE _CRT_SECURE_NO_WARNINGS)
 
 # Unpacks a block of a game file with the game's own oo2ext_7_win64.dll.
 add_executable(meshfile_test test/meshfile_test.cpp)

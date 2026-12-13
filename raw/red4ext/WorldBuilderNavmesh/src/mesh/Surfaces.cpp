@@ -83,6 +83,40 @@ double AreaOf(const std::vector<P2> &aPoints) {
   return area / 2;
 }
 
+// Cuts a polygon to the side of a line where (axis - at) * sign is not less than 0.
+struct P3 {
+  double c[3];
+};
+void Clip(std::vector<P3> &aPoly, std::vector<P3> &aSpare, int aAxis, double aAt, double aSign) {
+  aSpare.clear();
+  for (size_t i = 0; i < aPoly.size(); ++i) {
+    const P3 &a = aPoly[i], &b = aPoly[(i + 1) % aPoly.size()];
+    const double da = (a.c[aAxis] - aAt) * aSign, db = (b.c[aAxis] - aAt) * aSign;
+    if (da >= 0) {
+      aSpare.push_back(a);
+    }
+    if ((da >= 0) != (db >= 0)) {
+      const double t = da / (da - db);
+      aSpare.push_back({{a.c[0] + (b.c[0] - a.c[0]) * t, a.c[1] + (b.c[1] - a.c[1]) * t, a.c[2] + (b.c[2] - a.c[2]) * t}});
+    }
+  }
+  aPoly.swap(aSpare);
+}
+
+bool HeightIn(const Triangle &t, double u, double v, double &aZ) {
+  const P2 p{u, v};
+  const double all = Cross(t.p[0], t.p[1], t.p[2]);
+  if (std::fabs(all) < 1e-12) {
+    return false;
+  }
+  const double a = Cross(t.p[1], t.p[2], p) / all, b = Cross(t.p[2], t.p[0], p) / all, c = 1 - a - b;
+  if (a < -1e-6 || b < -1e-6 || c < -1e-6) {
+    return false;
+  }
+  aZ = a * t.z[0] + b * t.z[1] + c * t.z[2];
+  return true;
+}
+
 class Finder {
 public:
   std::vector<Surface> Run(const std::vector<double> &aTriangles) {
@@ -231,40 +265,6 @@ private:
     m_step = (std::max)(kStep, std::sqrt(level / kMostCells));
     m_lowU -= m_step / 2, m_lowV -= m_step / 2;
     m_wide = static_cast<int>((highU - m_lowU) / m_step) + 2, m_deep = static_cast<int>((highV - m_lowV) / m_step) + 2;
-    return true;
-  }
-
-  // Cuts a polygon to the side of a line where (axis - at) * sign is not less than 0.
-  struct P3 {
-    double c[3];
-  };
-  static void Clip(std::vector<P3> &aPoly, std::vector<P3> &aSpare, int aAxis, double aAt, double aSign) {
-    aSpare.clear();
-    for (size_t i = 0; i < aPoly.size(); ++i) {
-      const P3 &a = aPoly[i], &b = aPoly[(i + 1) % aPoly.size()];
-      const double da = (a.c[aAxis] - aAt) * aSign, db = (b.c[aAxis] - aAt) * aSign;
-      if (da >= 0) {
-        aSpare.push_back(a);
-      }
-      if ((da >= 0) != (db >= 0)) {
-        const double t = da / (da - db);
-        aSpare.push_back({{a.c[0] + (b.c[0] - a.c[0]) * t, a.c[1] + (b.c[1] - a.c[1]) * t, a.c[2] + (b.c[2] - a.c[2]) * t}});
-      }
-    }
-    aPoly.swap(aSpare);
-  }
-
-  static bool HeightIn(const Triangle &t, double u, double v, double &aZ) {
-    const P2 p{u, v};
-    const double all = Cross(t.p[0], t.p[1], t.p[2]);
-    if (std::fabs(all) < 1e-12) {
-      return false;
-    }
-    const double a = Cross(t.p[1], t.p[2], p) / all, b = Cross(t.p[2], t.p[0], p) / all, c = 1 - a - b;
-    if (a < -1e-6 || b < -1e-6 || c < -1e-6) {
-      return false;
-    }
-    aZ = a * t.z[0] + b * t.z[1] + c * t.z[2];
     return true;
   }
 
@@ -1412,5 +1412,135 @@ private:
 } // namespace
 
 std::vector<Surface> FindSurfaces(const std::vector<double> &aTriangles) { return Finder().Run(aTriangles); }
+
+std::vector<float> FindBlocked(const std::vector<double> &aTriangles, const std::vector<double> &aCells, double aStep, double aLow, double aTall,
+                               double aTop) {
+  const size_t count = aCells.size() / 3;
+  std::vector<float> out(count, 0.0F);
+  if (count == 0) {
+    return out;
+  }
+  double lowX = 1e30, lowY = 1e30, highX = -1e30, highY = -1e30, lowZ = 1e30, highZ = -1e30;
+  for (size_t n = 0; n < count; ++n) {
+    lowX = (std::min)(lowX, aCells[n * 3]), highX = (std::max)(highX, aCells[n * 3]);
+    lowY = (std::min)(lowY, aCells[n * 3 + 1]), highY = (std::max)(highY, aCells[n * 3 + 1]);
+    lowZ = (std::min)(lowZ, aCells[n * 3 + 2]), highZ = (std::max)(highZ, aCells[n * 3 + 2]);
+  }
+  const int wide = static_cast<int>(std::lround((highX - lowX) / aStep)) + 1, deep = static_cast<int>(std::lround((highY - lowY) / aStep)) + 1;
+  const double edgeX = lowX - aStep / 2, edgeY = lowY - aStep / 2;
+  const auto key = [](int i, int j) { return (static_cast<int64_t>(i) << 32) | static_cast<uint32_t>(j); };
+  std::unordered_map<int64_t, std::vector<int>> columns;
+  std::vector<std::pair<int, int>> places(count);
+  for (size_t n = 0; n < count; ++n) {
+    places[n] = {static_cast<int>(std::lround((aCells[n * 3] - lowX) / aStep)), static_cast<int>(std::lround((aCells[n * 3 + 1] - lowY) / aStep))};
+    columns[key(places[n].first, places[n].second)].push_back(static_cast<int>(n));
+  }
+  // The first thing over each cell, and whether it faces up, as the top of something closed does from inside it.
+  std::vector<double> over(count, 1e30);
+  std::vector<uint8_t> up(count, 0);
+
+  std::vector<P3> row, cell, spare;
+  for (size_t at = 0; at + 8 < aTriangles.size(); at += 9) {
+    Triangle t{};
+    for (int c = 0; c < 3; ++c) {
+      t.p[c] = {aTriangles[at + c * 3], aTriangles[at + c * 3 + 1]}, t.z[c] = aTriangles[at + c * 3 + 2];
+    }
+    const auto [u0, u1] = std::minmax({t.p[0].u, t.p[1].u, t.p[2].u});
+    const auto [v0, v1] = std::minmax({t.p[0].v, t.p[1].v, t.p[2].v});
+    const auto [z0, z1] = std::minmax({t.z[0], t.z[1], t.z[2]});
+    if (u1 < edgeX || v1 < edgeY || u0 > highX + aStep / 2 || v0 > highY + aStep / 2 || z1 < lowZ + aLow) {
+      continue;
+    }
+    const bool facesUp = Cross(t.p[0], t.p[1], t.p[2]) > 0;
+    const int j0 = (std::max)(0, static_cast<int>((v0 - edgeY) / aStep)), j1 = (std::min)(deep - 1, static_cast<int>((v1 - edgeY) / aStep));
+    for (int j = j0; j <= j1; ++j) {
+      row.clear();
+      for (int c = 0; c < 3; ++c) {
+        row.push_back({{t.p[c].u, t.p[c].v, t.z[c]}});
+      }
+      Clip(row, spare, 1, edgeY + j * aStep, 1);
+      Clip(row, spare, 1, edgeY + (j + 1) * aStep, -1);
+      if (row.empty()) {
+        continue;
+      }
+      double from = 1e30, to = -1e30;
+      for (const P3 &p : row) {
+        from = (std::min)(from, p.c[0]), to = (std::max)(to, p.c[0]);
+      }
+      const int i0 = (std::max)(0, static_cast<int>((from - edgeX) / aStep)), i1 = (std::min)(wide - 1, static_cast<int>((to - edgeX) / aStep));
+      for (int i = i0; i <= i1; ++i) {
+        const auto column = columns.find(key(i, j));
+        if (column == columns.end()) {
+          continue;
+        }
+        cell = row;
+        Clip(cell, spare, 0, edgeX + i * aStep, 1);
+        Clip(cell, spare, 0, edgeX + (i + 1) * aStep, -1);
+        if (cell.empty()) {
+          continue;
+        }
+        double low = 1e30, high = -1e30;
+        for (const P3 &p : cell) {
+          low = (std::min)(low, p.c[2]), high = (std::max)(high, p.c[2]);
+        }
+        double z = 0;
+        const bool middle = HeightIn(t, lowX + i * aStep, lowY + j * aStep, z);
+        for (const int n : column->second) {
+          const double floor = aCells[n * 3 + 2];
+          if (low < floor + aTop && high > floor + aTall) {
+            out[n] = 2.0F;
+          } else if (low < floor + aTop && high > floor + aLow) {
+            out[n] = (std::max)(out[n], 1.0F);
+          }
+          if (middle && z > floor + aTall) {
+            if (z < over[n] - 1e-3) {
+              over[n] = z, up[n] = facesUp;
+            } else if (z < over[n] + 1e-3 && !facesUp) {
+              up[n] = 0;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // Cells that may be inside something are when what is solid closes them in on every side.
+  std::vector<uint8_t> seen(count, 0);
+  std::vector<int> queue;
+  for (size_t start = 0; start < count; ++start) {
+    if (seen[start] || out[start] == 2.0F || !up[start]) {
+      continue;
+    }
+    bool closed = true;
+    queue.assign(1, static_cast<int>(start));
+    seen[start] = 1;
+    for (size_t head = 0; head < queue.size(); ++head) {
+      const int n = queue[head];
+      for (const auto &side : kSides) {
+        const auto column = columns.find(key(places[n].first + side[0], places[n].second + side[1]));
+        int beside = -1;
+        if (column != columns.end()) {
+          for (const int other : column->second) {
+            if (std::fabs(aCells[other * 3 + 2] - aCells[n * 3 + 2]) < kClimb) {
+              beside = other;
+            }
+          }
+        }
+        if (beside < 0 || (out[beside] != 2.0F && !up[beside])) {
+          closed = false;
+        } else if (out[beside] != 2.0F && !seen[beside]) {
+          seen[beside] = 1;
+          queue.push_back(beside);
+        }
+      }
+    }
+    if (closed) {
+      for (const int n : queue) {
+        out[n] = 2.0F;
+      }
+    }
+  }
+  return out;
+}
 
 } // namespace meshshape

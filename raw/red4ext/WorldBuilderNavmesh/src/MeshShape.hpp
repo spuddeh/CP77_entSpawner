@@ -20,16 +20,19 @@ struct Placed {
   double at[3], x[3], y[3], z[3];
 };
 
-// Starts looking for the places to stand on some meshes, taken as one thing, away from the game's own thread. 0 while one of
-// them is loading, -1 when one could not be read, and otherwise the number to ask Surfaces by.
-int StartSurfaces(const std::vector<Placed> &aMeshes);
-
-// {0} while it is being worked out, {-1} for a number that is not known, and otherwise 1 and then for each surface:
+// Starts looking for the places to stand on some meshes, taken as one thing, and answers the number to ask Answer by. For each:
 //   1 for stairs or 0, its area, the corners n, 3 n numbers,
 //   the holes n, for each its corners n and 3 n numbers,
 //   the boxes n, for each its middle, right and forward, half its size along right, forward and up, and 1 for stairs or 0.
-// Places are from the origin StartSurfaces took: the first mesh's. An answer is given once.
-std::vector<float> Surfaces(int aNumber);
+// Places are from the first mesh's.
+int StartSurfaces(const std::vector<Placed> &aMeshes);
+
+// The same for which cells some meshes block, see meshshape::FindBlocked. Cells are x, y, z in the world. One number a cell.
+int StartBlocked(const std::vector<Placed> &aMeshes, std::vector<double> aCells, double aStep, double aLow, double aTall, double aTop);
+
+// Called every frame until it is done: meshes are read a few at a time, and the rest is done away from the game's own thread.
+// {0} until then, {-1} for a number that is not known, and once 1, the meshes left out n, which ones, and what was found.
+std::vector<float> Answer(int aNumber);
 
 // "shapes <n>, <n> MB, unread <n>"
 std::string Status();

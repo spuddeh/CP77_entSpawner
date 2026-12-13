@@ -5,7 +5,7 @@ local document = require("modules/utils/navmesh/navmeshDocument")
 local navmeshData = require("modules/utils/navmesh/navmeshData")
 local polygon = require("modules/utils/navmesh/navmeshPolygon")
 local solids = require("modules/utils/navmesh/navmeshSolids")
-local pick = require("modules/utils/navmesh/navmeshPick")
+local shapes = require("modules/utils/navmesh/navmeshShapes")
 local builder = require("modules/utils/navmesh/navmeshBuilder")
 local settings = require("modules/utils/core/settings")
 
@@ -17,8 +17,8 @@ local MARKER = "area/outlineMarker"
 local making = nil
 
 local STAIRS, DRONES, REGULAR = 15, 16, 3
--- Seconds to wait for meshes to load, and the most floors and stairs that are made at once.
-local LOAD_SECONDS, MOST = 6, 200
+-- The most floors and stairs that are made at once.
+local MOST = 200
 
 ---What became of the last selection, for the Navmesh tab.
 navmeshObjects.status = ""
@@ -77,97 +77,24 @@ function navmeshObjects.make(kind)
     navmeshObjects.status = kind == "floor" and "Looking for places to walk..." or ""
 end
 
----The meshes of some elements as the plugin takes them. Those of one build are read as one thing, so that its stairs meet
----its floors and its walls are in the way.
----@param elements table[]
----@return string[] paths
----@return number[] places
----@return table[] others The elements with no mesh that can be read.
-local function meshesOf(elements)
-    local paths, places, others = {}, {}, {}
-    for _, element in ipairs(elements) do
-        local parts = element.spawnable.modulePath ~= "collision/collider" and pick.partsOf(element.spawnable) or {}
-        for _, part in ipairs(parts) do
-            local place, scale = part.component:GetLocalToWorld(), part.scale
-            paths[#paths + 1] = part.mesh
-            local at = place:GetTranslation()
-            for _, value in ipairs({ at.x, at.y, at.z }) do places[#places + 1] = value end
-            for _, axis in ipairs({ { place:GetAxisX(), scale.x }, { place:GetAxisY(), scale.y }, { place:GetAxisZ(), scale.z } }) do
-                for _, value in ipairs({ axis[1].x * axis[2], axis[1].y * axis[2], axis[1].z * axis[2] }) do places[#places + 1] = value end
-            end
-        end
-        if #parts == 0 then others[#others + 1] = element end
-    end
-    return paths, places, others
-end
-
----Reads the plugin's answer.
----@param values number[]
----@param origin number[] The place its numbers are from.
----@return table[] surfaces Each { stairs, area, points, holes, boxes }.
-local function surfacesOf(values, origin)
-    local at, surfaces = 1, {}
-    local function number()
-        at = at + 1
-        return values[at]
-    end
-    local function point() return { x = number() + origin[1], y = number() + origin[2], z = number() + origin[3] } end
-    local function points()
-        local list = {}
-        for index = 1, number() do list[index] = point() end
-        return list
-    end
-    local function way() return { x = number(), y = number(), z = number() } end
-    while at < #values do
-        local surface = { stairs = number() == 1, area = number(), points = points(), holes = {}, boxes = {} }
-        for index = 1, number() do surface.holes[index] = points() end
-        for index = 1, number() do
-            local middle, right, forward = point(), way(), way()
-            local half = way()
-            local level = math.sqrt(forward.x * forward.x + forward.y * forward.y)
-            -- How far the right side is under the level, seen along the way forward.
-            local up = { x = right.y * forward.z - right.z * forward.y, y = right.z * forward.x - right.x * forward.z, z = right.x * forward.y - right.y * forward.x }
-            surface.boxes[index] = {
-                position = middle,
-                yaw = math.deg(math.atan2(-forward.x, forward.y)),
-                pitch = math.deg(math.atan2(forward.z, level)),
-                roll = math.deg(math.atan2(-right.z, up.z)),
-                extents = half,
-                stairs = number() == 1
-            }
-        end
-        surfaces[#surfaces + 1] = surface
-    end
-    return surfaces
-end
-
 ---Asks the plugin for the places to walk on the meshes being made from, a frame at a time.
 ---@return boolean done
 local function find()
     if making.surfaces then return true end
-    if not making.paths then
-        making.paths, making.places, making.others = meshesOf(making.elements)
-        making.giveUpAt = os.clock() + LOAD_SECONDS
-    end
-    if #making.paths == 0 then
-        making.surfaces = {}
-        return true
-    end
-
-    if not making.number then
-        local ok, number = pcall(function() return Game.WBMeshFindSurfaces(making.paths, making.places) end)
-        if ok and number and number > 0 then
-            making.number = number
-        elseif not ok or number ~= 0 or os.clock() > making.giveUpAt then
+    if not making.job then
+        making.job = shapes.gather(making.elements)
+        making.others = making.job.others
+        if not shapes.findSurfaces(making.job) then
             -- Without their shapes, the boxes round them have to do.
-            making.surfaces, making.others, making.unread = {}, making.elements, true
+            making.surfaces, making.others, making.unread = {}, making.elements, #making.job.paths > 0
             return true
         end
         return false
     end
-    local values = Game.WBMeshSurfaces(making.number)
-    if values[1] == 0 then return false end
-    making.surfaces = surfacesOf(values, making.places)
+    local values, at = shapes.answer(making.job)
+    if not values then return false end
+    making.surfaces = shapes.surfacesOf(values, at, making.job.places)
+    making.unread = #making.surfaces == 0 and #making.others > 0
     return true
 end
 
@@ -246,7 +173,7 @@ function navmeshObjects.addSurfaces(asked, made)
         shape.name = surface.stairs and "Stairs " .. stairs or "Floor " .. floors
         shape.together = together
         if surface.stairs then shape.repaint = true else navmeshData.setExisting(shape, settings.navmeshNewExisting) end
-        if settings.navmeshStairCollision then
+        if settings.navmeshStairCollision and not shapes.hasCollision(surface) then
             shape.boxes = surface.boxes
             boxes = boxes + #surface.boxes
         end
