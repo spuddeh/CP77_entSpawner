@@ -44,11 +44,16 @@ add_executable(navbuild_paint test/navbuild_paint.cpp)
 target_link_libraries(navbuild_paint PRIVATE navtile)
 
 # The triangles of a mesh, with no game or SDK dependency.
-add_library(meshshape STATIC src/mesh/Shape.cpp)
+add_library(meshshape STATIC src/mesh/Shape.cpp src/mesh/File.cpp)
 target_include_directories(meshshape PUBLIC src)
 
 add_executable(meshshape_test test/meshshape_test.cpp)
 target_link_libraries(meshshape_test PRIVATE meshshape)
+
+# Unpacks a block of a game file with the game's own oo2ext_7_win64.dll.
+add_executable(meshfile_test test/meshfile_test.cpp)
+target_link_libraries(meshfile_test PRIVATE meshshape)
+target_compile_definitions(meshfile_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
 
 # RED4ext.SDK is used header-only. It defaults to the checkout WorldBuilderTools builds against.
 set(RED4EXT_SDK_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../WorldBuilder/vendor/RED4ext.SDK" CACHE PATH "RED4ext.SDK checkout")
