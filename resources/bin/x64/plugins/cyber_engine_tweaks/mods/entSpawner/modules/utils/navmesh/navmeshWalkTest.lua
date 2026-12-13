@@ -31,6 +31,8 @@ navmeshWalkTest.last = nil
 local SAMPLE_INTERVAL = 0.25
 -- The NPC has arrived within this many metres of the target.
 local ARRIVE_DISTANCE = 1.2
+-- And this far up or down.
+local ARRIVE_HEIGHT = 0.5
 -- A drone hovers off its floor: it has arrived within this many metres on plan, and this many in height.
 local DRONE_ARRIVE, DRONE_ARRIVE_HEIGHT = 1.5, 4
 -- Seconds without moving this many metres before the NPC counts as stuck.
@@ -55,9 +57,10 @@ end
 
 ---Whether the test's character, at a point, has reached the target.
 local function arrived(point)
-    if not state.drone then return distance(point, state.to) <= ARRIVE_DISTANCE end
-
     local flat = math.sqrt((point.x - state.to.x) ^ 2 + (point.y - state.to.y) ^ 2)
+    -- Right under a platform is not on it.
+    if not state.drone then return flat <= ARRIVE_DISTANCE and math.abs(point.z - state.to.z) <= ARRIVE_HEIGHT end
+
     return flat <= DRONE_ARRIVE and math.abs(point.z - state.to.z) <= DRONE_ARRIVE_HEIGHT
 end
 
