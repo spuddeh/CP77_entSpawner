@@ -359,7 +359,8 @@ function meshCollider:export()
 							["X"] = self.scale.x,
 							["Y"] = self.scale.y,
 							["Z"] = self.scale.z
-						}
+						},
+						["Uk1"] = self:getObjectFlags()
 					}
 				}
 			}

@@ -66,6 +66,8 @@ local spawnable = require("modules/classes/spawn/spawnable")
 ---@field material number
 ---@field preset number
 ---@field previewed boolean
+---@field stairs boolean
+---@field notClimbable boolean
 ---@field maxPropertyWidth number?
 local colliderBase = setmetatable({}, { __index = spawnable })
 
@@ -77,6 +79,8 @@ function colliderBase:new()
 
     o.material = settings.defaultColliderMaterial
     o.preset = 33
+    o.stairs = false
+    o.notClimbable = false
 
     o.previewed = true
     o.assetPreviewType = "position"
@@ -86,6 +90,24 @@ function colliderBase:new()
 
     setmetatable(o, { __index = self })
     	return o
+end
+
+-- What an object is, as bits of a collision actor. The game's own have 1 on outside walls, 2 on floors, 4 on
+-- stairs, 8 on foliage, 16 on roads and 32 on what cannot be climbed.
+local OBJECT_STAIRS, OBJECT_NOT_CLIMBABLE = 4, 32
+
+---What a collision actor is written with in an export: `Uk1` in WolvenKit.
+---@return integer
+function colliderBase:getObjectFlags()
+    return (self.stairs and OBJECT_STAIRS or 0) + (self.notClimbable and OBJECT_NOT_CLIMBABLE or 0)
+end
+
+function colliderBase:save()
+    local data = spawnable.save(self)
+    data.stairs = self.stairs
+    data.notClimbable = self.notClimbable
+
+    return data
 end
 
 function colliderBase.getColliderGenerics()
@@ -188,6 +210,18 @@ function colliderBase:draw()
         self.material = materialDisplayToIndex[selectedMaterial] or self.material
     end
     self:updateFull(materialChanged)
+
+    style.mutedText("Stairs")
+    ImGui.SameLine()
+    ImGui.SetCursorPosX(self.maxPropertyWidth)
+    self.stairs = style.trackedCheckbox(self.object, "##collisionStairs", self.stairs)
+    style.tooltip("NPCs take this as stairs: they slow down and step, instead of walking as on level ground.\nUse one slope over the front edges of the steps, not a box for each step.\nOnly seen once exported.")
+
+    style.mutedText("Not Climbable")
+    ImGui.SameLine()
+    ImGui.SetCursorPosX(self.maxPropertyWidth)
+    self.notClimbable = style.trackedCheckbox(self.object, "##collisionNotClimbable", self.notClimbable)
+    style.tooltip("Marks this as something that cannot be climbed, as the game does for plants and some balconies.\nOnly seen once exported.")
 end
 
 function colliderBase:getProperties()
