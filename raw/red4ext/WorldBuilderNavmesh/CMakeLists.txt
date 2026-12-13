@@ -54,6 +54,7 @@ add_library(WorldBuilderNavmesh SHARED
     src/Engine.cpp
     src/LiveTiles.cpp
     src/Links.cpp
+    src/Collision.cpp
     src/View.cpp
     src/Draw.cpp
 )

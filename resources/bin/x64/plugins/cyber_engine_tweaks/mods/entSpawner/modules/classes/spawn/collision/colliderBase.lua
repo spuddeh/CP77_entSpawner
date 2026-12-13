@@ -102,6 +102,25 @@ function colliderBase:getObjectFlags()
     return (self.stairs and OBJECT_STAIRS or 0) + (self.notClimbable and OBJECT_NOT_CLIMBABLE or 0)
 end
 
+---Marks the collision of the spawned entity, so the flags work before an export. Needs the WorldBuilderNavmesh plugin.
+---@param entity entEntity?
+function colliderBase:applyObjectFlags(entity)
+    if self.isAssetPreview or not entity then return end
+
+    for _, component in pairs(entity:GetComponents()) do
+        if component:IsA("entColliderComponent") then
+            pcall(function () Game.WBCollisionFlags(component, self:getObjectFlags()) end)
+        end
+    end
+end
+
+function colliderBase:onAttached(entity)
+    -- A new body has no flags.
+    if self:getObjectFlags() ~= 0 then self:applyObjectFlags(entity) end
+
+    spawnable.onAttached(self, entity)
+end
+
 function colliderBase:save()
     local data = spawnable.save(self)
     data.stairs = self.stairs
@@ -214,14 +233,17 @@ function colliderBase:draw()
     style.mutedText("Stairs")
     ImGui.SameLine()
     ImGui.SetCursorPosX(self.maxPropertyWidth)
-    self.stairs = style.trackedCheckbox(self.object, "##collisionStairs", self.stairs)
-    style.tooltip("NPCs take this as stairs: they slow down and step, instead of walking as on level ground.\nUse one slope over the front edges of the steps, not a box for each step.\nOnly seen once exported.")
+    local stairsChanged, climbChanged
+    self.stairs, stairsChanged = style.trackedCheckbox(self.object, "##collisionStairs", self.stairs)
+    style.tooltip("NPCs take this as stairs: they slow down and step, instead of walking as on level ground.\nUse one slope over the front edges of the steps, not a box for each step.")
 
     style.mutedText("Not Climbable")
     ImGui.SameLine()
     ImGui.SetCursorPosX(self.maxPropertyWidth)
-    self.notClimbable = style.trackedCheckbox(self.object, "##collisionNotClimbable", self.notClimbable)
-    style.tooltip("V cannot climb or vault this. The game uses it on plants and some balconies.\nOnly works once exported.")
+    self.notClimbable, climbChanged = style.trackedCheckbox(self.object, "##collisionNotClimbable", self.notClimbable)
+    style.tooltip("V cannot climb or vault this. The game uses it on plants and some balconies.")
+
+    if stairsChanged or climbChanged then self:applyObjectFlags(self:getEntity()) end
 end
 
 function colliderBase:getProperties()
