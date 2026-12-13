@@ -44,6 +44,9 @@ local COVERED, COVERED_ABOVE = 0.5, 1.2
 -- What is over or on those is no obstacle.
 local DRONES, CROUCHABLE = 16, 2
 
+-- Floor further above the floor a ray is over than this (metres) is another floor.
+local SAME_FLOOR = 0.3
+
 -- A ray along a row of cells goes on while the floor rises or falls less than this from its start
 -- (metres), for at most this many cells. After a hit it goes on from this far past it.
 local SWEEP_RISE, SWEEP_CELLS, SWEEP_SKIP = 0.1, 80, 0.04
@@ -170,7 +173,7 @@ end
 ---@param map table<integer, table> Cells, each with its floor's height as `base`.
 ---@param step number
 ---@param heights number[] Above the floor.
----@param onHit fun(x: number, y: number, dx: integer, dy: integer, row: integer) What was hit, the way the ray went, and its row.
+---@param onHit fun(x: number, y: number, dx: integer, dy: integer, row: integer, base: number) What was hit, the way the ray went, its row and the height of its floor.
 ---@return fun(): boolean step Answers true when every ray is cast.
 local function sweep(map, step, heights, onHit)
     local runs = {}
@@ -209,7 +212,7 @@ local function sweep(map, step, heights, onHit)
                 while (ex - x) * dx + (ey - y) * dy > 0.001 do
                     local hit = cast(x, y, z, ex, ey, z)
                     if not hit then break end
-                    onHit(hit.x, hit.y, dx, dy, run.row)
+                    onHit(hit.x, hit.y, dx, dy, run.row, run.base)
                     -- A ray that starts in something stops where it starts.
                     x = math.max(hit.x * dx, x * dx) * dx + SWEEP_SKIP * dx
                     y = math.max(hit.y * dy, y * dy) * dy + SWEEP_SKIP * dy
@@ -226,11 +229,12 @@ local function cellKey(x, y, step)
     return key(math.floor((x - s.ox) / step + 0.5), math.floor((y - s.oy) / step + 0.5))
 end
 
----What a sweep marks: the cell just past each hit, when it is one of `map`.
+---What a sweep marks: the cell just past each hit, when it is one of `map`. From beside stairs a ray hits their side, and the
+---floor there is the top of them, with nothing on it.
 local function marker(map, step, marks)
-    return function(x, y, dx, dy)
+    return function(x, y, dx, dy, _, base)
         local k = cellKey(x + dx * INTO, y + dy * INTO, step)
-        if map[k] then marks[k] = map[k] end
+        if map[k] and map[k].base - base <= SAME_FLOOR then marks[k] = map[k] end
     end
 end
 
