@@ -169,15 +169,38 @@ bool ReadPoints(const char *aPath, uint32_t aSize, std::vector<uint8_t> &aOut, s
 
 } // namespace
 
+namespace {
+
+using Token = RED4ext::SharedPtr<RED4ext::ResourceToken<RED4ext::CMesh>>;
+
+// A mesh that has to be loaded first is loading when this answers kLoading. The token keeps it at that.
+constexpr const char *kLoading = "fail loading";
+std::string Read(const char *aPath, std::vector<float> &aOut, Token &aToken);
+
+} // namespace
+
 std::string Read(const char *aPath, std::vector<float> &aOut) {
+  Token token;
+  return Read(aPath, aOut, token);
+}
+
+namespace {
+
+std::string Read(const char *aPath, std::vector<float> &aOut, Token &aToken) {
   using Usage = RED4ext::GpuWrapApi::VertexPacking::ePackingUsage;
   using Type = RED4ext::GpuWrapApi::VertexPacking::ePackingType;
 
-  auto token = RED4ext::ResourceLoader::Get()->FindToken<RED4ext::CMesh>(PathOf(aPath));
-  if (!token || !token->IsLoaded()) {
-    return "fail not loaded";
+  // One that is loaded comes back at once. The token it was loaded by can be gone, as what is spawned holds only the mesh.
+  if (!aToken) {
+    aToken = RED4ext::ResourceLoader::Get()->LoadAsync<RED4ext::CMesh>(PathOf(aPath));
   }
-  auto &mesh = token->Get();
+  if (!aToken || aToken->IsFailed()) {
+    return "fail no such mesh";
+  }
+  if (!aToken->IsLoaded()) {
+    return kLoading;
+  }
+  auto &mesh = aToken->Get();
   auto *rtti = RED4ext::CRTTISystem::Get();
   if (!mesh || !mesh->GetType()->IsA(rtti->GetClass("CMesh"))) {
     return "fail not a mesh";
@@ -242,8 +265,6 @@ std::string Read(const char *aPath, std::vector<float> &aOut) {
   return "ok " + std::to_string(aOut.size() / 9) + (error.empty() ? "" : ", a part left out: " + error);
 }
 
-namespace {
-
 constexpr size_t kMostKept = size_t{64} << 20;
 // A mesh that could not be read, such as one still loading, is tried again after this long.
 constexpr ULONGLONG kRetryMs = 2000;
@@ -252,6 +273,7 @@ struct Kept {
   meshshape::Shape shape;
   uint64_t used = 0;
   ULONGLONG failedAt = 0;
+  Token token;
 };
 
 std::unordered_map<std::string, Kept> s_kept;
@@ -288,7 +310,10 @@ float Cast(const char *aPath, const float aOrigin[3], const float aDirection[3])
       return -2.0F;
     }
     std::vector<float> triangles;
-    Read(aPath, triangles);
+    if (Read(aPath, triangles, kept.token) == kLoading) {
+      return -2.0F;
+    }
+    kept.token = nullptr;
     if (triangles.empty()) {
       kept.failedAt = now;
       return -2.0F;
