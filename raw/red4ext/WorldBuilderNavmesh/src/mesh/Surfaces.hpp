@@ -1,0 +1,32 @@
+// The places on a mesh where a person can stand, and the stairs between them. No game or SDK dependency.
+#pragma once
+
+#include <string>
+#include <vector>
+
+namespace meshshape {
+
+struct Point {
+  double x = 0, y = 0, z = 0;
+};
+
+// Collision for something to stand on. The axes are one metre long.
+struct Slab {
+  Point middle, right, forward;
+  double half[3] = {0, 0, 0}; // along right, forward and up
+  bool stairs = false;
+};
+
+struct Surface {
+  bool stairs = false;
+  std::vector<Point> corners;            // counter-clockwise from above
+  std::vector<std::vector<Point>> holes; // what stands on it or goes through it
+  std::vector<Slab> slabs;
+  double area = 0; // on plan, square metres
+};
+
+// Finds them from triangles in the world, nine numbers each, with their front counter-clockwise. Stairs come first, then
+// floors from the smallest up, as an earlier floor is cut out of a later one when tiles are built.
+std::vector<Surface> FindSurfaces(const std::vector<double> &aTriangles);
+
+} // namespace meshshape

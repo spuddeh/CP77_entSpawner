@@ -27,8 +27,8 @@ end
 local canRead = nil
 
 ---The meshes an object shows, its arrows and markers left out.
----@return table[]? parts Nil for something that is not spawned, or that bends its mesh.
-local function partsOf(spawnable)
+---@return table[]? parts Each { component, mesh, scale }. Nil for something that is not spawned, or that bends its mesh.
+function navmeshPick.partsOf(spawnable)
     if spawnable.modulePath == "mesh/bendedMesh" then return nil end
     local entity = spawnable:getEntity()
     if not entity then return nil end
@@ -71,7 +71,7 @@ end
 ---How far along a ray an object is. One whose meshes cannot all be read is taken as the boxes round them.
 ---@return number? metres Nil when it is missed.
 local function distanceTo(spawnable, origin, ray)
-    local parts = partsOf(spawnable)
+    local parts = navmeshPick.partsOf(spawnable)
     local nearest, unread = nil, parts == nil
     for _, part in ipairs(parts or {}) do
         local ok, metres = pcall(cast, part, origin, ray)

@@ -889,7 +889,7 @@ function navmeshEditor.addStairs(a, b, top)
 
     local shape = document.shapes[document.addShape("floor", corners, STAIRS, false)]
     shape.repaint = true
-    if settings.navmeshStairCollision then shape.box = stairBox(a, b, top) end
+    if settings.navmeshStairCollision then shape.boxes = { stairBox(a, b, top) } end
     local rise = math.abs(top.z - (a.z + b.z) / 2)
     local slope = math.deg(math.atan2(rise, run))
     navmeshEditor.toolStatus = string.format("Stairs added: %.1f m high, %.1f m wide, %.0f degrees steep.%s", rise, width, slope,

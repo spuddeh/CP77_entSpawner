@@ -87,10 +87,10 @@ function navmeshSettingsUI.drawKeepGap()
         "On: click along the walls, and the floor is pulled in so NPCs do not walk into them.\nOff: the floor is exactly what was clicked.")
 end
 
----Whether new stairs get collision.
+---Whether what is made gets collision.
 function navmeshSettingsUI.drawStairs()
     checkbox("Add collision", "navmeshStairCollision",
-        "Also places a Collision Shape along the steps, with Stairs ticked, for V and NPCs to walk on.\nTurn it off for stairs that have collision already.")
+        "Also places Collision Shapes for V and NPCs to walk on: along the steps of stairs, with Stairs ticked, and under floors made with Make walkable.\nTurn it off for what has collision already.")
 end
 
 ---What links get when they are drawn.
