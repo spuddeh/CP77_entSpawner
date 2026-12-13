@@ -221,7 +221,7 @@ function colliderBase:draw()
     ImGui.SameLine()
     ImGui.SetCursorPosX(self.maxPropertyWidth)
     self.notClimbable = style.trackedCheckbox(self.object, "##collisionNotClimbable", self.notClimbable)
-    style.tooltip("Marks this as something that cannot be climbed, as the game does for plants and some balconies.\nOnly seen once exported.")
+    style.tooltip("V cannot climb or vault this. The game uses it on plants and some balconies.\nOnly works once exported.")
 end
 
 function colliderBase:getProperties()
