@@ -18,6 +18,7 @@
 #include <malloc.h>
 #include <chrono>
 #include <cstdlib>
+#include <functional>
 #include <future>
 #include <memory>
 #include <string_view>
@@ -273,7 +274,8 @@ constexpr size_t kMostKept = size_t{64} << 20;
 constexpr ULONGLONG kRetryMs = 2000;
 
 struct Kept {
-  meshshape::Shape shape;
+  // Null until it is read. Work under way holds on to it when it is no longer kept.
+  std::shared_ptr<const meshshape::Shape> shape;
   uint64_t used = 0;
   ULONGLONG failedAt = 0;
   Token token;
@@ -283,7 +285,7 @@ std::unordered_map<std::string, Kept> s_kept;
 size_t s_bytes = 0;
 uint64_t s_uses = 0;
 
-size_t BytesOf(const Kept &aKept) { return aKept.shape.triangles.capacity() * sizeof(float); }
+size_t BytesOf(const Kept &aKept) { return aKept.shape ? aKept.shape->triangles.capacity() * sizeof(float) : 0; }
 
 void MakeRoom(const std::string &aFor) {
   while (s_bytes > kMostKept) {
@@ -302,11 +304,11 @@ void MakeRoom(const std::string &aFor) {
 }
 
 // The shape of a mesh, read when it is not kept. Null when there is none, and aLoading says whether there will be.
-const meshshape::Shape *ShapeOf(const std::string &aPath, bool &aLoading) {
+std::shared_ptr<const meshshape::Shape> ShapeOf(const std::string &aPath, bool &aLoading) {
   aLoading = false;
   Kept &kept = s_kept[aPath];
   kept.used = ++s_uses;
-  if (kept.shape.triangles.empty()) {
+  if (!kept.shape) {
     const ULONGLONG now = GetTickCount64();
     if (kept.failedAt != 0 && now - kept.failedAt < kRetryMs) {
       return nullptr;
@@ -322,19 +324,73 @@ const meshshape::Shape *ShapeOf(const std::string &aPath, bool &aLoading) {
       return nullptr;
     }
     triangles.shrink_to_fit();
-    kept.shape = meshshape::Make(std::move(triangles));
+    kept.shape = std::make_shared<const meshshape::Shape>(meshshape::Make(std::move(triangles)));
     kept.failedAt = 0;
     s_bytes += BytesOf(kept);
     MakeRoom(aPath);
   }
-  return &kept.shape;
+  return kept.shape;
 }
 
-std::unordered_map<int, std::future<std::vector<float>>> s_jobs;
+// Meshes are read for this long at a time, and one still loading is waited for this long.
+constexpr double kReadMs = 6.0;
+constexpr ULONGLONG kLoadMs = 6000;
+// Work is done on no more than this many triangles: the meshes given first.
+constexpr size_t kMostTriangles = 2000000;
+
+using Piece = std::pair<Placed, std::shared_ptr<const meshshape::Shape>>;
+using Work = std::function<std::vector<float>(const std::vector<double> &aTriangles, const double aOrigin[3])>;
+
+struct Job {
+  std::vector<Placed> meshes;
+  size_t next = 0, triangles = 0;
+  ULONGLONG giveUpAt = 0;
+  std::vector<Piece> pieces;
+  std::vector<float> unread; // which of the meshes, counted from 1
+  Work work;
+  std::future<std::vector<float>> answer;
+};
+
+std::unordered_map<int, Job> s_jobs;
 int s_lastJob = 0;
 
+int Start(const std::vector<Placed> &aMeshes, Work aWork) {
+  Job job;
+  job.meshes = aMeshes;
+  job.giveUpAt = GetTickCount64() + kLoadMs;
+  job.work = std::move(aWork);
+  s_jobs[++s_lastJob] = std::move(job);
+  return s_lastJob;
+}
+
+// Triangles in the world, from an origin, with their front counter-clockwise.
+std::vector<double> WorldTriangles(const std::vector<Piece> &aPieces, const double aOrigin[3]) {
+  std::vector<double> out;
+  size_t count = 0;
+  for (const auto &[mesh, shape] : aPieces) {
+    count += shape->triangles.size();
+  }
+  out.reserve(count);
+  for (const auto &[mesh, shape] : aPieces) {
+    const double *x = mesh.x, *y = mesh.y, *z = mesh.z;
+    const double size = x[0] * (y[1] * z[2] - y[2] * z[1]) - x[1] * (y[0] * z[2] - y[2] * z[0]) + x[2] * (y[0] * z[1] - y[1] * z[0]);
+    // In the game's files it is clockwise, unless the mesh is mirrored.
+    const size_t order[3] = {0, size > 0 ? 6U : 3U, size > 0 ? 3U : 6U};
+    const std::vector<float> &from = shape->triangles;
+    for (size_t i = 0; i + 8 < from.size(); i += 9) {
+      for (const size_t corner : order) {
+        const float *p = &from[i + corner];
+        for (int axis = 0; axis < 3; ++axis) {
+          out.push_back(mesh.at[axis] - aOrigin[axis] + x[axis] * p[0] + y[axis] * p[1] + z[axis] * p[2]);
+        }
+      }
+    }
+  }
+  return out;
+}
+
 std::vector<float> Told(const std::vector<meshshape::Surface> &aSurfaces) {
-  std::vector<float> out{1.0F};
+  std::vector<float> out;
   const auto add = [&](double value) { out.push_back(static_cast<float>(value)); };
   const auto point = [&](const meshshape::Point &p) { add(p.x), add(p.y), add(p.z); };
   for (const meshshape::Surface &surface : aSurfaces) {
@@ -361,58 +417,70 @@ std::vector<float> Told(const std::vector<meshshape::Surface> &aSurfaces) {
 } // namespace
 
 int StartSurfaces(const std::vector<Placed> &aMeshes) {
-  if (aMeshes.empty()) {
-    return -1;
-  }
-  std::vector<double> triangles;
-  for (const Placed &mesh : aMeshes) {
-    bool loading = false;
-    const meshshape::Shape *shape = ShapeOf(mesh.path, loading);
-    if (!shape) {
-      return loading ? 0 : -1;
-    }
-    const double *x = mesh.x, *y = mesh.y, *z = mesh.z;
-    const double size = x[0] * (y[1] * z[2] - y[2] * z[1]) - x[1] * (y[0] * z[2] - y[2] * z[0]) + x[2] * (y[0] * z[1] - y[1] * z[0]);
-    // The front of a triangle in the game's files is clockwise, unless the mesh is mirrored.
-    const size_t order[3] = {0, size > 0 ? 6U : 3U, size > 0 ? 3U : 6U};
-    const std::vector<float> &from = shape->triangles;
-    for (size_t i = 0; i + 8 < from.size(); i += 9) {
-      for (const size_t corner : order) {
-        const float *p = &from[i + corner];
-        for (int axis = 0; axis < 3; ++axis) {
-          triangles.push_back(mesh.at[axis] - aMeshes[0].at[axis] + x[axis] * p[0] + y[axis] * p[1] + z[axis] * p[2]);
-        }
-      }
-    }
-  }
-  const int number = ++s_lastJob;
-  s_jobs[number] = std::async(std::launch::async, [triangles = std::move(triangles)] { return Told(meshshape::FindSurfaces(triangles)); });
-  return number;
+  return Start(aMeshes, [](const std::vector<double> &aTriangles, const double *) { return Told(meshshape::FindSurfaces(aTriangles)); });
 }
 
-std::vector<float> Surfaces(int aNumber) {
-  const auto job = s_jobs.find(aNumber);
-  if (job == s_jobs.end()) {
+int StartBlocked(const std::vector<Placed> &aMeshes, std::vector<double> aCells, double aStep, double aLow, double aTall, double aTop) {
+  return Start(aMeshes, [cells = std::move(aCells), aStep, aLow, aTall, aTop](const std::vector<double> &aTriangles, const double aOrigin[3]) {
+    std::vector<double> moved = cells;
+    for (size_t i = 0; i < moved.size(); ++i) {
+      moved[i] -= aOrigin[i % 3];
+    }
+    return meshshape::FindBlocked(aTriangles, moved, aStep, aLow, aTall, aTop);
+  });
+}
+
+std::vector<float> Answer(int aNumber) {
+  const auto found = s_jobs.find(aNumber);
+  if (found == s_jobs.end()) {
     return {-1.0F};
   }
-  if (job->second.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+  Job &job = found->second;
+  if (!job.answer.valid()) {
+    const auto start = std::chrono::steady_clock::now();
+    while (job.next < job.meshes.size()) {
+      if (std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count() > kReadMs) {
+        return {0.0F};
+      }
+      const Placed &mesh = job.meshes[job.next];
+      bool loading = false;
+      auto shape = ShapeOf(mesh.path, loading);
+      if (!shape && loading && GetTickCount64() < job.giveUpAt) {
+        return {0.0F};
+      }
+      ++job.next;
+      if (!shape || job.triangles + shape->triangles.size() / 9 > kMostTriangles) {
+        job.unread.push_back(static_cast<float>(job.next));
+        continue;
+      }
+      job.triangles += shape->triangles.size() / 9;
+      job.pieces.push_back({mesh, std::move(shape)});
+    }
+    job.answer = std::async(std::launch::async, [pieces = std::move(job.pieces), work = std::move(job.work), first = job.meshes.empty() ? Placed{} : job.meshes[0]] {
+      return work(WorldTriangles(pieces, first.at), first.at);
+    });
+  }
+  if (job.answer.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
     return {0.0F};
   }
-  std::vector<float> out = job->second.get();
-  s_jobs.erase(job);
+  std::vector<float> out{1.0F, static_cast<float>(job.unread.size())};
+  out.insert(out.end(), job.unread.begin(), job.unread.end());
+  const std::vector<float> values = job.answer.get();
+  out.insert(out.end(), values.begin(), values.end());
+  s_jobs.erase(found);
   return out;
 }
 
 float Cast(const char *aPath, const float aOrigin[3], const float aDirection[3]) {
   bool loading = false;
-  const meshshape::Shape *shape = ShapeOf(aPath, loading);
+  const auto shape = ShapeOf(aPath, loading);
   return shape ? meshshape::Cast(*shape, aOrigin, aDirection) : -2.0F;
 }
 
 std::string Status() {
   size_t unread = 0;
   for (const auto &[path, kept] : s_kept) {
-    unread += kept.shape.triangles.empty() ? 1 : 0;
+    unread += kept.shape ? 0 : 1;
   }
   return "shapes " + std::to_string(s_kept.size() - unread) + ", " + std::to_string(s_bytes >> 20) + " MB, unread " + std::to_string(unread);
 }

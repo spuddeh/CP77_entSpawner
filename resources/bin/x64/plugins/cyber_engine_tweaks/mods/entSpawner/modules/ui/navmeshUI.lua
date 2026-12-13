@@ -268,6 +268,7 @@ end
 -- What each kind of suggestion is called, its icon and what accepting it does.
 local SUGGESTIONS = {
     floor = { name = "Missing floor", icon = "VectorPolygon", tooltip = "NPCs could walk here, but there is no navmesh. Accepting adds it, with the surface in brackets." },
+    stairs = { name = "Stairs", icon = "Stairs", tooltip = "Stairs you built, with no navmesh on them. Accepting adds it." },
     cut = { name = "Blocked", icon = "ContentCut", tooltip = "Something solid stands on the navmesh here, so NPCs walk into it. Accepting cuts the navmesh out round it." },
     door = { name = "Door with no link", icon = "DoorOpen", tooltip = "NPCs cannot get through this door. Accepting adds the link the game gives its own doors." }
 }
@@ -295,6 +296,9 @@ local function drawScan()
     end
     style.wrappedTooltip("How tall something has to be to count as blocking the navmesh. NPCs step over or onto what is lower.\nThe game's own navmesh goes over things up to about 0.45 m. Lower this to have NPCs walk round those too.")
     ImGui.EndDisabled()
+    ImGui.PushID("scan")
+    navmeshSettingsUI.drawStairs()
+    ImGui.PopID()
 
     if not scan.placed then
         if style.successButton(IconGlyphs.Radar .. " Start scan##navmeshScan") then scan.start() end
@@ -336,7 +340,11 @@ local function drawScan()
             ImGui.SameLine()
             ImGui.AlignTextToFramePadding()
             local size = item.area > 0 and string.format(", %.1f m2", item.area) or ""
-            if item.floors then size = " (" .. navmeshEditor.surfaceName(item.floors[#item.floors].surface) .. ")" .. size end
+            if item.kind == "stairs" then
+                size = string.format(", %.1f m high", item.high - item.low)
+            elseif item.floors then
+                size = " (" .. navmeshEditor.surfaceName(item.floors[#item.floors].surface) .. ")" .. size
+            end
             local was = scan.selected == index
             if ImGui.Selectable(string.format("%d  %s %s%s, %.0f m away", index, IconGlyphs[about.icon], about.name, size, item.distance), was) ~= was then
                 scan.selected = index

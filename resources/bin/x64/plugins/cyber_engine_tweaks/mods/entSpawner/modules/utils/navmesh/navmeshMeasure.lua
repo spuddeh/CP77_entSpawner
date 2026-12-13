@@ -10,6 +10,9 @@ local outline = require("modules/utils/navmesh/navmeshOutline")
 local doors = require("modules/utils/navmesh/navmeshDoors")
 local builder = require("modules/utils/navmesh/navmeshBuilder")
 local solids = require("modules/utils/navmesh/navmeshSolids")
+local shapes = require("modules/utils/navmesh/navmeshShapes")
+local built = require("modules/utils/navmesh/navmeshBuilt")
+local editor = require("modules/utils/editor/editor")
 
 local navmeshMeasure = {}
 
@@ -44,7 +47,7 @@ local NAV_STEP = 0.5
 local COVERED, COVERED_ABOVE = 0.5, 1.2
 -- The area of the navmesh that is a layer in the air, and of the low places only the player fits in.
 -- What is over or on those is no obstacle.
-local DRONES, CROUCHABLE = 16, 2
+local DRONES, CROUCHABLE, STAIRS = 16, 2, 15
 
 -- Floor further above the floor a ray is over than this (metres) is another floor.
 local SAME_FLOOR = 0.3
@@ -98,6 +101,11 @@ local SIDES = { { 1, 0 }, { 0, 1 }, { -1, 0 }, { 0, -1 } }
 local key = outline.key
 
 local s = nil
+
+---Whether a suggestion was turned down before. The scan fills it in.
+---@param item navmeshSuggestion
+---@return boolean
+function navmeshMeasure.isRejected(item) return false end
 
 ---Seconds each step of the last scan took, and the rays it cast.
 navmeshMeasure.timing = {}
@@ -398,7 +406,7 @@ local function listDrawn()
         if shape.kind == "floor" and not shape.off and not navmeshData.onlyChanges(shape) then
             local low, high = math.huge, -math.huge
             for _, point in ipairs(shape.points) do low, high = math.min(low, point.z), math.max(high, point.z) end
-            list[#list + 1] = { points = shape.points, low = low, high = high }
+            list[#list + 1] = { points = shape.points, low = low, high = high, stairs = shape.surface == STAIRS }
         end
     end
     return list
@@ -423,6 +431,100 @@ local function findFloors()
 end
 
 -- Loaded meshes ------------------------------------------------------------------------------------
+
+-- What World Builder loads that is part of the place: people and vehicles are not.
+local KINDS = { "^mesh/", "^physics/", "^entity/entityTemplate$", "^entity/device$" }
+-- Ground this near (metres) the sides of stairs is under them.
+local STAIR_SIDES = 0.35
+
+---What is loaded in World Builder within reach, the nearest first.
+local function loadedElements()
+    local list = {}
+    for _, entry in pairs(editor.spawnedUI.paths) do
+        local element = entry.ref
+        local spawnable = element and element.spawnable
+        local fits = false
+        for _, kind in ipairs(KINDS) do fits = fits or (spawnable ~= nil and spawnable.modulePath ~= nil and spawnable.modulePath:find(kind) ~= nil) end
+        if fits and spawnable.spawned and element.visible ~= false and not element.hiddenByParent then
+            local x0, x1, y0, y1 = spawnable.position.x, spawnable.position.x, spawnable.position.y, spawnable.position.y
+            for _, corner in ipairs(solids.box(spawnable) or {}) do
+                x0, x1, y0, y1 = math.min(x0, corner.x), math.max(x1, corner.x), math.min(y0, corner.y), math.max(y1, corner.y)
+            end
+            local dx, dy = math.max(x0 - s.x, 0, s.x - x1), math.max(y0 - s.y, 0, s.y - y1)
+            local distance = dx * dx + dy * dy
+            if distance <= (s.reach + 1) ^ 2 then list[#list + 1] = { element = element, distance = distance } end
+        end
+    end
+    table.sort(list, function(a, b) return a.distance < b.distance end)
+    for index, item in ipairs(list) do list[index] = item.element end
+    return list
+end
+
+---Waits for the plugin, then goes on with what it found.
+---@param run fun(values: number[], at: integer)
+local function answered(run)
+    return function()
+        local values, at = shapes.answer(s.job)
+        if not values then return false end
+        run(values, at)
+        return true
+    end
+end
+
+---The places to walk on what is loaded that have no navmesh yet.
+local function findBuilt()
+    for _, floor in ipairs(s.drawn) do s.sheets[#s.sheets + 1] = built.sheet(floor.points, floor.stairs) end
+    s.job = shapes.gather(s.elements)
+    if not shapes.findSurfaces(s.job) then return nil end
+
+    local choose = nil
+    local place = { x = s.x, y = s.y, reach = s.reach, isRejected = navmeshMeasure.isRejected, groundAt = function(x, y)
+        local ground = s.ground[cellKey(x, y, STEP)]
+        return ground and ground.z
+    end }
+    local wait = answered(function(values, at) choose = built.choose(shapes.surfacesOf(values, at, s.job.places), place, s.built) end)
+    return function()
+        if not choose then
+            wait()
+            return false
+        end
+        return choose()
+    end
+end
+
+---Finds which cells what is loaded stands on. Ground under new stairs and floors is left out.
+---@param list table[] Cells.
+---@param step number
+---@param top number
+---@param baseOf fun(cell: table): number
+---@param onHit fun(cell: table, tall: boolean)
+local function meshCells(list, step, top, baseOf, onHit)
+    if #s.job.paths == 0 then return nil end
+    local asked, cells = {}, {}
+    for _, cell in ipairs(list) do
+        local x, y, base = s.ox + cell.i * step, s.oy + cell.j * step, baseOf(cell)
+        local under, stand = built.over(s.sheets, x, y, base, STAIR_SIDES)
+        if not under then
+            asked[#asked + 1] = cell
+            cells[#cells + 1], cells[#cells + 2], cells[#cells + 3] = x, y, stand
+        end
+    end
+    if not shapes.findBlocked(s.job, cells, step, s.lowPart, s.minHeight, top) then return nil end
+    return answered(function(values, at)
+        for index, cell in ipairs(asked) do
+            local found = values[at + index]
+            if found and found > 0 then onHit(cell, found == 2) end
+        end
+    end)
+end
+
+---Takes off what rays found on ground that is under something to walk on.
+local function withoutUnder(cells, map, step)
+    for k in pairs(cells) do
+        local cell = map[k]
+        if cell and built.over(s.sheets, s.ox + cell.i * step, s.oy + cell.j * step, cell.base, STAIR_SIDES) then cells[k] = nil end
+    end
+end
 
 ---Marks the navmesh a mesh loaded in World Builder stands on, and keeps its outline for the rest.
 local function testSolid(solid)
@@ -985,7 +1087,15 @@ local STEPS = {
     { "tops", function() return inParts(s.navList, 20, function(part) for _, cell in ipairs(part) do readTop(cell) end end) end },
     { "floors", function() findFloors() end },
     { "blocked", function() return sweep(s.nav, STEP, wayHeights(), marker(s.nav, STEP, s.blocked)) end },
+    { "built", findBuilt },
+    { "mesh cells", function()
+        return meshCells(s.navList, STEP, NAV_TOP, function(cell) return cell.base end, function(cell, tall)
+            if tall and not cell.crouch then s.blocked[key(cell.i, cell.j)] = cell end
+        end)
+    end },
     { "meshes", function()
+        -- Those whose shape could not be read are taken as their collision, or the box round them.
+        solids.askFor(s.job.others)
         return function()
             if not s.solids then
                 if not solids.ready() then return false end
@@ -1002,13 +1112,30 @@ local STEPS = {
         s.fineList = listFine()
         return inParts(s.fineList, 400, function(part) readHeights(part, FINE_STEP, NAV_STEP, function(cell) return cell.z end) end)
     end },
-    { "cut trim", function() trimFine() end },
+    { "cut trim", function()
+        withoutUnder(s.blocked, s.nav, STEP)
+        trimFine()
+    end },
+    { "cut meshes", function()
+        return meshCells(s.fineList, FINE_STEP, NAV_TOP, function(cell) return cell.base end, function(cell, tall)
+            if not cell.crouch then (tall and s.marks or s.lows)[key(cell.i, cell.j)] = cell end
+        end)
+    end },
     { "cut rays", function() return sweep(s.fine, FINE_STEP, wayHeights(), marker(s.fine, FINE_STEP, s.marks)) end },
     { "cut tops", function() return inParts(s.fineList, 20, function(part) for _, cell in ipairs(part) do testFine(cell) end end) end },
-    { "cut low parts", function() addLowParts() end },
+    { "cut low parts", function()
+        withoutUnder(s.marks, s.fine, FINE_STEP)
+        withoutUnder(s.lows, s.fine, FINE_STEP)
+        addLowParts()
+    end },
     { "floor cells", function()
         s.floorList = listFloor()
         return inParts(s.floorList, 400, function(part) readHeights(part, FINE_STEP, COVERED, function(cell) return cell.z end, COVERED_ABOVE) end)
+    end },
+    { "floor meshes", function()
+        return meshCells(s.floorList, FINE_STEP, HEAD_ROOM, function(cell) return cell.z end, function(cell, tall)
+            if tall then s.solid[key(cell.i, cell.j)] = true end
+        end)
     end },
     { "floor rays", function()
         return sweep(s.floor, FINE_STEP, wayHeights(), function(x, y, dx, dy)
@@ -1018,7 +1145,23 @@ local STEPS = {
     { "floor tops", function() return inParts(s.floorList, 20, function(part) for _, cell in ipairs(part) do testFloor(cell) end end) end },
     { "floor outlines", function() return floorSuggestions(s.out) end },
     { "cut outlines", function() cutSuggestions(s.out) end },
-    { "doors", function() doorSuggestions(s.out) end }
+    { "doors", function() doorSuggestions(s.out) end },
+    { "both", function()
+        -- What rays found on the collision of something loaded is suggested from its shape already.
+        for index = #s.out, 1, -1 do
+            local item = s.out[index]
+            if item.kind == "floor" then
+                for _, sheet in ipairs(s.sheets) do
+                    if polygon.contains(sheet.points, item.x, item.y) and math.abs(sheet.heightAt(item.x, item.y) - item.z) <= SAME_FLOOR then
+                        table.remove(s.out, index)
+                        break
+                    end
+                end
+            end
+        end
+        for _, item in ipairs(s.built.items) do s.out[#s.out + 1] = item end
+        navmeshMeasure.lost = s.built.lost
+    end }
 }
 
 ---Starts measuring.
@@ -1031,12 +1174,13 @@ function navmeshMeasure.start(position, reach, minHeight)
         queries = Game.GetSpatialQueriesSystem(), movers = {}, rays = 0, at = 0, step = nil,
         ground = {}, groundQueue = {}, groundHead = 1, walls = {}, cells = {}, doors = {},
         nav = {}, navList = {}, grownFrom = 1, blocked = {}, hulls = {}, fine = {}, fineList = {}, marks = {}, lows = {},
-        floor = {}, floorList = {}, solid = {}, taken = {}, out = {} }
+        floor = {}, floorList = {}, solid = {}, taken = {}, out = {}, sheets = {} }
+    s.built = { items = {}, sheets = s.sheets, lost = 0 }
+    s.elements = loadedElements()
     s.minHeight = math.max(minHeight, LEAST_HEIGHT)
     s.lowPart = math.min(LOW_PART, s.minHeight)
     navmeshMeasure.timing = {}
 
-    solids.ask(position.x, position.y, reach)
     s.movers = moversAround(reach + 10)
     for _, entity in ipairs(doors.around(reach + 2)) do
         local door = doors.layout(entity)
