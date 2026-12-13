@@ -239,13 +239,13 @@ function colliderBase:draw()
     ImGui.SetCursorPosX(self.maxPropertyWidth)
     local stairsChanged, climbChanged
     self.stairs, stairsChanged = style.trackedCheckbox(self.object, "##collisionStairs", self.stairs)
-    style.tooltip("NPCs take this as stairs: they slow down and step, instead of walking as on level ground.\nUse one slope over the front edges of the steps, not a box for each step.")
+    style.wrappedTooltip("NPCs take this as stairs: they slow down and step, instead of walking as on level ground.\nUse one slope over the front edges of the steps, not a box for each step.")
 
     style.mutedText("Not Climbable")
     ImGui.SameLine()
     ImGui.SetCursorPosX(self.maxPropertyWidth)
     self.notClimbable, climbChanged = style.trackedCheckbox(self.object, "##collisionNotClimbable", self.notClimbable)
-    style.tooltip("V cannot climb or vault this. The game uses it on plants and some balconies.")
+    style.wrappedTooltip("V cannot climb or vault this. The game uses it on plants and some balconies.")
 
     if stairsChanged or climbChanged then self:applyObjectFlags(self:getEntity()) end
 end

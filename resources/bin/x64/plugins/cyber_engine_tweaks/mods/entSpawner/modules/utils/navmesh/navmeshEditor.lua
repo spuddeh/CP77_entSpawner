@@ -140,7 +140,7 @@ navmeshEditor.toolList = {
     { id = "floor", icon = "VectorPolygon", label = "Floor",
       hint = "Click the corners of a floor, or drag a rectangle. Right click undoes the last corner. Enter, or a click on the first corner, finishes. Hold CTRL to snap to corners and edges." },
     { id = "stairs", icon = "Stairs", label = "Stairs",
-      hint = "Click the two ends of the bottom step, then the top step. It places a ramp over the steps, as the game's own stairs are. NPCs only step on it where a Collision Shape with Stairs ticked lies over it. Draw one for each flight and a floor for each landing. Right click undoes the last click. Hold CTRL to snap to corners and edges." },
+      hint = "Click the two ends of the bottom step, then the top step. It places a ramp over the steps, as the game's own stairs are. Click the front edges of the steps, as the collision is placed along them. Draw one for each flight and a floor for each landing. Right click undoes the last click. Hold CTRL to snap to corners and edges." },
     { id = "cut", icon = "ContentCut", label = "Cut-out",
       hint = "Click the corners of an area NPCs should not walk, or drag a rectangle: it is cut out of the game's navmesh and out of floor you drew. Right click undoes the last corner. Enter, or a click on the first corner, finishes. Hold CTRL to snap to corners and edges." },
     { id = "split", icon = "BoxCutter", label = "Split",
@@ -793,6 +793,44 @@ end
 
 local STAIRS = 15
 
+-- Collision of stairs, metres: how thick it is, and how far it runs on past the bottom step, into the ground, so that it
+-- has no edge to step over.
+local STAIR_THICK, STAIR_SUNK = 0.2, 0.5
+
+---The box for the collision of stairs: as wide as the clicks, with its top from the bottom step to the top one.
+---@param a table
+---@param b table
+---@param top table
+---@return navmeshBox
+local function stairBox(a, b, top)
+    local ex, ey = b.x - a.x, b.y - a.y
+    local width = math.sqrt(ex * ex + ey * ey)
+    ex, ey = ex / width, ey / width
+    local run = (top.y - a.y) * ex - (top.x - a.x) * ey
+    -- The way the stairs run from the bottom step, on plan.
+    local side = run < 0 and -1 or 1
+    local fx, fy = -ey * side, ex * side
+    run = math.abs(run)
+
+    local low = (a.z + b.z) / 2
+    local length = math.sqrt(run * run + (top.z - low) ^ 2)
+    local across, up = run / length, (top.z - low) / length
+    -- The middle of the top side, along the slope from the bottom step. The lower end is the one that is sunk.
+    local along = (length - (up < 0 and -STAIR_SUNK or STAIR_SUNK)) / 2
+    local half = STAIR_THICK / 2
+    return {
+        position = {
+            x = (a.x + b.x) / 2 + fx * (across * along + up * half),
+            y = (a.y + b.y) / 2 + fy * (across * along + up * half),
+            z = low + up * along - across * half
+        },
+        pitch = math.deg(math.atan2(up, across)),
+        yaw = math.deg(math.atan2(-fx, fy)),
+        extents = { x = width / 2, y = (length + STAIR_SUNK) / 2, z = half },
+        stairs = true
+    }
+end
+
 ---Places stairs.
 ---@param a table One end of the bottom step.
 ---@param b table Its other end.
@@ -806,6 +844,7 @@ function navmeshEditor.addStairs(a, b, top)
 
     local shape = document.shapes[document.addShape("floor", corners, STAIRS, false)]
     shape.repaint = true
+    if settings.navmeshStairCollision then shape.box = stairBox(a, b, top) end
     local rise = math.abs(top.z - (a.z + b.z) / 2)
     local slope = math.deg(math.atan2(rise, run))
     navmeshEditor.toolStatus = string.format("Stairs added: %.1f m high, %.1f m wide, %.0f degrees steep.%s", rise, width, slope,
