@@ -50,6 +50,9 @@ target_include_directories(meshshape PUBLIC src)
 add_executable(meshshape_test test/meshshape_test.cpp)
 target_link_libraries(meshshape_test PRIVATE meshshape)
 
+add_executable(meshcast_test test/meshcast_test.cpp)
+target_link_libraries(meshcast_test PRIVATE meshshape)
+
 # Unpacks a block of a game file with the game's own oo2ext_7_win64.dll.
 add_executable(meshfile_test test/meshfile_test.cpp)
 target_link_libraries(meshfile_test PRIVATE meshshape)

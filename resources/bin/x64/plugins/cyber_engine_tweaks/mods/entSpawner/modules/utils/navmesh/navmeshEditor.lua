@@ -20,6 +20,7 @@ local settings = require("modules/utils/core/settings")
 local utils = require("modules/utils/core/utils")
 local polygon = require("modules/utils/navmesh/navmeshPolygon")
 local solids = require("modules/utils/navmesh/navmeshSolids")
+local pick = require("modules/utils/navmesh/navmeshPick")
 local gameLinks = require("modules/utils/navmesh/navmeshLinks")
 local objects = require("modules/utils/navmesh/navmeshObjects")
 local check = require("modules/utils/navmesh/navmeshCheck")
@@ -1413,11 +1414,7 @@ local function update()
     navmeshEditor.cursor = nil
 
     if hovered then
-        local hit = editor.getCursorSceneHit(nil, true)
-        if hit and hit.hit and hit.result and hit.result.position then
-            local position = hit.result.position
-            navmeshEditor.cursor = { x = position.x, y = position.y, z = position.z }
-        end
+        navmeshEditor.cursor = pick.cursor()
     end
 
     local ctx = overlay.begin(1, 2)
