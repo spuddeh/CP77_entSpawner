@@ -14,7 +14,7 @@ struct OffMeshCon;
 
 namespace Engine {
 
-// Game 2.5 only: every offset and address hash below is read from that exe.
+// Every offset and address hash below is the same in game 2.5 and 2.51.
 //
 // world::RuntimeSystemNavigation (runtime scene slot 2):
 //   +0x48 red::old::RWSpinLock; every query takes it shared, a tile change takes it exclusive

@@ -1,5 +1,5 @@
 // The engine's registers of off-mesh links: what makes a link in a tile usable as a door, a
-// ladder or a jump. Game 2.5 only.
+// ladder or a jump. The same in game 2.5 and 2.51.
 #pragma once
 
 #include <cstdint>

@@ -129,7 +129,7 @@ local function drawTop()
     drawShortcuts()
 
     if not navmeshBuilder.available() then
-        style.styledTextWrapped("The WorldBuilderNavmesh plugin is not loaded, so what is drawn is saved but not built. It needs RED4ext and game version 2.5.", style.warnColor)
+        style.styledTextWrapped("The WorldBuilderNavmesh plugin is not loaded, so what is drawn is saved but not built. It needs RED4ext and game version 2.5 or 2.51.", style.warnColor)
     end
     if navmeshBuilder.exportInstalled then
         style.styledTextWrapped("The navmesh here already has a World Builder export in it, from an installed mod. Turn that mod off while you work on it, or its changes are built on again.", style.warnColor)

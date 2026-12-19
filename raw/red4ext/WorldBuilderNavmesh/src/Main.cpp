@@ -41,7 +41,7 @@ void Return(RED4ext::CString *aOut, const std::string &aText) {
 }
 
 // native func WBNavStatus() -> String
-void Native_Status(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::CString *aOut, int64_t) {
+void Native_Status(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::CString *aOut, const RED4ext::rtti::IType *) {
   aFrame->code++;
   // Asked for on every frame the tab is drawn, so it is never logged.
   if (aOut) {
@@ -50,7 +50,7 @@ void Native_Status(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext
 }
 
 // native func WBNavAddTestSlab(center: Vector4, half: Float, link: Bool, linkTo: Vector4, twoWay: Bool) -> String
-void Native_AddTestSlab(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::CString *aOut, int64_t) {
+void Native_AddTestSlab(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::CString *aOut, const RED4ext::rtti::IType *) {
   RED4ext::Vector4 center{}, linkTo{};
   float half = 0.0F;
   bool link = false, twoWay = false;
@@ -77,7 +77,7 @@ void Native_AddTestSlab(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RE
 }
 
 // native func WBNavCutVanilla(center: Vector4, radius: Float) -> String
-void Native_CutVanilla(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::CString *aOut, int64_t) {
+void Native_CutVanilla(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::CString *aOut, const RED4ext::rtti::IType *) {
   RED4ext::Vector4 center{};
   float radius = 0.0F;
   RED4ext::GetParameter(aFrame, &center);
@@ -88,7 +88,7 @@ void Native_CutVanilla(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED
 
 // native func WBNavLinkVanilla(from: Vector4, to: Vector4, radius: Float, twoWay: Bool, area: Int32, polyFlags: Int32, id: String) -> String
 // id is the link's 64-bit id in decimal, the number a door switches its link by; empty gives one made from where the link is.
-void Native_LinkVanilla(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::CString *aOut, int64_t) {
+void Native_LinkVanilla(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::CString *aOut, const RED4ext::rtti::IType *) {
   RED4ext::Vector4 from{}, to{};
   float radius = 1.0F;
   bool twoWay = true;
@@ -125,7 +125,7 @@ void Native_LinkVanilla(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RE
 // What a link's tile cannot carry: tags separated by commas, the smart object's file name, the
 // link type's name, and ten numbers (trajectory start and end, then the node's x, y, z and yaw).
 // Set before the link is added; it is filed with the link when its tile goes into the mesh.
-void Native_LinkData(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::CString *aOut, int64_t) {
+void Native_LinkData(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::CString *aOut, const RED4ext::rtti::IType *) {
   RED4ext::CString idText, tags, smartObject, linkType;
   RED4ext::DynArray<float> values;
   RED4ext::GetParameter(aFrame, &idText);
@@ -164,13 +164,13 @@ void Native_LinkData(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4e
 }
 
 // native func WBNavLinkStatus() -> String
-void Native_LinkStatus(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::CString *aOut, int64_t) {
+void Native_LinkStatus(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::CString *aOut, const RED4ext::rtti::IType *) {
   aFrame->code++;
   Return(aOut, Links::Status());
 }
 
 // native func WBNavRemoveAll() -> String
-void Native_RemoveAll(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::CString *aOut, int64_t) {
+void Native_RemoveAll(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::CString *aOut, const RED4ext::rtti::IType *) {
   aFrame->code++;
   Return(aOut, LiveTiles::RemoveAll());
 }
@@ -208,7 +208,7 @@ void ReturnTexts(RED4ext::DynArray<RED4ext::CString> *aOut, const std::vector<st
 // Builds the view and returns its group keys; the first entry is the summary line.
 // mode: 0 by area, 1 by layer, 2 by tile, 3 by island. bias: see View::Make; 0 for none.
 void Native_ViewBuild(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::DynArray<RED4ext::CString> *aOut,
-                      int64_t) {
+                      const RED4ext::rtti::IType *) {
   RED4ext::Vector4 center{}, eye{};
   float radius = 0.0F, height = 0.0F, bias = 0.0F;
   int32_t agent = 0, mode = 0;
@@ -250,7 +250,7 @@ const std::vector<View::P3> *ViewPoints(int32_t aGroup, int32_t aKind) {
 // kind 0: a group's outer edges (pairs). 1: its inner edges (pairs). 2: its triangles (triples).
 // kind 3: off-mesh connections (pairs). 4: label positions. Kinds 3 and 4 ignore group.
 void Native_ViewPoints(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::DynArray<RED4ext::Vector4> *aOut,
-                       int64_t) {
+                       const RED4ext::rtti::IType *) {
   int32_t group = 0, kind = 0;
   RED4ext::GetParameter(aFrame, &group);
   RED4ext::GetParameter(aFrame, &kind);
@@ -261,7 +261,7 @@ void Native_ViewPoints(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED
 // native func WBNavViewFloats(group: Int32, kind: Int32) -> array<Float>
 // The same points as WBNavViewPoints as plain numbers, x, y, z for each: a script that
 // projects them itself reads these far faster than a Vector4 each.
-void Native_ViewFloats(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::DynArray<float> *aOut, int64_t) {
+void Native_ViewFloats(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::DynArray<float> *aOut, const RED4ext::rtti::IType *) {
   int32_t group = 0, kind = 0;
   RED4ext::GetParameter(aFrame, &group);
   RED4ext::GetParameter(aFrame, &kind);
@@ -284,7 +284,7 @@ void Native_ViewFloats(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED
 
 // native func WBNavViewTexts(kind: Int32) -> array<String>: 3 one per connection, 4 one per label.
 void Native_ViewTexts(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::DynArray<RED4ext::CString> *aOut,
-                      int64_t) {
+                      const RED4ext::rtti::IType *) {
   int32_t kind = 0;
   RED4ext::GetParameter(aFrame, &kind);
   aFrame->code++;
@@ -292,7 +292,7 @@ void Native_ViewTexts(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4
 }
 
 // native func WBNavProbe(point: Vector4, agent: Int32) -> String
-void Native_Probe(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::CString *aOut, int64_t) {
+void Native_Probe(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::CString *aOut, const RED4ext::rtti::IType *) {
   RED4ext::Vector4 point{};
   int32_t agent = 0;
   RED4ext::GetParameter(aFrame, &point);
@@ -305,7 +305,7 @@ void Native_Probe(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext:
 
 // native func WBNavHeights(points: array<Float>, agent: Int32) -> array<Float>
 // points: x, y, z each. For each of them the navmesh's height there and its area, or View::kNoHeight twice.
-void Native_Heights(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::DynArray<float> *aOut, int64_t) {
+void Native_Heights(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::DynArray<float> *aOut, const RED4ext::rtti::IType *) {
   RED4ext::DynArray<float> points;
   int32_t agent = 0;
   RED4ext::GetParameter(aFrame, &points);
@@ -329,7 +329,7 @@ void Native_Heights(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ex
 
 // native func WBNavIslands(points: array<Float>, center: Vector4, radius: Float, reach: Float, agent: Int32) -> array<Float>
 // points: x, y, z each. See View::Islands.
-void Native_Islands(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::DynArray<float> *aOut, int64_t) {
+void Native_Islands(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::DynArray<float> *aOut, const RED4ext::rtti::IType *) {
   RED4ext::DynArray<float> points;
   RED4ext::Vector4 center{};
   float radius = 0, reach = 0;
@@ -356,7 +356,7 @@ void Native_Islands(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ex
 
 // native func WBNavBorder(center: Vector4, radius: Float, height: Float, agent: Int32) -> array<Float>
 // The edges of the navmesh near a point that nothing is across: x, y, z of both ends of each.
-void Native_Border(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::DynArray<float> *aOut, int64_t) {
+void Native_Border(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::DynArray<float> *aOut, const RED4ext::rtti::IType *) {
   RED4ext::Vector4 center{};
   float radius = 10.0F, height = 6.0F;
   int32_t agent = 0;
@@ -377,7 +377,7 @@ void Native_Border(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext
 }
 
 // native func WBNavLinkNear(point: Vector4, radius: Float, area: Int32, agent: Int32) -> String
-void Native_LinkNear(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::CString *aOut, int64_t) {
+void Native_LinkNear(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::CString *aOut, const RED4ext::rtti::IType *) {
   RED4ext::Vector4 point{};
   float radius = 1.0F;
   int32_t area = -1, agent = 0;
@@ -421,7 +421,7 @@ uint64_t Fnv1a64(const std::string &aText) {
 //   then x, y, z for each corner. links: nine numbers each: from x, y, z, to x, y, z, two-way
 //   (0 or 1), radius, area id. The names are in the same order.
 // Returns the summary line (starts "ok" when every tile went in), then one line per issue.
-void Native_Build(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::DynArray<RED4ext::CString> *aOut, int64_t) {
+void Native_Build(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::DynArray<RED4ext::CString> *aOut, const RED4ext::rtti::IType *) {
   RED4ext::DynArray<float> areas, links;
   RED4ext::DynArray<RED4ext::CString> areaNames, linkNames;
   RED4ext::CString project;
@@ -495,7 +495,7 @@ void Native_Build(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext:
 }
 
 // native func WBNavBuiltTiles() -> array<String>: the last build's tiles, base64, for an export.
-void Native_BuiltTiles(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::DynArray<RED4ext::CString> *aOut, int64_t) {
+void Native_BuiltTiles(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::DynArray<RED4ext::CString> *aOut, const RED4ext::rtti::IType *) {
   aFrame->code++;
   std::vector<std::string> tiles;
   for (const std::vector<uint8_t> &bytes : LiveTiles::BuiltBytes()) {
@@ -505,7 +505,7 @@ void Native_BuiltTiles(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED
 }
 
 // native func WBNavEditedGameTiles() -> array<String>, each "agent|x|y|base64 of the tile"
-void Native_EditedGameTiles(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::DynArray<RED4ext::CString> *aOut, int64_t) {
+void Native_EditedGameTiles(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::DynArray<RED4ext::CString> *aOut, const RED4ext::rtti::IType *) {
   aFrame->code++;
   std::vector<std::string> tiles;
   for (const LiveTiles::GameTile &tile : LiveTiles::EditedGameTiles()) {
@@ -542,7 +542,7 @@ std::vector<uint8_t> FromBase64(const std::string &aText) {
 
 // native func WBNavOffline(on: Bool) -> String
 // On: builds go into copies of the game's tiles and leave the live mesh alone, for an export.
-void Native_Offline(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::CString *aOut, int64_t) {
+void Native_Offline(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::CString *aOut, const RED4ext::rtti::IType *) {
   bool on = false;
   RED4ext::GetParameter(aFrame, &on);
   aFrame->code++;
@@ -552,7 +552,7 @@ void Native_Offline(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ex
 
 // native func WBNavSaveTile(agent: Int32, x: Int32, y: Int32, bytes: String) -> String
 // Hands over a game tile saved in another session. Empty bytes: the game has none there.
-void Native_SaveTile(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::CString *aOut, int64_t) {
+void Native_SaveTile(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::CString *aOut, const RED4ext::rtti::IType *) {
   int32_t agent = 0, x = 0, y = 0;
   RED4ext::CString text;
   RED4ext::GetParameter(aFrame, &agent);
@@ -568,7 +568,7 @@ void Native_SaveTile(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4e
 
 // native func WBNavOriginals() -> array<String>, each "agent|x|y|base64" of a game tile that stands
 // edited, as it was. The first entry is "exported" when one of them came from an exported mod, else "".
-void Native_Originals(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::DynArray<RED4ext::CString> *aOut, int64_t) {
+void Native_Originals(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::DynArray<RED4ext::CString> *aOut, const RED4ext::rtti::IType *) {
   aFrame->code++;
   bool exported = false;
   const std::vector<LiveTiles::GameTile> tiles = LiveTiles::Originals(exported);
@@ -581,7 +581,7 @@ void Native_Originals(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4
 
 // native func WBNavLinksNear(point: Vector4, radius: Float, agent: Int32) -> array<String>
 // See View::LinksNear.
-void Native_LinksNear(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::DynArray<RED4ext::CString> *aOut, int64_t) {
+void Native_LinksNear(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::DynArray<RED4ext::CString> *aOut, const RED4ext::rtti::IType *) {
   RED4ext::Vector4 point{};
   float radius = 1.0F;
   int32_t agent = 0;
@@ -595,7 +595,7 @@ void Native_LinksNear(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4
 // native func WBNavUnlinkGame(id: String, from: Vector4, to: Vector4) -> String
 // Takes one of the game's own links, by its id in decimal, out of the navmesh people use and out of
 // the one large NPCs use, which has most links too. "ok" when people's had it.
-void Native_UnlinkGame(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::CString *aOut, int64_t) {
+void Native_UnlinkGame(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::CString *aOut, const RED4ext::rtti::IType *) {
   RED4ext::CString id;
   RED4ext::Vector4 from{}, to{};
   RED4ext::GetParameter(aFrame, &id);
@@ -611,7 +611,7 @@ void Native_UnlinkGame(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED
 
 // native func WBNavMissing() -> array<String>, each "agent|x|y" of a cell the last build needed a
 // game tile in and found none.
-void Native_Missing(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::DynArray<RED4ext::CString> *aOut, int64_t) {
+void Native_Missing(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::DynArray<RED4ext::CString> *aOut, const RED4ext::rtti::IType *) {
   aFrame->code++;
   std::vector<std::string> lines;
   for (const LiveTiles::GameTile &tile : LiveTiles::Missing()) {
@@ -622,7 +622,7 @@ void Native_Missing(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ex
 
 // native func WBNavCutGame(shapes: array<Float>) -> String
 // Each shape: its corner count, then 1 to keep a person's width from it or 0, then x, y, z per corner.
-void Native_CutGame(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::CString *aOut, int64_t) {
+void Native_CutGame(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::CString *aOut, const RED4ext::rtti::IType *) {
   RED4ext::DynArray<float> values;
   RED4ext::GetParameter(aFrame, &values);
   aFrame->code++;
@@ -645,13 +645,13 @@ void Native_CutGame(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ex
 }
 
 // native func WBNavRestoreGame() -> String
-void Native_RestoreGame(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::CString *aOut, int64_t) {
+void Native_RestoreGame(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::CString *aOut, const RED4ext::rtti::IType *) {
   aFrame->code++;
   Return(aOut, LiveTiles::RestoreGame());
 }
 
 // native func WBNavRemoveBuilt() -> String
-void Native_RemoveBuilt(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::CString *aOut, int64_t) {
+void Native_RemoveBuilt(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::CString *aOut, const RED4ext::rtti::IType *) {
   aFrame->code++;
   Return(aOut, LiveTiles::RemoveBuilt());
 }
@@ -659,7 +659,7 @@ void Native_RemoveBuilt(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RE
 // native func WBCollisionFlags(component: handle:entIComponent, flags: Int32) -> String
 // See Collision::SetObjectFlags. A parameter can only have a type the game knows by the time natives are registered, and a handle
 // to a collider component is not one yet, so the kind is checked here.
-void Native_CollisionFlags(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::CString *aOut, int64_t) {
+void Native_CollisionFlags(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::CString *aOut, const RED4ext::rtti::IType *) {
   RED4ext::Handle<RED4ext::ent::IComponent> component;
   int32_t flags = 0;
   RED4ext::GetParameter(aFrame, &component);
@@ -675,7 +675,7 @@ void Native_CollisionFlags(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame,
 
 // native func WBMeshShape(path: String) -> array<Float>
 // See MeshShape::Read. The caller keeps the mesh loaded. Empty when it could not be read, and the log says why.
-void Native_MeshShape(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::DynArray<float> *aOut, int64_t) {
+void Native_MeshShape(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::DynArray<float> *aOut, const RED4ext::rtti::IType *) {
   RED4ext::CString path;
   RED4ext::GetParameter(aFrame, &path);
   aFrame->code++;
@@ -692,7 +692,7 @@ void Native_MeshShape(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4
 
 // native func WBMeshCast(path: String, origin: Vector4, direction: Vector4) -> Float
 // See MeshShape::Cast. Both are in the mesh's own space.
-void Native_MeshCast(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, float *aOut, int64_t) {
+void Native_MeshCast(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, float *aOut, const RED4ext::rtti::IType *) {
   RED4ext::CString path;
   RED4ext::Vector4 origin{}, direction{};
   RED4ext::GetParameter(aFrame, &path);
@@ -723,7 +723,7 @@ std::vector<MeshShape::Placed> PlacedMeshes(const RED4ext::DynArray<RED4ext::CSt
 
 // native func WBMeshFindSurfaces(paths: array<String>, places: array<Float>) -> Int32
 // See MeshShape::StartSurfaces and PlacedMeshes.
-void Native_MeshFindSurfaces(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, int32_t *aOut, int64_t) {
+void Native_MeshFindSurfaces(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, int32_t *aOut, const RED4ext::rtti::IType *) {
   RED4ext::DynArray<RED4ext::CString> paths;
   RED4ext::DynArray<float> places;
   RED4ext::GetParameter(aFrame, &paths);
@@ -738,7 +738,7 @@ void Native_MeshFindSurfaces(RED4ext::IScriptable *, RED4ext::CStackFrame *aFram
 // native func WBMeshFindBlocked(paths: array<String>, places: array<Float>, cells: array<Float>, step: Float, low: Float,
 //                               tall: Float, top: Float) -> Int32
 // See MeshShape::StartBlocked and PlacedMeshes.
-void Native_MeshFindBlocked(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, int32_t *aOut, int64_t) {
+void Native_MeshFindBlocked(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, int32_t *aOut, const RED4ext::rtti::IType *) {
   RED4ext::DynArray<RED4ext::CString> paths;
   RED4ext::DynArray<float> places, cells;
   float step = 0, low = 0, tall = 0, top = 0;
@@ -766,7 +766,7 @@ void Native_MeshFindBlocked(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame
 
 // native func WBMeshAnswer(number: Int32) -> array<Float>
 // See MeshShape::Answer.
-void Native_MeshAnswer(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::DynArray<float> *aOut, int64_t) {
+void Native_MeshAnswer(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::DynArray<float> *aOut, const RED4ext::rtti::IType *) {
   int32_t number = 0;
   RED4ext::GetParameter(aFrame, &number);
   aFrame->code++;
@@ -781,14 +781,14 @@ void Native_MeshAnswer(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED
 }
 
 // native func WBMeshStatus() -> String
-void Native_MeshStatus(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::CString *aOut, int64_t) {
+void Native_MeshStatus(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::CString *aOut, const RED4ext::rtti::IType *) {
   aFrame->code++;
   Return(aOut, MeshShape::Status());
 }
 
 void RegisterNative(const char *aName, void *aFunc, std::vector<std::pair<const char *, const char *>> aParams,
                     const char *aReturn = "String") {
-  using F = RED4ext::ScriptingFunction_t<void *>;
+  using F = RED4ext::NativeFunction<void *>;
   auto function = RED4ext::CGlobalFunction::Create(aName, aName, reinterpret_cast<F>(aFunc));
   for (const auto &[type, name] : aParams) {
     if (!function->AddParam(type, name)) {
@@ -867,8 +867,8 @@ RED4EXT_C_EXPORT bool RED4EXT_CALL Main(RED4ext::v1::PluginHandle aHandle, RED4e
     g_handle = aHandle;
     g_sdk = aSdk;
     const auto *runtime = aSdk->runtime;
-    if (!runtime || runtime->major != 2 || runtime->minor != 5 || runtime->patch != 0) {
-      aSdk->logger->Error(aHandle, "World Builder's navmesh plugin reads game 2.5 only; this game is another version, so it stays off");
+    if (!runtime || runtime->major != 2 || runtime->minor != 5 || runtime->patch > 1) {
+      aSdk->logger->Error(aHandle, "World Builder's navmesh plugin reads game 2.5 and 2.51; this game is another version, so it stays off");
       return true;
     }
     if (!Engine::Load()) {
@@ -890,7 +890,7 @@ RED4EXT_C_EXPORT void RED4EXT_CALL Query(RED4ext::v1::PluginInfo *aInfo) {
   aInfo->name = L"WorldBuilderNavmesh";
   aInfo->author = L"Spuddeh";
   aInfo->version = RED4EXT_V1_SEMVER(0, 1, 0);
-  // The plugin checks the game version itself and stays off on any build but 2.5.
+  // The plugin checks the game version itself and stays off on any build but 2.5 and 2.51 (2.5.1).
   aInfo->runtime = RED4EXT_V1_RUNTIME_VERSION_INDEPENDENT;
   aInfo->sdk = RED4EXT_V1_SDK_VERSION_CURRENT;
 }

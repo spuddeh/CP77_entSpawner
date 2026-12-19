@@ -342,7 +342,7 @@ end
 function navmeshBuilder.export(all)
     if #all.shapes == 0 and #all.links == 0 then return nil, {} end
     if not navmeshBuilder.available() then
-        return nil, { "The WorldBuilderNavmesh plugin is not loaded. It needs RED4ext and game version 2.5." }
+        return nil, { "The WorldBuilderNavmesh plugin is not loaded. It needs RED4ext and game version 2.5 or 2.51." }
     end
 
     -- The tiles kept for the cells it is in and those beside them.
