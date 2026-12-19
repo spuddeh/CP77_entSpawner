@@ -49,6 +49,10 @@ local COVERED, COVERED_ABOVE = 0.5, 1.2
 -- What is over or on those is no obstacle.
 local DRONES, CROUCHABLE, STAIRS = 16, 2, 15
 
+-- Floor built over navmesh, such as a house on open ground, is floor and no obstacle up to COVERED above it. It is told from a
+-- thing that stands there by its size (square metres), and by neighbouring cells that differ less than this in height, metres.
+local RAISED_AREA, RAISED_STEP = 5, 0.06
+
 -- Floor further above the floor a ray is over than this (metres) is another floor.
 local SAME_FLOOR = 0.3
 
@@ -412,19 +416,51 @@ local function listDrawn()
     return list
 end
 
----How far the floor is below the navmesh at each cell: the lowest found close by, so that what
+---Finds the floor that was built a little over the navmesh: `raised` on each of its cells is how far over.
+local function findRaised()
+    local function isOver(cell)
+        return cell and cell.top and cell.top > LEAST_HEIGHT and cell.top <= COVERED and not cell.crouch
+    end
+
+    local seen = {}
+    for _, first in ipairs(s.navList) do
+        if isOver(first) and not seen[first] then
+            local sheet, head = { first }, 1
+            seen[first] = true
+            while sheet[head] do
+                local cell = sheet[head]
+                head = head + 1
+                for _, side in ipairs(SIDES) do
+                    local near = s.nav[key(cell.i + side[1], cell.j + side[2])]
+                    if isOver(near) and not seen[near] and math.abs(near.z + near.top - cell.z - cell.top) <= RAISED_STEP then
+                        seen[near] = true
+                        sheet[#sheet + 1] = near
+                    end
+                end
+            end
+            if #sheet * STEP * STEP >= RAISED_AREA then
+                for _, cell in ipairs(sheet) do cell.raised = cell.top end
+            end
+        end
+    end
+end
+
+---How far the floor is from the navmesh at each cell: the lowest found close by, so that what
 ---stands on the floor is not taken for it. Then what stands on it.
 local function findFloors()
     s.drawn = listDrawn()
     for _, cell in ipairs(s.navList) do
-        local low = 0
-        for di = -2, 2 do
-            for dj = -2, 2 do
-                local near = s.nav[key(cell.i + di, cell.j + dj)]
-                if near and near.top and near.top < low then low = near.top end
+        local low = cell.raised
+        if not low then
+            for di = -2, 2 do
+                for dj = -2, 2 do
+                    local near = s.nav[key(cell.i + di, cell.j + dj)]
+                    local level = near and (near.raised or (near.top and near.top <= LOW_PART and math.min(near.top, 0)))
+                    if level and (not low or level < low) then low = level end
+                end
             end
         end
-        cell.low = isDrawn(cell) and 0 or math.max(low, -NAV_LIFT)
+        cell.low = isDrawn(cell) and 0 or math.max(low or 0, -NAV_LIFT)
         cell.base = cell.z + cell.low
         if cell.top and not cell.crouch and cell.top > cell.low + s.minHeight then s.blocked[key(cell.i, cell.j)] = cell end
     end
@@ -605,18 +641,21 @@ end
 
 ---Keeps the fine cells that have navmesh or are just outside it: what stands further off than
 ---that is nothing to the navmesh. Its edge runs straight where the navmesh's does.
-local function trimFine()
-    local near = {}
-    for _, cell in ipairs(s.fineList) do
+local function nearNavmesh(cells)
+    for _, cell in ipairs(cells) do
         if cell.height then
             cell.z, cell.nav = cell.height, not cell.crouch
             for di = -NAV_EDGE, NAV_EDGE do
                 for dj = -NAV_EDGE, NAV_EDGE do
-                    if di * di + dj * dj <= NAV_EDGE * NAV_EDGE + 1 then near[key(cell.i + di, cell.j + dj)] = true end
+                    if di * di + dj * dj <= NAV_EDGE * NAV_EDGE + 1 then s.near[key(cell.i + di, cell.j + dj)] = true end
                 end
             end
         end
     end
+end
+
+local function trimFine()
+    local near = s.near
 
     local kept = {}
     for _, cell in ipairs(s.fineList) do
@@ -856,10 +895,10 @@ local function withoutSpurs(cells)
 end
 
 ---The ground that wants floor, a step at a time.
+---@param tight table<integer, boolean> The cells a person's width from what is solid.
+---@param walled table<integer, boolean> Those the game leaves along its walls.
 ---@return fun(): boolean step Answers true when all of it is looked at.
-local function floorSuggestions(out)
-    -- A person keeps their width from everything solid, and the game a little more.
-    local tight, walled = within(s.solid, PERSON), within(s.solid, MISSING)
+local function floorSuggestions(out, tight, walled)
     local missing, bare = {}, {}
     for k, cell in pairs(s.floor) do
         if not cell.height and not cell.void and not tight[k] then
@@ -969,61 +1008,57 @@ local function outlinesOf(cells, depth)
 end
 
 ---The navmesh that something solid stands on.
-local function cutSuggestions(out)
-    local cells = closed(s.marks)
+local function cutSuggestion(out, cells, group)
+    local own, onNavmesh = {}, {}
+    for _, k in ipairs(group) do
+        own[k] = cells[k]
+        if cells[k].nav then onNavmesh[#onNavmesh + 1] = k end
+    end
 
-    for _, group in ipairs(groupsOf(cells, true)) do
-        local own, onNavmesh = {}, {}
-        for _, k in ipairs(group) do
-            own[k] = cells[k]
-            if cells[k].nav then onNavmesh[#onNavmesh + 1] = k end
+    local area = #onNavmesh * FINE_STEP * FINE_STEP
+    if area >= MIN_CUT then
+        local function heightAt(gi, gj)
+            local best, bestDistance = cells[group[1]].z, math.huge
+            local fi, fj = math.floor(gi), math.floor(gj)
+            for di = -6, 6 do
+                for dj = -6, 6 do
+                    local cell = own[key(fi + di, fj + dj)]
+                    if cell and di * di + dj * dj < bestDistance then best, bestDistance = cell.z, di * di + dj * dj end
+                end
+            end
+            return best
         end
 
-        local area = #onNavmesh * FINE_STEP * FINE_STEP
-        if area >= MIN_CUT then
-            local function heightAt(gi, gj)
-                local best, bestDistance = cells[group[1]].z, math.huge
-                local fi, fj = math.floor(gi), math.floor(gj)
-                for di = -6, 6 do
-                    for dj = -6, 6 do
-                        local cell = own[key(fi + di, fj + dj)]
-                        if cell and di * di + dj * dj < bestDistance then best, bestDistance = cell.z, di * di + dj * dj end
-                    end
-                end
-                return best
+        -- A person's width is put round the outline, so that nobody walks with half of them
+        -- inside. Where that would fold it over itself, it is put round the cells instead.
+        local grown = {}
+        for _, loop in ipairs(outlinesOf(own, 0)) do
+            -- A cell or two that only touch the rest at a corner are no shape of their own.
+            if grown and #loop >= MIN_SIDES then
+                local wider = outline.grow(outline.fit(loop, CUT_STRAIGHT), PERSON)
+                if wider then grown[#grown + 1] = wider else grown = nil end
             end
+        end
+        if not grown then
+            grown = {}
+            local wide = {}
+            for k in pairs(within(own, PERSON)) do
+                local i, j = outline.cell(k)
+                wide[k] = own[k] or { i = i, j = j, z = cells[group[1]].z }
+            end
+            for _, loop in ipairs(outlinesOf(wide, 0)) do grown[#grown + 1] = outline.fit(loop, CUT_STRAIGHT) end
+        end
 
-            -- A person's width is put round the outline, so that nobody walks with half of them
-            -- inside. Where that would fold it over itself, it is put round the cells instead.
-            local grown = {}
-            for _, loop in ipairs(outlinesOf(own, 0)) do
-                -- A cell or two that only touch the rest at a corner are no shape of their own.
-                if grown and #loop >= MIN_SIDES then
-                    local wider = outline.grow(outline.fit(loop, CUT_STRAIGHT), PERSON)
-                    if wider then grown[#grown + 1] = wider else grown = nil end
-                end
+        local cuts = {}
+        for _, outlined in ipairs(grown) do
+            local points = {}
+            for index, point in ipairs(outlined) do
+                points[index] = { x = s.ox + (point[1] - 0.5) * FINE_STEP, y = s.oy + (point[2] - 0.5) * FINE_STEP, z = heightAt(point[1], point[2]) }
             end
-            if not grown then
-                grown = {}
-                local wide = {}
-                for k in pairs(within(own, PERSON)) do
-                    local i, j = outline.cell(k)
-                    wide[k] = own[k] or { i = i, j = j, z = cells[group[1]].z }
-                end
-                for _, loop in ipairs(outlinesOf(wide, 0)) do grown[#grown + 1] = outline.fit(loop, CUT_STRAIGHT) end
-            end
-
-            local cuts = {}
-            for _, outlined in ipairs(grown) do
-                local points = {}
-                for index, point in ipairs(outlined) do
-                    points[index] = { x = s.ox + (point[1] - 0.5) * FINE_STEP, y = s.oy + (point[2] - 0.5) * FINE_STEP, z = heightAt(point[1], point[2]) }
-                end
-                if #points >= 3 then cuts[#cuts + 1] = { points = points } end
-            end
-            if #cuts > 0 then
-                out[#out + 1] = suggestion("cut", middleOf(cells, onNavmesh), { area = area, cuts = cuts })
-            end
+            if #points >= 3 then cuts[#cuts + 1] = { points = points } end
+        end
+        if #cuts > 0 then
+            out[#out + 1] = suggestion("cut", middleOf(cells, onNavmesh), { area = area, cuts = cuts })
         end
     end
 end
@@ -1085,6 +1120,7 @@ local STEPS = {
     end },
     { "ramps", function() return growNavmesh end },
     { "tops", function() return inParts(s.navList, 20, function(part) for _, cell in ipairs(part) do readTop(cell) end end) end },
+    { "raised floors", function() findRaised() end },
     { "floors", function() findFloors() end },
     { "blocked", function() return sweep(s.nav, STEP, wayHeights(), marker(s.nav, STEP, s.blocked)) end },
     { "built", findBuilt },
@@ -1108,11 +1144,15 @@ local STEPS = {
             return false
         end
     end },
+    { "cut list", function() s.fineList = listFine() end },
     { "cut cells", function()
-        s.fineList = listFine()
         return inParts(s.fineList, 400, function(part) readHeights(part, FINE_STEP, NAV_STEP, function(cell) return cell.z end) end)
     end },
     { "cut trim", function()
+        s.near = {}
+        return inParts(s.fineList, 500, nearNavmesh)
+    end },
+    { "cut kept", function()
         withoutUnder(s.blocked, s.nav, STEP)
         trimFine()
     end },
@@ -1128,8 +1168,8 @@ local STEPS = {
         withoutUnder(s.lows, s.fine, FINE_STEP)
         addLowParts()
     end },
+    { "floor list", function() s.floorList = listFloor() end },
     { "floor cells", function()
-        s.floorList = listFloor()
         return inParts(s.floorList, 400, function(part) readHeights(part, FINE_STEP, COVERED, function(cell) return cell.z end, COVERED_ABOVE) end)
     end },
     { "floor meshes", function()
@@ -1143,8 +1183,13 @@ local STEPS = {
         end)
     end },
     { "floor tops", function() return inParts(s.floorList, 20, function(part) for _, cell in ipairs(part) do testFloor(cell) end end) end },
-    { "floor outlines", function() return floorSuggestions(s.out) end },
-    { "cut outlines", function() cutSuggestions(s.out) end },
+    -- A person keeps their width from everything solid, and the game a little more.
+    { "floor edges", function() s.tight = within(s.solid, PERSON) end },
+    { "floor walls", function() s.walled = within(s.solid, MISSING) end },
+    { "floor outlines", function() return floorSuggestions(s.out, s.tight, s.walled) end },
+    { "cut closed", function() s.closed = closed(s.marks) end },
+    { "cut groups", function() s.groups = groupsOf(s.closed, true) end },
+    { "cut outlines", function() return inParts(s.groups, 1, function(part) cutSuggestion(s.out, s.closed, part[1]) end) end },
     { "doors", function() doorSuggestions(s.out) end },
     { "both", function()
         -- What rays found on the collision of something loaded is suggested from its shape already.
@@ -1230,7 +1275,7 @@ function navmeshMeasure.run(seconds)
         end
         local took = os.clock() - began
         navmeshMeasure.timing[name] = (navmeshMeasure.timing[name] or 0) + took
-        navmeshMeasure.timing.longest = math.max(navmeshMeasure.timing.longest or 0, took)
+        if took > (navmeshMeasure.timing.longest or 0) then navmeshMeasure.timing.longest, navmeshMeasure.longestStep = took, name end
         if s.step == false then s.step = nil end
         if os.clock() - started >= seconds then return nil end
     end
