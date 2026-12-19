@@ -46,6 +46,7 @@ constexpr uint32_t kFragmentsExecute = 2431525523; // CRenderNode_RenderDebugFra
 constexpr uint32_t kCollectExecute = 1862147922;   // CRenderNode_CollectDebug::Execute
 constexpr uint32_t kUpscaleExecute = 4233240033;   // CRenderNode_ApplyDLSS::Execute, the first of the upscalers
 constexpr uint32_t kSubpixelOffset = 2472677450;   // CRenderCamera::SetSubpixelOffset
+constexpr uint32_t kCalculateMatrices = 1097666260; // CRenderCamera::CalculateMatrices
 constexpr uint32_t kGlyphExecute = 110896081;      // CRenderNode_UpdateGlyphCacheTexture::Execute
 constexpr uint32_t kCreateDrawer = 3379896304;     // makes a drawer, which holds shapes to draw
 constexpr uint32_t kSettingsDtor = 1724256169;     // how a drawer's shape looks
@@ -77,6 +78,7 @@ using ClearBucket_t = void (*)(void *aBucket, void *aPages);
 Execute_t s_upscale = nullptr, s_glyph = nullptr;
 using SubpixelOffset_t = void (*)(void *aCamera, float aX, float aY, uint32_t aWidth, uint32_t aHeight, uint32_t aPhase);
 SubpixelOffset_t s_subpixelOffset = nullptr;
+void (*s_calculateMatrices)(void *aCamera) = nullptr;
 // Not hooked, and called past any hook other mods have on them.
 Execute_t s_fragments = nullptr, s_collect = nullptr;
 RegisterStage_t s_registerStage = nullptr;
@@ -128,6 +130,8 @@ constexpr float kEdge = 1.8F;
 constexpr size_t kContextSize = 0x48, kContextBound = 0x3A;
 // The camera data's size, and the second of its sets of features: 70, 72, 73, 74, 76 and 78 are the upscalers.
 constexpr size_t kCameraSize = 0x2C50, kCameraFeatures = 0x25B8, kCameraPosition = 0xE0;
+// The frame's CRenderCamera in the camera data, and its offset for the frame: x, y, width, height and phase.
+constexpr size_t kCameraView = 0xE0, kViewOffset = 0x370, kViewOffsetSize = 20;
 constexpr float kFixedPoint = 1.0F / 131072.0F;
 constexpr uint64_t kUpscaled = 1ULL << 6 | 1ULL << 8 | 1ULL << 9 | 1ULL << 10 | 1ULL << 12 | 1ULL << 14;
 
@@ -206,6 +210,8 @@ alignas(16) uint8_t s_builder[kBuilderSize];
 
 // While this thread runs the debug step for shapes.
 thread_local bool t_keepOffset = false;
+// The offset the frame's camera has, while this thread runs that step.
+thread_local const uint8_t *t_frameOffset = nullptr;
 // A drawer is kept this many frames after its last, for the graphics card to finish with it.
 constexpr uint64_t kKeepFrames = 8;
 
@@ -651,14 +657,33 @@ void RunStep(int32_t aKind, Copy &aCopy, void *aJobs) {
   Node node;
   node.kind = aKind;
   t_keepOffset = aKind == kShapes;
+  t_frameOffset = t_keepOffset ? aCopy.Camera() + kCameraView + kViewOffset : nullptr;
   s_fragments(&node, aCopy.Context(), aJobs);
   t_keepOffset = false;
+  t_frameOffset = nullptr;
 }
 
 void OnSubpixelOffset(void *aCamera, float aX, float aY, uint32_t aWidth, uint32_t aHeight, uint32_t aPhase) {
   if (!t_keepOffset) {
     s_subpixelOffset(aCamera, aX, aY, aWidth, aHeight, aPhase);
   }
+}
+
+// Game 2.51 takes the offset off the step's own copy of the camera without a call to SetSubpixelOffset, so it is put back
+// before the matrices are made from it.
+void OnCalculateMatrices(void *aCamera) {
+  if (t_frameOffset) {
+    struct {
+      float x = 0, y = 0;
+      uint32_t width = 1, height = 1, phase = 0;
+    } none;
+    static_assert(sizeof(none) == kViewOffsetSize);
+    uint8_t *offset = static_cast<uint8_t *>(aCamera) + kViewOffset;
+    if (!std::memcmp(offset, &none, sizeof(none))) {
+      std::memcpy(offset, t_frameOffset, kViewOffsetSize);
+    }
+  }
+  s_calculateMatrices(aCamera);
 }
 
 // Whether a frame's first run ran the debug step, so that its second does too.
@@ -870,11 +895,13 @@ bool Load(const RED4ext::v1::Sdk *aSdk, RED4ext::v1::PluginHandle aHandle) {
   };
   const Hook hooks[] = {{kUpscaleExecute, reinterpret_cast<void *>(&OnUpscale), reinterpret_cast<void **>(&s_upscale)},
                         {kSubpixelOffset, reinterpret_cast<void *>(&OnSubpixelOffset), reinterpret_cast<void **>(&s_subpixelOffset)},
+                        {kCalculateMatrices, reinterpret_cast<void *>(&OnCalculateMatrices), reinterpret_cast<void **>(&s_calculateMatrices)},
                         {kGlyphExecute, reinterpret_cast<void *>(&OnGlyph), reinterpret_cast<void **>(&s_glyph)}};
+  constexpr size_t kHooks = sizeof(hooks) / sizeof(hooks[0]);
   s_fragments = Unhooked(s_fragments, {kFragments25, kFragments251});
   s_collect = Unhooked(s_collect, {kCollect25, kCollect251});
-  uintptr_t done[3]{};
-  for (size_t n = 0; n < 3; ++n) {
+  uintptr_t done[kHooks]{};
+  for (size_t n = 0; n < kHooks; ++n) {
     const uintptr_t address = find(hooks[n].hash);
     if (!address || !aSdk->hooking->Attach(aHandle, reinterpret_cast<void *>(address), hooks[n].detour, hooks[n].original)) {
       aSdk->logger->Warn(aHandle, "a drawing step could not be hooked, so shapes are drawn flat on the screen");
