@@ -87,10 +87,17 @@ function navmeshDoors.joined(layout)
     return AINavigationSystem.HasPathFromAtoB(GetPlayer(), Vector4.new(front.x, front.y, front.z, 1), Vector4.new(back.x, back.y, back.z, 1)) == true
 end
 
----Whether a door already has a link, switched on or off.
+---Whether a door already has a link, switched on or off. The link of a door beside it does not go through this one.
 ---@param layout navmeshDoorLayout
 function navmeshDoors.linked(layout)
-    return Game.WBNavLinkNear(Vector4.new(layout.x, layout.y, layout.z, 1), SAME_DOOR, AREA, 0) ~= "none"
+    local ax, ay = layout.front.x - layout.x, layout.front.y - layout.y
+    local function side(x, y) return (x - layout.x) * ax + (y - layout.y) * ay end
+
+    for _, line in ipairs(Game.WBNavLinksNear(Vector4.new(layout.x, layout.y, layout.z, 1), SAME_DOOR, 0)) do
+        local _, area, _, fx, fy, _, tx, ty = line:match("^(%d+)|(%d+)|(%d+)|([^|]+)|([^|]+)|([^|]+)|([^|]+)|([^|]+)|")
+        if tonumber(area) == AREA and side(tonumber(fx), tonumber(fy)) * side(tonumber(tx), tonumber(ty)) < 0 then return true end
+    end
+    return false
 end
 
 ---The NodeRef of the World Builder element that stands where a door entity is, "" when the door

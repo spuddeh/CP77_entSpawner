@@ -1077,8 +1077,18 @@ local function doorSuggestions(out)
                     local ex, ey = b.x - a.x, b.y - a.y
                     local t = math.max(0, math.min(1, ((point.x - a.x) * ex + (point.y - a.y) * ey) / math.max(1e-6, ex * ex + ey * ey)))
                     local dx, dy = point.x - a.x - ex * t, point.y - a.y - ey * t
-                    if dx * dx + dy * dy <= 1 and math.abs(a.z + (b.z - a.z) * t - point.z) <= 1 then return true end
+                    if dx * dx + dy * dy <= 1 and math.abs(a.z + (b.z - a.z) * t - point.z) <= 0.5 then return true end
                 end
+            end
+        end
+        return false
+    end
+
+    ---Whether a cut-out that is being suggested closes the doorway. The navmesh that joins its two sides now is then gone.
+    local function cutShut(door)
+        for _, other in ipairs(out) do
+            for _, cut in ipairs(other.kind == "cut" and other.cuts or {}) do
+                if math.abs(cut.points[1].z - door.z) <= HEAD_ROOM and polygon.contains(cut.points, door.x, door.y) then return true end
             end
         end
         return false
@@ -1090,7 +1100,7 @@ local function doorSuggestions(out)
         for _, other in ipairs(out) do
             twice = twice or (other.door and (other.x - door.x) ^ 2 + (other.y - door.y) ^ 2 + (other.z - door.z) ^ 2 < 0.25)
         end
-        if not twice and not doors.joined(door) and not doors.linked(door) and floorBy(door.front) and floorBy(door.back) then
+        if not twice and (cutShut(door) or not doors.joined(door)) and not doors.linked(door) and floorBy(door.front) and floorBy(door.back) then
             out[#out + 1] = suggestion("door", door, { door = door })
         end
     end

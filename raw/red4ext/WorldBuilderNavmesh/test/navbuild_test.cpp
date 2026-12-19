@@ -433,6 +433,20 @@ int main() {
     std::printf("%s only the ground changed: %.2f m2 (want 100) %s\n", all ? "ok  " : "FAIL", square, why.c_str());
     s_failed += all ? 0 : 1;
   }
+  {
+    // A cut-out round a wall goes over steps in the ground. It still takes all of the floor in it, so nothing is said of it.
+    Area cut = Rect("cut", 8, 8, 12, 12, 10);
+    cut.cutOut = true;
+    cut.corners[2].z += 1.2F;
+    const navbuild::Result r = navbuild::Build({Rect("ground", 5, 5, 15, 15, 10), cut}, {}, settings);
+    double area = 0;
+    for (const Flat &t : Triangles(r)) {
+      area += AreaOf(t);
+    }
+    const bool ok = std::fabs(area - 84) < 0.05 && r.issues.empty();
+    std::printf("%s cut-out that is not flat: area %.2f (want 84) issues %zu (want 0)\n", ok ? "ok  " : "FAIL", area, r.issues.size());
+    s_failed += ok ? 0 : 1;
+  }
   std::printf("%s\n", s_failed == 0 ? "all cases pass" : "SOME CASES FAILED");
   return s_failed == 0 ? 0 : 1;
 }

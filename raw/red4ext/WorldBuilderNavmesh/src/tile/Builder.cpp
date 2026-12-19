@@ -47,6 +47,8 @@ constexpr long long kWeldCells = 3;
 constexpr double kWeldHeight = 0.45;
 // A floor is one plane. A corner further than this (metres) from it gets the user told.
 constexpr double kMaxOffPlane = 0.15;
+// A cut-out takes floor up to kSameFloorHeight from its plane, so only one further off than this can miss some.
+constexpr double kMaxOffPlaneCut = 0.8;
 // Edges split in one cell before giving up.
 constexpr size_t kSeamSplits = 8192;
 // New floor takes its height from where it meets the game's within this reach (metres).
@@ -1033,7 +1035,7 @@ std::map<std::pair<int, int>, Cell> MakeCells(const std::vector<Area> &aAreas, c
       o.poly.push_back({p.x, p.y});
       offPlane = std::max(offPlane, std::fabs(o.plane.Z({p.x, p.y}) - p.z));
     }
-    if (offPlane > kMaxOffPlane) {
+    if (offPlane > (area.cutOut ? kMaxOffPlaneCut : kMaxOffPlane)) {
       char text[96];
       snprintf(text, sizeof(text), " is not flat: a corner is %.2f m off the plane the others make. Split it into flat pieces.", offPlane);
       result.issues.push_back(area.name + text);
