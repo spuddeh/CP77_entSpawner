@@ -1690,6 +1690,9 @@ local function drawScan(pen)
         for _, cut in ipairs(item.cuts or {}) do
             pen.lines(outline(cut.points, true), colors.get("cutOut"), 255, picked and 4 or 2)
         end
+        for _, door in ipairs(item.doors or {}) do
+            pen.lines(outline({ door.front, door.back }, false), colors.surface(10), 255, picked and 5 or 3)
+        end
         if item.door then
             pen.lines(outline({ item.door.front, item.door.back }, false), rgb, 255, picked and 5 or 3)
         end

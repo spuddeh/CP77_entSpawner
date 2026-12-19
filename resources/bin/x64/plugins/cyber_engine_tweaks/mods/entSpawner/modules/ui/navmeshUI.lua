@@ -270,6 +270,7 @@ local SUGGESTIONS = {
     floor = { name = "Missing floor", icon = "VectorPolygon", tooltip = "NPCs could walk here, but there is no navmesh. Accepting adds it, with the surface in brackets." },
     stairs = { name = "Stairs", icon = "Stairs", tooltip = "Stairs you built, with no navmesh on them. Accepting adds it." },
     cut = { name = "Blocked", icon = "ContentCut", tooltip = "Something solid stands on the navmesh here, so NPCs walk into it. Accepting cuts the navmesh out round it." },
+    building = { name = "Building", icon = "HomeCity", tooltip = "A building stands on navmesh that was made for the ground before it. Accepting takes that navmesh away under all of it and gives each room new floor, with links for its doors. Reject it and scan again to get a change for each wall and gap instead." },
     door = { name = "Door with no link", icon = "DoorOpen", tooltip = "NPCs cannot get through this door. Accepting adds the link the game gives its own doors." }
 }
 
@@ -340,7 +341,9 @@ local function drawScan()
             ImGui.SameLine()
             ImGui.AlignTextToFramePadding()
             local size = item.area > 0 and string.format(", %.1f m2", item.area) or ""
-            if item.kind == "stairs" then
+            if item.kind == "building" then
+                size = string.format(", %d floor%s, %d door%s", #item.floors, #item.floors == 1 and "" or "s", #item.doors, #item.doors == 1 and "" or "s") .. size
+            elseif item.kind == "stairs" then
                 size = string.format(", %.1f m high", item.high - item.low)
             elseif item.floors then
                 size = " (" .. navmeshEditor.surfaceName(item.floors[#item.floors].surface) .. ")" .. size

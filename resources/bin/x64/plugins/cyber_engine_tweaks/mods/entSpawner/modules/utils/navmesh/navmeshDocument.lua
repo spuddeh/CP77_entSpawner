@@ -22,6 +22,7 @@ local LOOK_SECONDS = 0.2
 ---@field onlyChange boolean? With `repaint`: it adds no floor, and only gives its surface to floor already there.
 ---@field points table[] Corners in order, each { x, y, z } where it was clicked.
 ---@field gameTile boolean? A cut-out that also cuts the game's own navmesh where it overlaps it.
+---@field under boolean? A cut-out that only cuts the game's own navmesh, before any floor goes in, so drawn floor in it stays.
 ---@field boxes navmeshBox[]? Collision to place with a new shape. It is taken off the shape when its element is made.
 ---@field together table? New shapes with the same one go in one group, called its `name`. It is taken off as well.
 
@@ -50,6 +51,7 @@ local LOOK_SECONDS = 0.2
 ---@field polyFlags integer? Flags of the link's stand-in polygon when they differ from its area's usual ones.
 ---@field prefab string? The tool that placed it: "climb" or "vault".
 ---@field pair integer? Links placed together, such as a ladder's way up and way down, share this number.
+---@field together table? A new link goes in the group of the new shapes with the same one. It is taken off when its element is made.
 ---@field gameTile boolean? The link goes into the game's own navmesh tile, as the game's links do, not into a tile built from drawn floor.
 
 ---@type navmeshShape[]
@@ -192,8 +194,10 @@ local function flush()
     -- Links are made into elements once those that go together are.
     for index, links in ipairs(made) do
         if not links.isNavmesh then
-            made[index] = navmeshDocument.make({ links = links }, nil, parent)
-            tops[#tops + 1] = made[index]
+            local group = links[1].together and groups[links[1].together]
+            for _, link in ipairs(links) do link.together = nil end
+            made[index] = navmeshDocument.make({ links = links }, nil, group or parent)
+            if not group then tops[#tops + 1] = made[index] end
         end
     end
 

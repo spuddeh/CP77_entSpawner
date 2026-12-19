@@ -126,7 +126,10 @@ function navmeshPropertiesUI.draw(element)
             end
         end
     elseif kind == "cut" then
-        toggle(element, "gameTile", "Cut the game's navmesh", "On: it takes away the game's own navmesh, as well as floor you drew.\nOff: it only cuts floor you drew.")
+        toggle(element, "under", "Only the game's navmesh", "On: it takes away the game's own navmesh, and floor you drew in it stays.\nOff: it cuts floor you drew too.")
+        if not element.shape.under then
+            toggle(element, "gameTile", "Cut the game's navmesh", "On: it takes away the game's own navmesh, as well as floor you drew.\nOff: it only cuts floor you drew.")
+        end
         toggle(element, "shrink", "Keep a person's width from the outline", "On: the cut-out is pushed out by the width of a person.\nOff: NPCs can walk right up to the outline.")
     elseif kind == "link" or kind == "door" then
         if kind == "link" then

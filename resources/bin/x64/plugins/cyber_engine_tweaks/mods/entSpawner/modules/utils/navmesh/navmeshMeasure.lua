@@ -48,6 +48,8 @@ local COVERED, COVERED_ABOVE = 0.5, 1.2
 -- The area of the navmesh that is a layer in the air, and of the low places only the player fits in.
 -- What is over or on those is no obstacle.
 local DRONES, CROUCHABLE, STAIRS = 16, 2, 15
+-- The surface new floor in a building gets: regular.
+local INDOORS = 3
 
 -- Floor built over navmesh, such as a house on open ground, is floor and no obstacle up to COVERED above it. It is told from a
 -- thing that stands there by its size (square metres), and by neighbouring cells that differ less than this in height, metres.
@@ -55,6 +57,15 @@ local RAISED_AREA, RAISED_STEP = 5, 0.06
 
 -- Floor further above the floor a ray is over than this (metres) is another floor.
 local SAME_FLOOR = 0.3
+
+-- A building whose navmesh is to be replaced: one piece of ground under roofs up to ROOF (metres) over it. BUILDING_AREA of it is
+-- open floor, which a container has none of. BUILDING_WALLS of the navmesh there is under walls (square metres), and at least
+-- BUILDING_SHARE of it: the game's own navmesh goes round the walls of its buildings. A wall is as high as WALL (metres).
+local ROOF, BUILDING_AREA, BUILDING_WALLS, BUILDING_SHARE, WALL = 6, 8, 1.5, 0.05, 2.2
+-- New floor in a building that is smaller than this (square metres) is left out.
+local MIN_ROOM = 1.5
+-- How far (in cells) ground is taken on into places that have neither navmesh nor ground, such as the inside of walls.
+local INTO_WALLS = 4
 
 -- A ray along a row of cells goes on while the floor rises or falls less than this from its start
 -- (metres), for at most this many cells. After a hit it goes on from this far past it.
@@ -81,6 +92,8 @@ local MIN_HOLE = 1
 local MIN_SIDES = 14
 -- How far (in fine cells) a measured step may be off the straight side it belongs to.
 local FLOOR_STRAIGHT, CUT_STRAIGHT = 1.2, 1.5
+-- The same for the outline of a building, in cells.
+local UNDER_STRAIGHT = 0.8
 -- A person keeps this many fine cells from what is solid.
 local PERSON = 3
 -- A cell whose middle is this near (metres) a loaded mesh is blocked by it, on each size of cell.
@@ -113,6 +126,8 @@ function navmeshMeasure.isRejected(item) return false end
 
 ---Seconds each step of the last scan took, and the rays it cast.
 navmeshMeasure.timing = {}
+---What the last scan measured of each roofed place with walls on navmesh, for checks from the console.
+navmeshMeasure.roofs = {}
 
 ---The first thing solid between two points. What can move and is at a vehicle or a person is not
 ---part of the place.
@@ -164,6 +179,15 @@ local function readHeights(cells, step, within, at, above)
         local near = height > -99999 and area ~= DRONES and off >= -within and off <= (above or within)
         cell.height, cell.crouch = near and height or nil, near and area == CROUCHABLE or nil
     end
+end
+
+---The cells of a map, as a list.
+---@param map table<integer, table>
+---@return table[]
+local function listOf(map)
+    local list = {}
+    for _, cell in pairs(map) do list[#list + 1] = cell end
+    return list
 end
 
 ---A step that takes a list bit by bit.
@@ -447,9 +471,9 @@ end
 
 ---How far the floor is from the navmesh at each cell: the lowest found close by, so that what
 ---stands on the floor is not taken for it. Then what stands on it.
-local function findFloors()
-    s.drawn = listDrawn()
-    for _, cell in ipairs(s.navList) do
+---@param cells table[]
+local function findFloors(cells)
+    for _, cell in ipairs(cells) do
         local low = cell.raised
         if not low then
             for di = -2, 2 do
@@ -613,6 +637,136 @@ local function hullCells(run)
     end
 end
 
+---Splits cells into groups that touch.
+---@param diagonal boolean Cells that only touch at a corner count.
+---@return table[] groups Each a list of keys.
+local function groupsOf(cells, diagonal)
+    local seen, groups, order = {}, {}, {}
+    for k in pairs(cells) do order[#order + 1] = k end
+    table.sort(order)
+
+    for _, first in ipairs(order) do
+        if not seen[first] then
+            local group = { first }
+            seen[first] = true
+            local head = 1
+            while group[head] do
+                local cell = cells[group[head]]
+                head = head + 1
+                for di = -1, 1 do
+                    for dj = -1, 1 do
+                        local k = key(cell.i + di, cell.j + dj)
+                        if (diagonal or di == 0 or dj == 0) and cells[k] and not seen[k] then
+                            seen[k] = true
+                            group[#group + 1] = k
+                        end
+                    end
+                end
+            end
+            groups[#groups + 1] = group
+        end
+    end
+
+    return groups
+end
+
+-- Buildings ----------------------------------------------------------------------------------------
+
+---Lists every cell in reach that is on or beside ground or navmesh, with the height of its floor.
+local function listIndoors()
+    local list, all = {}, {}
+    local function add(i, j, z)
+        local k = key(i, j)
+        if not all[k] and inside(i, j) then
+            all[k] = { i = i, j = j, z = z }
+            list[#list + 1] = all[k]
+        end
+    end
+    for _, cell in pairs(s.nav) do add(cell.i, cell.j, cell.base) end
+    for _, cell in pairs(s.ground) do add(cell.i, cell.j, cell.z) end
+    local from = 1
+    for _ = 1, INTO_WALLS do
+        local last = #list
+        for index = from, last do
+            local cell = list[index]
+            for _, side in ipairs(SIDES) do add(cell.i + side[1], cell.j + side[2], cell.z) end
+        end
+        from = last + 1
+    end
+    return list
+end
+
+---Notes whether a cell is under a roof, and whether it is a wall on navmesh.
+local function testIndoors(cell)
+    local x, y = s.ox + cell.i * STEP, s.oy + cell.j * STEP
+    if not cast(x, y, cell.z + s.minHeight, x, y, cell.z + ROOF) then return end
+    local k = key(cell.i, cell.j)
+    local nav = s.nav[k]
+    cell.wall = nav ~= nil and not nav.crouch and s.blocked[k] ~= nil and cast(x, y, cell.z + WALL, x, y, cell.z + WALL - 0.2) ~= nil
+    s.roofed[k] = cell
+end
+
+---Finds the buildings whose navmesh is to be replaced: each cell of one in `s.region`, and what is known of each in `s.buildings`.
+local function findBuildings()
+    s.region, s.buildings, navmeshMeasure.clipped, navmeshMeasure.roofs = {}, {}, false, {}
+    local edge = (s.reach - 2 * STEP) ^ 2
+
+    for _, group in ipairs(groupsOf(s.roofed, true)) do
+        local walls, clipped = 0, false
+        for _, k in ipairs(group) do
+            local cell = s.roofed[k]
+            if cell.wall then walls = walls + 1 end
+            clipped = clipped or (s.ox + cell.i * STEP - s.x) ^ 2 + (s.oy + cell.j * STEP - s.y) ^ 2 > edge
+        end
+        local onNav, open = 0, 0
+        for _, k in ipairs(group) do
+            onNav = onNav + (s.nav[k] and 1 or 0)
+            open = open + (s.ground[k] and not s.blocked[k] and 1 or 0)
+        end
+        local isBuilding = open * STEP * STEP >= BUILDING_AREA and walls >= BUILDING_SHARE * onNav and walls * STEP * STEP >= BUILDING_WALLS
+        if walls > 0 then
+            local middle = s.roofed[group[1]]
+            table.insert(navmeshMeasure.roofs, { x = s.ox + middle.i * STEP, y = s.oy + middle.j * STEP, area = #group * STEP * STEP, navmesh = onNav * STEP * STEP,
+                walls = walls * STEP * STEP, open = open * STEP * STEP, clipped = clipped, isBuilding = isBuilding })
+        end
+        if isBuilding then
+            if clipped then
+                -- Half a building is no building: it gets the changes anything else does.
+                navmeshMeasure.clipped = true
+            else
+                -- A cell more all round, so that nobody walks with half of them in its outside walls.
+                local cells, under = {}, 0
+                for _, k in ipairs(group) do
+                    local cell = s.roofed[k]
+                    for di = -1, 1 do
+                        for dj = -1, 1 do
+                            local nk = key(cell.i + di, cell.j + dj)
+                            cells[nk] = cells[nk] or s.roofed[nk] or { i = cell.i + di, j = cell.j + dj, z = cell.z }
+                        end
+                    end
+                    if s.nav[k] then under = under + 1 end
+                end
+                local x, y, z = 0, 0, 0
+                for _, k in ipairs(group) do
+                    local cell = s.roofed[k]
+                    x, y, z = x + cell.i / #group, y + cell.j / #group, z + cell.z / #group
+                end
+                local building = { cells = cells, x = s.ox + x * STEP, y = s.oy + y * STEP, z = z, area = under * STEP * STEP, floors = {}, cuts = {}, doors = {} }
+                if not navmeshMeasure.isRejected({ kind = "building", x = building.x, y = building.y, z = building.z }) then
+                    s.buildings[#s.buildings + 1] = building
+                    for k in pairs(cells) do s.region[k] = s.region[k] or building end
+                end
+            end
+        end
+    end
+    for k in pairs(s.region) do s.blocked[k] = nil end
+end
+
+---The building a fine cell is in, nil for none.
+local function buildingOf(i, j)
+    return s.region[key(math.floor((i + 1) / FINE), math.floor((j + 1) / FINE))]
+end
+
 -- What stands on the navmesh, closer ---------------------------------------------------------------
 
 ---Lists the fine cells round everything that is blocked.
@@ -686,39 +840,6 @@ local function covers(height, z)
     return height >= z - COVERED and height <= z + COVERED_ABOVE
 end
 
----Splits cells into groups that touch.
----@param diagonal boolean Cells that only touch at a corner count.
----@return table[] groups Each a list of keys.
-local function groupsOf(cells, diagonal)
-    local seen, groups, order = {}, {}, {}
-    for k in pairs(cells) do order[#order + 1] = k end
-    table.sort(order)
-
-    for _, first in ipairs(order) do
-        if not seen[first] then
-            local group = { first }
-            seen[first] = true
-            local head = 1
-            while group[head] do
-                local cell = cells[group[head]]
-                head = head + 1
-                for di = -1, 1 do
-                    for dj = -1, 1 do
-                        local k = key(cell.i + di, cell.j + dj)
-                        if (diagonal or di == 0 or dj == 0) and cells[k] and not seen[k] then
-                            seen[k] = true
-                            group[#group + 1] = k
-                        end
-                    end
-                end
-            end
-            groups[#groups + 1] = group
-        end
-    end
-
-    return groups
-end
-
 ---Adds the low parts joined to what is blocked, such as the pallet under a stack of crates.
 local function addLowParts()
     local tall = {}
@@ -757,7 +878,7 @@ end
 local function drawnCuts()
     local cuts = {}
     for _, shape in ipairs(document.shapes) do
-        if shape.kind == "cut" and not shape.off then
+        if shape.kind == "cut" and not shape.off and not shape.under then
             local cut = { points = shape.points, x0 = math.huge, x1 = -math.huge, y0 = math.huge, y1 = -math.huge, z = 0 }
             for _, point in ipairs(shape.points) do
                 cut.x0, cut.x1 = math.min(cut.x0, point.x), math.max(cut.x1, point.x)
@@ -791,12 +912,14 @@ local function underWater(cell)
     return (s.queries:SyncRaycastByCollisionGroup(Vector4.new(x, y, cell.z + 4, 1), Vector4.new(x, y, cell.z + WADE, 1), "Water", false, false)) == true
 end
 
----Lists the fine cells where there is ground a person could stand on and no navmesh, and round that.
-local function listFloor()
-    local near = {}
-    for k, cell in pairs(s.cells) do
+---Notes the cells where there is ground a person could stand on and no navmesh, and those round them.
+---@param cells table[]
+local function nearMissing(cells)
+    local near = s.nearFloor
+    for _, cell in ipairs(cells) do
+        local k = key(cell.i, cell.j)
         local nav = s.nav[k]
-        if not nav or not covers(nav.z, cell.z) then
+        if not nav or s.region[k] or not covers(nav.z, cell.z) then
             local clear = not underWater(cell)
             for _, side in ipairs(SIDES) do
                 clear = clear and linked(k, key(cell.i + side[1], cell.j + side[2]))
@@ -813,26 +936,23 @@ local function listFloor()
             end
         end
     end
+end
 
-    -- What is cut out already was meant to be.
-    local cuts = drawnCuts()
-    local list = {}
-    for _, cell in pairs(near) do
+---Lists the fine cells of those.
+---@param cells table[]
+local function listFloor(cells)
+    for _, cell in ipairs(cells) do
         for a = -1, 1 do
             for b = -1, 1 do
                 local i, j = FINE * cell.i + a, FINE * cell.j + b
                 local z = cell.z - (cell.nx * a + cell.ny * b) * FINE_STEP / cell.nz
-                if not inCut(cuts, s.ox + i * FINE_STEP, s.oy + j * FINE_STEP, z) then
-                    list[#list + 1] = { i = i, j = j, nx = cell.nx, ny = cell.ny, nz = cell.nz, z = z, base = z }
+                if not inCut(s.drawnCuts, s.ox + i * FINE_STEP, s.oy + j * FINE_STEP, z) then
+                    local fine = { i = i, j = j, nx = cell.nx, ny = cell.ny, nz = cell.nz, z = z, base = z }
+                    s.floorList[#s.floorList + 1], s.floor[key(i, j)] = fine, fine
                 end
             end
         end
     end
-    for _, cell in ipairs(list) do s.floor[key(cell.i, cell.j)] = cell end
-    hullCells(function(k, tall)
-        if tall then s.solid[k] = true end
-    end)
-    return list
 end
 
 local function testFloor(cell)
@@ -913,12 +1033,15 @@ local function floorSuggestions(out, tight, walled)
             -- From what is missing, out to what is solid or to the navmesh.
             local cells, edge = {}, {}
             for _, k in ipairs(start) do cells[k], edge[#edge + 1] = bare[k], k end
-            for _ = 1, MISSING_REACH do
+            -- All of a building's floor is new, so there it goes on through every doorway a person fits in.
+            local reach = MISSING_REACH
+            while #edge > 0 do
                 local ring = {}
+                reach = reach - 1
                 for _, k in ipairs(edge) do
                     for _, side in ipairs(SIDES) do
                         local nk = key(cells[k].i + side[1], cells[k].j + side[2])
-                        if bare[nk] and not cells[nk] then
+                        if bare[nk] and not cells[nk] and (reach >= 0 or buildingOf(bare[nk].i, bare[nk].j)) then
                             cells[nk] = bare[nk]
                             ring[#ring + 1] = nk
                             -- Another missing part met on the way is part of this one.
@@ -934,18 +1057,23 @@ local function floorSuggestions(out, tight, walled)
             end
             cells = withoutSpurs(cells)
 
-            local group = {}
+            local group, indoors, building = {}, 0, nil
             for k, cell in pairs(cells) do
-                if not cell.height then group[#group + 1] = k end
+                if not cell.height then
+                    group[#group + 1] = k
+                    local within = buildingOf(cell.i, cell.j)
+                    if within then indoors, building = indoors + 1, within end
+                end
             end
+            if 2 * indoors < #group then building = nil end
             local area = #group * FINE_STEP * FINE_STEP
-            if area >= MIN_FLOOR then
+            if area >= (building and MIN_ROOM or MIN_FLOOR) then
                 table.sort(group)
                 local made = outline.build(cells, {}, { step = FINE_STEP, originX = s.ox, originY = s.oy, sameFacing = 0.985, planeTolerance = 0.12,
-                    minArea = 0.3, simplify = FLOOR_STRAIGHT, fit = true, linkSpacing = 3, twoWayHeight = 1 })
+                    minArea = building and MIN_ROOM or 0.3, simplify = FLOOR_STRAIGHT, fit = true, linkSpacing = 3, twoWayHeight = 1 })
                 local floors, cuts = {}, {}
                 for _, floor in ipairs(made.floors) do
-                    floors[#floors + 1] = { points = floor.points, surface = builder.surfaceAround(floor.points) }
+                    floors[#floors + 1] = { points = floor.points, surface = building and INDOORS or builder.surfaceAround(floor.points) }
                 end
                 for _, cut in ipairs(made.cuts) do
                     local x, y, count = 0, 0, #cut.points
@@ -954,7 +1082,10 @@ local function floorSuggestions(out, tight, walled)
                     local cell = s.floor[cellKey(x, y, FINE_STEP)]
                     if not (cell and cell.height) then cuts[#cuts + 1] = cut end
                 end
-                if #floors > 0 then
+                if #floors > 0 and building then
+                    for _, floor in ipairs(floors) do building.floors[#building.floors + 1] = floor end
+                    for _, cut in ipairs(cuts) do building.cuts[#building.cuts + 1] = cut end
+                elseif #floors > 0 then
                     out[#out + 1] = suggestion("floor", middleOf(s.floor, group), { area = area, floors = floors, cuts = cuts })
                 end
             end
@@ -987,20 +1118,22 @@ end
 
 ---The outlines of a group of fine cells, as grid corners. A cut-out cannot have a hole, so a group
 ---round a place to stand, such as the walls of a room, is cut in two across it.
-local function outlinesOf(cells, depth)
+---@param step number? Side of a cell, metres: a fine one's when left out.
+local function outlinesOf(cells, depth, step)
     local outer = {}
+    local square = (step or FINE_STEP) ^ 2
     for _, loop in ipairs(outline.loops(cells)) do
         if loop.area > 0 then
             outer[#outer + 1] = loop.points
-        elseif -loop.area * FINE_STEP * FINE_STEP >= MIN_HOLE and depth < 8 then
+        elseif -loop.area * square >= MIN_HOLE and depth < 8 then
             local middle = 0
             for _, point in ipairs(loop.points) do middle = middle + point[1] / #loop.points end
             local low, high = {}, {}
             for k, cell in pairs(cells) do
                 if cell.i < middle then low[k] = cell else high[k] = cell end
             end
-            local both = outlinesOf(low, depth + 1)
-            for _, points in ipairs(outlinesOf(high, depth + 1)) do both[#both + 1] = points end
+            local both = outlinesOf(low, depth + 1, step)
+            for _, points in ipairs(outlinesOf(high, depth + 1, step)) do both[#both + 1] = points end
             return both
         end
     end
@@ -1065,12 +1198,17 @@ end
 
 ---The doors with floor on both sides and no way through.
 local function doorSuggestions(out)
+    local everything = {}
+    for _, list in ipairs({ out, s.buildings }) do
+        for _, item in ipairs(list) do everything[#everything + 1] = item end
+    end
+
     ---Whether there is floor by a point, the game's or some that is being suggested.
     local function floorBy(point)
         if Game.GetAINavigationSystem():IsPointOnNavmesh(GetPlayer(), Vector4.new(point.x, point.y, point.z, 1), Vector4.new(1, 1, 0.5, 1)) == true then
             return true
         end
-        for _, other in ipairs(out) do
+        for _, other in ipairs(everything) do
             for _, floor in ipairs(other.floors or {}) do
                 for index, a in ipairs(floor.points) do
                     local b = floor.points[index % #floor.points + 1]
@@ -1100,8 +1238,40 @@ local function doorSuggestions(out)
         for _, other in ipairs(out) do
             twice = twice or (other.door and (other.x - door.x) ^ 2 + (other.y - door.y) ^ 2 + (other.z - door.z) ^ 2 < 0.25)
         end
-        if not twice and (cutShut(door) or not doors.joined(door)) and not doors.linked(door) and floorBy(door.front) and floorBy(door.back) then
+        local building = s.region[cellKey(door.x, door.y, STEP)]
+        for _, other in ipairs(building and building.doors or {}) do
+            twice = twice or (other.x - door.x) ^ 2 + (other.y - door.y) ^ 2 + (other.z - door.z) ^ 2 < 0.25
+        end
+        if building then
+            if not twice and floorBy(door.front) and floorBy(door.back) then building.doors[#building.doors + 1] = door end
+        elseif not twice and (cutShut(door) or not doors.joined(door)) and not doors.linked(door) and floorBy(door.front) and floorBy(door.back) then
             out[#out + 1] = suggestion("door", door, { door = door })
+        end
+    end
+end
+
+---The buildings, each with all that replaces the navmesh under it.
+local function buildingSuggestions(out)
+    for _, building in ipairs(s.buildings) do
+        local under = {}
+        for _, loop in ipairs(outlinesOf(building.cells, 0, STEP)) do
+            local points = {}
+            for index, point in ipairs(outline.fit(loop, UNDER_STRAIGHT)) do
+                local best, bestDistance = building.z, math.huge
+                local ci, cj = math.floor(point[1]), math.floor(point[2])
+                for di = -4, 4 do
+                    for dj = -4, 4 do
+                        local nav = s.nav[key(ci + di, cj + dj)]
+                        if nav and di * di + dj * dj < bestDistance then best, bestDistance = nav.z, di * di + dj * dj end
+                    end
+                end
+                points[index] = { x = s.ox + (point[1] - 0.5) * STEP, y = s.oy + (point[2] - 0.5) * STEP, z = best }
+            end
+            if #points >= 3 then under[#under + 1] = { points = points, under = true } end
+        end
+        for _, cut in ipairs(building.cuts) do under[#under + 1] = cut end
+        if #building.floors > 0 then
+            out[#out + 1] = suggestion("building", building, { area = building.area, floors = building.floors, cuts = under, doors = building.doors })
         end
     end
 end
@@ -1131,7 +1301,10 @@ local STEPS = {
     { "ramps", function() return growNavmesh end },
     { "tops", function() return inParts(s.navList, 20, function(part) for _, cell in ipairs(part) do readTop(cell) end end) end },
     { "raised floors", function() findRaised() end },
-    { "floors", function() findFloors() end },
+    { "floors", function()
+        s.drawn = listDrawn()
+        return inParts(s.navList, 400, findFloors)
+    end },
     { "blocked", function() return sweep(s.nav, STEP, wayHeights(), marker(s.nav, STEP, s.blocked)) end },
     { "built", findBuilt },
     { "mesh cells", function()
@@ -1154,6 +1327,11 @@ local STEPS = {
             return false
         end
     end },
+    { "roofs", function()
+        s.roofed, s.roofList = {}, listIndoors()
+        return inParts(s.roofList, 20, function(part) for _, cell in ipairs(part) do testIndoors(cell) end end)
+    end },
+    { "buildings", function() findBuildings() end },
     { "cut list", function() s.fineList = listFine() end },
     { "cut cells", function()
         return inParts(s.fineList, 400, function(part) readHeights(part, FINE_STEP, NAV_STEP, function(cell) return cell.z end) end)
@@ -1177,10 +1355,32 @@ local STEPS = {
         withoutUnder(s.marks, s.fine, FINE_STEP)
         withoutUnder(s.lows, s.fine, FINE_STEP)
         addLowParts()
+        for k, cell in pairs(s.marks) do
+            if buildingOf(cell.i, cell.j) then s.marks[k] = nil end
+        end
     end },
-    { "floor list", function() s.floorList = listFloor() end },
+    { "floor missing", function()
+        s.nearFloor = {}
+        return inParts(listOf(s.cells), 100, nearMissing)
+    end },
+    { "floor list", function()
+        -- What is cut out already was meant to be.
+        s.floorList, s.drawnCuts = {}, drawnCuts()
+        return inParts(listOf(s.nearFloor), 200, listFloor)
+    end },
+    { "floor hulls", function()
+        hullCells(function(k, tall)
+            if tall then s.solid[k] = true end
+        end)
+    end },
     { "floor cells", function()
-        return inParts(s.floorList, 400, function(part) readHeights(part, FINE_STEP, COVERED, function(cell) return cell.z end, COVERED_ABOVE) end)
+        return inParts(s.floorList, 400, function(part)
+            readHeights(part, FINE_STEP, COVERED, function(cell) return cell.z end, COVERED_ABOVE)
+            -- The navmesh under a building is as good as gone.
+            for _, cell in ipairs(part) do
+                if buildingOf(cell.i, cell.j) then cell.height = nil end
+            end
+        end)
     end },
     { "floor meshes", function()
         return meshCells(s.floorList, FINE_STEP, HEAD_ROOM, function(cell) return cell.z end, function(cell, tall)
@@ -1201,6 +1401,7 @@ local STEPS = {
     { "cut groups", function() s.groups = groupsOf(s.closed, true) end },
     { "cut outlines", function() return inParts(s.groups, 1, function(part) cutSuggestion(s.out, s.closed, part[1]) end) end },
     { "doors", function() doorSuggestions(s.out) end },
+    { "replace", function() buildingSuggestions(s.out) end },
     { "both", function()
         -- What rays found on the collision of something loaded is suggested from its shape already.
         for index = #s.out, 1, -1 do

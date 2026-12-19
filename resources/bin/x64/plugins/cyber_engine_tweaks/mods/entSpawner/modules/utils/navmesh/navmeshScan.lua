@@ -13,7 +13,7 @@ local saveState = require("modules/utils/project/saveState")
 local navmeshScan = {}
 
 ---@class navmeshSuggestion
----@field kind string "floor", "stairs", "cut" or "door".
+---@field kind string "floor", "stairs", "cut", "door" or "building".
 ---@field built boolean? It is on something loaded in World Builder.
 ---@field x number Its middle.
 ---@field y number
@@ -21,9 +21,10 @@ local navmeshScan = {}
 ---@field area number Square metres, 0 for a door.
 ---@field distance number Metres from where the scan was made.
 ---@field floors table[]? Outlines of new floor, each { points, surface }, and on what is built { stairs, boxes }.
----@field cuts table[]? Outlines to cut out, each { points }, and { shrink } when a person's width is not in it yet.
+---@field cuts table[]? Outlines to cut out, each { points }, { shrink } when a person's width is not in it yet, and { under } when it is only for the game's navmesh.
 ---@field low number? The least height of stairs, and the most as `high`.
 ---@field door navmeshDoorLayout?
+---@field doors navmeshDoorLayout[]? The doors of a building.
 
 ---Whether a scan is under way.
 navmeshScan.running = false
@@ -43,7 +44,7 @@ navmeshScan.hovered = nil
 -- Seconds of measuring per frame.
 local FRAME_BUDGET = 0.01
 -- A suggestion this close (metres) to a rejected one of its kind is the same one.
-local SAME_SPOT = { floor = 3, stairs = 1, cut = 1.5, door = 1 }
+local SAME_SPOT = { floor = 3, stairs = 1, cut = 1.5, door = 1, building = 5 }
 
 -- Where the last scan was made.
 local centre = nil
@@ -71,6 +72,9 @@ local function describe(fresh)
         navmeshScan.status = string.format("Nothing to suggest within %.0f m of you.", settings.navmeshScanReach)
     else
         navmeshScan.status = string.format("%d suggestion%s within %.0f m of you.", count, count == 1 and "" or "s", settings.navmeshScanReach)
+    end
+    if fresh and measure.clipped then
+        navmeshScan.status = navmeshScan.status .. " A building at the edge of the ring is only partly in it. To replace the navmesh under that one, stand in its middle and scan again."
     end
     if fresh and (measure.lost or 0) > 0 then
         navmeshScan.status = navmeshScan.status .. string.format(" %d floor%s with no way up left out: use Make walkable for those.", measure.lost, measure.lost == 1 and "" or "s")
@@ -211,12 +215,14 @@ function navmeshScan.accept(index)
     end
 
     -- A suggestion's outline has a person's width in it already.
-    local together = item.built and #item.floors + #item.cuts > 1 and { name = item.kind == "stairs" and "Stairs" or "Floor" } or nil
+    local building = item.kind == "building"
+    local together = building and { name = "Building navmesh" }
+        or item.built and #item.floors + #item.cuts > 1 and { name = item.kind == "stairs" and "Stairs" or "Floor" } or nil
     local names = { floor = 0, cut = 0 }
     local function own(kind)
         local made = document.shapes[#document.shapes]
         names[kind] = names[kind] + 1
-        if together then made.together, made.name = together, (kind == "cut" and "Cut-out " or together.name .. " ") .. names[kind] end
+        if together then made.together, made.name = together, (kind == "cut" and "Cut-out " or building and "Floor " or together.name .. " ") .. names[kind] end
         return made
     end
     for _, floor in ipairs(item.floors or {}) do
@@ -225,11 +231,23 @@ function navmeshScan.accept(index)
             local made = own("floor")
             if floor.stairs then made.repaint = true else navmeshData.setExisting(made, settings.navmeshNewExisting) end
             if settings.navmeshStairCollision and not shapes.hasCollision(floor) then made.boxes = floor.boxes end
+        elseif building then
+            own("floor")
         end
     end
     for _, cut in ipairs(item.cuts or {}) do
         shape("cut", cut.points, cut.shrink == true, item.kind == "cut")
-        if item.built then own("cut") end
+        if cut.under then
+            local made = document.shapes[#document.shapes]
+            made.under, made.together, made.name = true, together, "Old navmesh"
+        elseif item.built or building then
+            own("cut")
+        end
+    end
+    for _, door in ipairs(item.doors or {}) do
+        local link = document.links[(doors.add(door))]
+        link.together = together
+        accepted[#accepted + 1] = { item = item, object = link }
     end
     if item.door then accepted[#accepted + 1] = { item = item, object = document.links[(doors.add(item.door))] } end
     describe()
