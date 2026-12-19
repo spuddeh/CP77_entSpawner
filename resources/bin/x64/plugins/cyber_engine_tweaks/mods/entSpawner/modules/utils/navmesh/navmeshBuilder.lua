@@ -100,6 +100,26 @@ function navmeshBuilder.available()
     return ok and type(text) == "string"
 end
 
+---Cuts some of a document's cut-outs out of the game's own navmesh.
+---@param shapes navmeshShape[]
+---@param wanted fun(shape: navmeshShape): boolean?
+---@return string? answer What the plugin said, nil when there was nothing to cut.
+local function cutGame(shapes, wanted)
+    local cuts = {}
+    for _, shape in ipairs(shapes) do
+        if shape.kind == "cut" and wanted(shape) and not shape.off and #shape.points >= 3 then
+            table.insert(cuts, #shape.points)
+            table.insert(cuts, shape.shrink and 1 or 0)
+            for _, point in ipairs(shape.points) do
+                table.insert(cuts, point.x)
+                table.insert(cuts, point.y)
+                table.insert(cuts, point.z)
+            end
+        end
+    end
+    return #cuts > 0 and Game.WBNavCutGame(cuts) or nil
+end
+
 ---Builds tiles from a navmesh document and swaps them into the live navmesh in place of the last
 ---build's.
 ---@param document { shapes: navmeshShape[], links: navmeshLinkData[], names: table<table, string>? }
@@ -112,8 +132,8 @@ function navmeshBuilder.build(document)
 
     for index, shape in ipairs(document.shapes) do
         local name = document.names and document.names[shape] or string.format("%s %d", shape.kind == "cut" and "Cut-out" or "Floor", index)
-        if shape.off then
-            -- Left out on purpose.
+        if shape.off or shape.under then
+            -- Left out on purpose, or cut before the floors go in.
         elseif #shape.points < 3 then
             table.insert(skipped, name .. " has fewer than three corners and was left out.")
         else
@@ -156,6 +176,7 @@ function navmeshBuilder.build(document)
     -- The game's tiles are put back first, so floor, cuts and links are added once however often
     -- this runs. The build then puts floor into them where it can.
     Game.WBNavRestoreGame()
+    local underCut = cutGame(document.shapes, function(shape) return shape.under end)
     local lines = Game.WBNavBuild(areas, areaNames, links, linkNames, "World Builder")
     local result = { ok = false, summary = lines[1] or "The plugin gave no answer.", issues = skipped }
     result.ok = result.summary:sub(1, 2) == "ok"
@@ -170,27 +191,13 @@ function navmeshBuilder.build(document)
     end
 
     -- Cut-outs marked for it are cut out of the game's own navmesh too, before the links go in.
-    local gameCuts = {}
-    for _, shape in ipairs(document.shapes) do
-        if shape.kind == "cut" and shape.gameTile and not shape.off and #shape.points >= 3 then
-            table.insert(gameCuts, #shape.points)
-            table.insert(gameCuts, shape.shrink and 1 or 0)
-            for _, point in ipairs(shape.points) do
-                table.insert(gameCuts, point.x)
-                table.insert(gameCuts, point.y)
-                table.insert(gameCuts, point.z)
-            end
-        end
-    end
-    if #gameCuts > 0 then
-        local answer = Game.WBNavCutGame(gameCuts)
-        navmeshBuilder.lastGameCut = answer
+    navmeshBuilder.lastGameCut = cutGame(document.shapes, function(shape) return shape.gameTile and not shape.under end)
+    navmeshBuilder.lastUnderCut = underCut
+    for _, answer in pairs({ underCut or "ok", navmeshBuilder.lastGameCut or "ok" }) do
         if answer:sub(1, 2) ~= "ok" then
             result.ok = false
             table.insert(result.issues, "The game's navmesh could not be cut: " .. answer)
         end
-    else
-        navmeshBuilder.lastGameCut = nil
     end
 
     for _, link in ipairs(removedLinks) do

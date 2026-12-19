@@ -159,7 +159,7 @@ function navmeshCheck.run(linkIssues)
     local items, far = {}, 0
     local cuts = {}
     for _, item in ipairs(document.items()) do
-        if item.kind == "cut" then cuts[#cuts + 1] = item.object.points end
+        if item.kind == "cut" and not item.object.under then cuts[#cuts + 1] = item.object.points end
         -- The longest names first, so that "Floor 1" does not take what is about "Floor 1 b".
         items[#items + 1] = item
     end
@@ -195,7 +195,7 @@ function navmeshCheck.run(linkIssues)
             far = far + 1
         elseif (object.points or object.removed) and said[object] then
             add(item, said[object])
-        elseif object.points and navmeshData.onlyChanges(object) or object.removed then
+        elseif object.points and (navmeshData.onlyChanges(object) or object.under) or object.removed then
             -- Nothing more to ask of it.
         elseif item.kind == "floor" and object.surface ~= DRONES then
             local points, width, cutOut = inside(object.points, cuts)
