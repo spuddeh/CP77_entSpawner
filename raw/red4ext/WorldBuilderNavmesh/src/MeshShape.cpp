@@ -29,11 +29,15 @@ namespace MeshShape {
 
 namespace {
 
-// Game 2.5 only: the hash and the layouts below are read from that exe.
+// The layouts below are the same in game 2.5 and 2.51.
 //
-// SharedPtr<serialization::IAsyncSource> res::IResourceDepot::CreateResourceAsyncSource(res::ResourcePath)
-// It finds a file as the game does, in the game's archives and in those of mods.
-constexpr uint32_t kCreateSource = 3048356716;
+// How the depot's RequestResource is asked for a file, as the engine asks when it only wants to read one.
+struct RequestOptions {
+  int32_t unk00 = -1;
+  void *unk08 = nullptr;
+  bool unk10 = true;
+};
+static_assert(sizeof(RequestOptions) == 0x18);
 
 struct ReadSizes {
   uint32_t unk00;
@@ -70,7 +74,6 @@ struct Source {
                           void *aEvent) const = 0; // 50
 };
 
-using CreateSource_t = RED4ext::SharedPtr<Source> *(*)(RED4ext::ResourceDepot *, RED4ext::SharedPtr<Source> *, RED4ext::ResourcePath);
 using Decompress_t = int64_t (*)(const void *, int64_t, void *, int64_t, int, int, int, void *, int64_t, void *, void *, void *, int64_t, int);
 // How much memory unpacking to a size takes, for any kind of stream.
 using MemoryNeeded_t = int64_t (*)(int, int64_t);
@@ -130,14 +133,15 @@ RED4ext::ResourcePath PathOf(const char *aPath) {
 
 // The block of a mesh's file that is as big as its points and indices.
 bool ReadPoints(const char *aPath, uint32_t aSize, std::vector<uint8_t> &aOut, std::string &aError) {
-  static const auto create = reinterpret_cast<CreateSource_t>(RED4ext::UniversalRelocBase::Resolve(kCreateSource));
   auto *depot = RED4ext::ResourceDepot::Get();
-  if (!create || !depot) {
+  if (!depot) {
     aError = "no depot";
     return false;
   }
   RED4ext::SharedPtr<Source> source;
-  create(depot, &source, PathOf(aPath));
+  // It finds a file as the game does, in the game's archives and in those of mods.
+  RequestOptions options;
+  depot->RequestResource(&source, PathOf(aPath), reinterpret_cast<int32_t *>(&options));
   if (!source) {
     aError = "no such file";
     return false;

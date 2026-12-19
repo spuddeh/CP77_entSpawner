@@ -20,6 +20,7 @@
 
 #include <Windows.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
@@ -28,6 +29,7 @@
 #include <fstream>
 #include <map>
 #include <mutex>
+#include <span>
 #include <string>
 #include <tuple>
 #include <unordered_map>
@@ -46,14 +48,14 @@ constexpr uint32_t kUpscaleExecute = 4233240033;   // CRenderNode_ApplyDLSS::Exe
 constexpr uint32_t kSubpixelOffset = 2472677450;   // CRenderCamera::SetSubpixelOffset
 constexpr uint32_t kGlyphExecute = 110896081;      // CRenderNode_UpdateGlyphCacheTexture::Execute
 constexpr uint32_t kCreateDrawer = 3379896304;     // makes a drawer, which holds shapes to draw
-constexpr uint32_t kSettingsCtor = 1721503656;     // how a drawer's shape looks
-constexpr uint32_t kSettingsDtor = 1724256169;
+constexpr uint32_t kSettingsDtor = 1724256169;     // how a drawer's shape looks
 constexpr uint32_t kBuilderCtor = 4016837104; // rend::FragmentBuilder
 constexpr uint32_t kBuilderDtor = 3134196510;
-constexpr uint32_t kAddWorldText = 705305384;
+constexpr uint32_t kAddFlatText = 3423147619;
+constexpr uint32_t kFlush = 4163898632; // rend::FragmentBuilder::Flush
 constexpr uint32_t kRegisterStage = 3460832650; // CRenderStageRegistry::RegisterStageId
-constexpr uint32_t kClearStage = 4193065760;    // RenderStageCollector::Clear(RenderStageId, SRenderStageCluster)
-constexpr uint32_t kReleaseDrawer = 2215321511; // red::SharedStorage<rend::IDebugDrawer>::~SharedStorage
+constexpr uint32_t kClearBucket = 1426529377;   // RenderStageCollectorBucket::Clear(RenderStageChunkPageAllocator*)
+constexpr uint32_t kDropReference = 2816742918; // red::internal::AtomicSharedStorage::InternalRelease
 constexpr uint32_t kRenderer = 1931610229;      // GRender
 
 using Execute_t = void (*)(void *aNode, void *aContext, void *aJobs);
@@ -65,11 +67,11 @@ struct TextView {
   const char *text;
   uint32_t length;
 };
-using AddWorldText_t = void (*)(void *aBuilder, const float *aPosition, int32_t aX, int32_t aY, const TextView *aText,
-                                float aScale);
+using AddFlatText_t = void (*)(void *aBuilder, int32_t aX, int32_t aY, const TextView *aText, float aScale);
+using Flush_t = void (*)(void *aBuilder);
 
 using RegisterStage_t = uint32_t *(*)(void *aRegistry, uint32_t *aOut, const TextView *aName, uint32_t aUnused);
-using ClearStage_t = void (*)(void *aCollector, uint32_t aStage, uint8_t aBucket);
+using ClearBucket_t = void (*)(void *aBucket, void *aPages);
 
 // Hooked: each calls the engine's own.
 Execute_t s_upscale = nullptr, s_glyph = nullptr;
@@ -78,14 +80,15 @@ SubpixelOffset_t s_subpixelOffset = nullptr;
 // Not hooked, and called past any hook other mods have on them.
 Execute_t s_fragments = nullptr, s_collect = nullptr;
 RegisterStage_t s_registerStage = nullptr;
-ClearStage_t s_clearStage = nullptr;
-void (*s_releaseDrawer)(void *aSlot) = nullptr;
+ClearBucket_t s_clearBucket = nullptr;
+bool (*s_dropReference)(void *aSlot) = nullptr; // true for the last one
 void **s_renderer = nullptr;
 CreateDrawer_t s_createDrawer = nullptr;
-Settings_t s_settingsCtor = nullptr, s_settingsDtor = nullptr;
+Settings_t s_settingsDtor = nullptr;
 BuilderCtor_t s_builderCtor = nullptr;
 BuilderDtor_t s_builderDtor = nullptr;
-AddWorldText_t s_addWorldText = nullptr;
+AddFlatText_t s_addFlatText = nullptr;
+Flush_t s_flush = nullptr;
 
 // SRenderNodeImplContext: the camera's data, and whether this run draws (bit 1) or claims buffers.
 constexpr size_t kContextCamera = 0x18, kContextFlags = 0x30, kContextFlow = 0x08, kContextView = 0x34, kContextGroup = 0x38;
@@ -96,9 +99,11 @@ constexpr size_t kCameraDrawer = 0x24D0, kCameraCollector = 0x2C40, kCollector =
 constexpr size_t kBuckets = 10, kBucketSize = 0x1C0, kStageRegistry = 0x120;
 // The collector: its size, the memory it takes pages from, its camera and which of two lists it wants.
 constexpr size_t kCollectorSize = 0xDF300, kCollectorPages = kCollector + 0x49F08, kCollectorCamera = 0x18, kCollectorList = 0xDF2C0;
-// rend::FragmentBuilder: its size and its color.
-constexpr size_t kBuilderSize = 0x40550, kBuilderColor = 0x4E4;
-constexpr size_t kSettingsSize = 0x80, kSettingsFlags = 0x11, kSettingsMatrix = 0x20;
+// rend::FragmentBuilder: its size, its color, where text is in the world, and the flags its shapes are made with.
+constexpr size_t kBuilderSize = 0x40550, kBuilderColor = 0x4E4, kBuilderTextPlace = 0x518, kBuilderFlags = 0x40534;
+constexpr uint16_t kTextPlaced = 0x0400;
+constexpr size_t kSettingsSize = 0x80, kSettingsStencil = 0x10, kSettingsFlags = 0x11, kSettingsColor = 0x18;
+constexpr size_t kSettingsMatrix = 0x20, kSettingsList = 0x60;
 // A drawer's newest shape, which starts with a pointer to how it looks.
 constexpr size_t kDrawerNewest = 0x120;
 // A drawer's virtual functions.
@@ -231,7 +236,20 @@ void Release(void *aDrawer) {
 
 void *NewDrawer() {
   static const uint8_t mask[0x100]{};
-  return s_createDrawer(nullptr, mask, 16, 16);
+  return s_createDrawer(*s_renderer, mask, 16, 16);
+}
+
+// RenderSettings as its constructor leaves it, which 2.51 has only inside other functions.
+void MakeSettings(uint8_t *aSettings) {
+  std::memset(aSettings, 0, kSettingsSize);
+  aSettings[kSettingsStencil] = 0xFF;
+  std::memset(aSettings + kSettingsColor, 0xFF, 4);
+  for (size_t n = 0; n < 4; ++n) {
+    const float one = 1;
+    std::memcpy(aSettings + kSettingsMatrix + 20 * n, &one, sizeof(one));
+  }
+  static RED4ext::Memory::DefaultAllocator allocator;
+  new (aSettings + kSettingsList) RED4ext::DynArray<void *>(&allocator);
 }
 
 // Shapes that are drawn the same way, gathered until there are enough for one draw.
@@ -263,8 +281,8 @@ public:
     if (m_indices.empty()) {
       return;
     }
-    alignas(16) uint8_t settings[kSettingsSize]{};
-    s_settingsCtor(settings);
+    alignas(16) uint8_t settings[kSettingsSize];
+    MakeSettings(settings);
     settings[kSettingsFlags] = static_cast<uint8_t>((m_throughWalls ? 1 : 0) | (m_clear ? 2 : 0));
     Geometry geometry;
     geometry.mode = m_layer == Layer::Hairline ? 0 : 2;
@@ -423,7 +441,10 @@ public:
     std::memcpy(m_from + kContextBound, m_context + kContextBound, kContextSize - kContextBound);
     // A drawer another mod left in the slot came with a reference, which goes with the copy.
     if (!m_camera.empty() && PointerAt(Camera(), kCameraDrawer + sizeof(void *))) {
-      s_releaseDrawer(Camera() + kCameraDrawer);
+      uint8_t *drawer = PointerAt(Camera(), kCameraDrawer);
+      if (s_dropReference(Camera() + kCameraDrawer)) {
+        Release(drawer);
+      }
     }
   }
   Copy(const Copy &) = delete;
@@ -473,7 +494,7 @@ public:
   }
   ~OwnList() {
     for (size_t bucket = 0; bucket < kBuckets; ++bucket) {
-      s_clearStage(m_list + kCollector, Stage(), static_cast<uint8_t>(bucket));
+      s_clearBucket(m_list + kCollector + (Stage() * kBuckets + bucket) * kBucketSize, PointerAt(m_list, kCollectorPages));
     }
   }
   OwnList(const OwnList &) = delete;
@@ -521,6 +542,26 @@ void Pull(const uint8_t *aCamera) {
   }
 }
 
+// Shapes are drawn with the flags they were made under, so what is waiting goes out before they change.
+void SetBuilderFlags(uint16_t aFlags) {
+  uint16_t before;
+  std::memcpy(&before, s_builder + kBuilderFlags, sizeof(before));
+  if (before != aFlags) {
+    s_flush(s_builder);
+    std::memcpy(s_builder + kBuilderFlags, &aFlags, sizeof(aFlags));
+  }
+}
+
+// Text at a place in the world, aX and aY pixels from it.
+void AddWorldText(const float *aPlace, int32_t aX, int32_t aY, const TextView *aText, float aScale) {
+  std::memcpy(s_builder + kBuilderTextPlace, aPlace, 3 * sizeof(float));
+  uint16_t before;
+  std::memcpy(&before, s_builder + kBuilderFlags, sizeof(before));
+  SetBuilderFlags(static_cast<uint16_t>(before | kTextPlaced));
+  s_addFlatText(s_builder, aX, aY, aText, aScale);
+  SetBuilderFlags(before);
+}
+
 // Collecting text moves its letters to where they are on the screen, so it is made again every frame.
 void CollectText(Copy &aCopy, void *aJobs) {
   if (s_texts.empty()) {
@@ -534,40 +575,44 @@ void CollectText(Copy &aCopy, void *aJobs) {
     const uint32_t black = static_cast<uint32_t>(item.color.Alpha) << 24;
     std::memcpy(s_builder + kBuilderColor, &black, sizeof(black));
     for (const auto &[x, y] : {std::pair{1, 0}, std::pair{-1, 0}, std::pair{0, 1}, std::pair{0, -1}}) {
-      s_addWorldText(s_builder, &item.points[0].X, x, y, &view, item.size);
+      AddWorldText(&item.points[0].X, x, y, &view, item.size);
     }
     std::memcpy(s_builder + kBuilderColor, &item.color, sizeof(uint32_t));
-    s_addWorldText(s_builder, &item.points[0].X, 0, 0, &view, item.size);
+    AddWorldText(&item.points[0].X, 0, 0, &view, item.size);
   }
   s_builderDtor(s_builder);
   Collect(drawer, aCopy, aJobs);
   s_retired.push_back({drawer, s_frame});
 }
 
-// The first instructions of the two steps, which hold no addresses, so a copy of them runs anywhere.
-constexpr size_t kStart = 22;
-constexpr uint8_t kFragmentsStart[kStart] = {0x48, 0x8B, 0xC4, 0x48, 0x89, 0x58, 0x10, 0x48, 0x89, 0x48, 0x08,
+// The first instructions of the two steps in each game, which hold no addresses, so a copy of them runs anywhere.
+using Start = std::span<const uint8_t>;
+constexpr uint8_t kFragments25[] = {0x48, 0x8B, 0xC4, 0x48, 0x89, 0x58, 0x10, 0x48, 0x89, 0x48, 0x08,
                                              0x55, 0x56, 0x57, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57};
-constexpr uint8_t kCollectStart[kStart] = {0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x74, 0x24, 0x18, 0x55,
-                                           0x57, 0x41, 0x56, 0x48, 0x8D, 0xAC, 0x24, 0xD0, 0xFC, 0xFF, 0xFF};
+constexpr uint8_t kFragments251[] = {0x48, 0x89, 0x4C, 0x24, 0x08, 0x55, 0x53, 0x41, 0x55, 0x41, 0x56, 0x48, 0x8D,
+                                     0xAC, 0x24, 0xC8, 0xF5, 0xFF, 0xFF, 0x48, 0x81, 0xEC, 0x38, 0x0B, 0x00, 0x00};
+constexpr uint8_t kCollect25[] = {0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x74, 0x24, 0x18, 0x55,
+                                  0x57, 0x41, 0x56, 0x48, 0x8D, 0xAC, 0x24, 0xD0, 0xFC, 0xFF, 0xFF};
+constexpr uint8_t kCollect251[] = {0x40, 0x55, 0x53, 0x56, 0x48, 0x8D, 0xAC, 0x24, 0xD0, 0xFC,
+                                   0xFF, 0xFF, 0x48, 0x81, 0xEC, 0x30, 0x04, 0x00, 0x00};
 
 // Whether the game's exe, as it is on disk, has these bytes at an address. In memory another mod can have changed them.
-bool OnDisk(const uint8_t *aAddress, const uint8_t (&aBytes)[kStart]) {
+bool OnDisk(const uint8_t *aAddress, Start aBytes) {
   const auto *base = reinterpret_cast<const uint8_t *>(GetModuleHandleW(nullptr));
   const auto *headers = reinterpret_cast<const IMAGE_NT_HEADERS64 *>(base + reinterpret_cast<const IMAGE_DOS_HEADER *>(base)->e_lfanew);
   const auto rva = static_cast<uint32_t>(aAddress - base);
   const IMAGE_SECTION_HEADER *section = IMAGE_FIRST_SECTION(headers);
   for (int n = 0; n < headers->FileHeader.NumberOfSections; ++n, ++section) {
-    if (rva < section->VirtualAddress || rva + kStart > section->VirtualAddress + section->SizeOfRawData) {
+    if (rva < section->VirtualAddress || rva + aBytes.size() > section->VirtualAddress + section->SizeOfRawData) {
       continue;
     }
     wchar_t path[MAX_PATH]{};
     GetModuleFileNameW(nullptr, path, MAX_PATH);
     std::ifstream exe(path, std::ios::binary);
-    uint8_t found[kStart]{};
+    std::vector<uint8_t> found(aBytes.size());
     exe.seekg(section->PointerToRawData + (rva - section->VirtualAddress));
-    exe.read(reinterpret_cast<char *>(found), kStart);
-    return exe && !std::memcmp(found, aBytes, kStart);
+    exe.read(reinterpret_cast<char *>(found.data()), static_cast<std::streamsize>(found.size()));
+    return exe && !std::memcmp(found.data(), aBytes.data(), found.size());
   }
   return false;
 }
@@ -575,23 +620,26 @@ bool OnDisk(const uint8_t *aAddress, const uint8_t (&aBytes)[kStart]) {
 // A way into one of the engine's functions that no mod's hook on it is on: its first instructions, then a jump to the
 // rest. A hook replaces only those first ones. So what other mods do when the step runs stays out of the runs made
 // here. The function itself when the game's build has another start.
-Execute_t Unhooked(Execute_t aFunction, const uint8_t (&aStart)[kStart]) {
+Execute_t Unhooked(Execute_t aFunction, std::initializer_list<Start> aStarts) {
   auto *address = reinterpret_cast<uint8_t *>(aFunction);
-  if (!address || !OnDisk(address, aStart)) {
+  const auto *known = std::ranges::find_if(aStarts, [&](Start aStart) { return address && OnDisk(address, aStart); });
+  if (known == aStarts.end()) {
+    s_sdk->logger->Warn(s_handle, "a render step does not start as known, so other mods' hooks run inside it");
     return aFunction;
   }
+  const size_t size = known->size();
   constexpr uint8_t kJump[] = {0xFF, 0x25, 0, 0, 0, 0}; // to the address that follows
-  const uint8_t *rest = address + kStart;
-  auto *code = static_cast<uint8_t *>(VirtualAlloc(nullptr, kStart + sizeof(kJump) + sizeof(rest), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+  const uint8_t *rest = address + size;
+  auto *code = static_cast<uint8_t *>(VirtualAlloc(nullptr, size + sizeof(kJump) + sizeof(rest), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
   if (!code) {
     return aFunction;
   }
-  std::memcpy(code, aStart, kStart);
-  std::memcpy(code + kStart, kJump, sizeof(kJump));
-  std::memcpy(code + kStart + sizeof(kJump), &rest, sizeof(rest));
+  std::memcpy(code, known->data(), size);
+  std::memcpy(code + size, kJump, sizeof(kJump));
+  std::memcpy(code + size + sizeof(kJump), &rest, sizeof(rest));
   DWORD before;
-  VirtualProtect(code, kStart, PAGE_EXECUTE_READ, &before);
-  FlushInstructionCache(GetCurrentProcess(), code, kStart + sizeof(kJump) + sizeof(rest));
+  VirtualProtect(code, size, PAGE_EXECUTE_READ, &before);
+  FlushInstructionCache(GetCurrentProcess(), code, size + sizeof(kJump) + sizeof(rest));
   return reinterpret_cast<Execute_t>(code);
 }
 
@@ -723,15 +771,15 @@ void PushPoints(RED4ext::CStackFrame *aFrame, Shape aShape, uint32_t aEach) {
 
 // native func WBNavDraw_Lines(points: array<Vector4>, color: Color, seconds: Float, overlay: Bool, channel: CName, width: Float)
 // Pairs of ends. The seconds are not used: shapes stay until their channel is cleared.
-void Native_Lines(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, void *, int64_t) { PushPoints(aFrame, Shape::Lines, 2); }
+void Native_Lines(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, void *, const RED4ext::rtti::IType *) { PushPoints(aFrame, Shape::Lines, 2); }
 
 // native func WBNavDraw_Triangles(points: array<Vector4>, color: Color, seconds: Float, overlay: Bool, channel: CName, width: Float)
-void Native_Triangles(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, void *, int64_t) {
+void Native_Triangles(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, void *, const RED4ext::rtti::IType *) {
   PushPoints(aFrame, Shape::Triangles, 3);
 }
 
 // native func WBNavDraw_Text(position: Vector4, text: String, color: Color, seconds: Float, channel: CName, scale: Float)
-void Native_Text(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, void *, int64_t) {
+void Native_Text(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, void *, const RED4ext::rtti::IType *) {
   RED4ext::Vector4 position{};
   RED4ext::CString text;
   RED4ext::Color color{};
@@ -748,7 +796,7 @@ void Native_Text(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, void *, i
 }
 
 // native func WBNavDraw_SetXRay(channel: CName, strength: Float): how strongly what is behind walls shows.
-void Native_SetXRay(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, void *, int64_t) {
+void Native_SetXRay(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, void *, const RED4ext::rtti::IType *) {
   RED4ext::CName channel;
   float strength = 0;
   RED4ext::GetParameter(aFrame, &channel);
@@ -764,7 +812,7 @@ void Native_SetXRay(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, void *
 }
 
 // native func WBNavDraw_Clear(channel: CName)
-void Native_Clear(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, void *, int64_t) {
+void Native_Clear(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, void *, const RED4ext::rtti::IType *) {
   RED4ext::CName channel;
   RED4ext::GetParameter(aFrame, &channel);
   aFrame->code++;
@@ -774,7 +822,7 @@ void Native_Clear(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, void *, 
 }
 
 // native func WBNavDraw_Status() -> String
-void Native_Status(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::CString *aOut, int64_t) {
+void Native_Status(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::CString *aOut, const RED4ext::rtti::IType *) {
   aFrame->code++;
   if (!aOut) {
     return;
@@ -800,16 +848,17 @@ bool Load(const RED4ext::v1::Sdk *aSdk, RED4ext::v1::PluginHandle aHandle) {
   s_fragments = reinterpret_cast<Execute_t>(find(kFragmentsExecute));
   s_collect = reinterpret_cast<Execute_t>(find(kCollectExecute));
   s_registerStage = reinterpret_cast<RegisterStage_t>(find(kRegisterStage));
-  s_clearStage = reinterpret_cast<ClearStage_t>(find(kClearStage));
+  s_clearBucket = reinterpret_cast<ClearBucket_t>(find(kClearBucket));
   s_renderer = reinterpret_cast<void **>(find(kRenderer));
-  s_releaseDrawer = reinterpret_cast<void (*)(void *)>(find(kReleaseDrawer));
+  s_dropReference = reinterpret_cast<bool (*)(void *)>(find(kDropReference));
   s_createDrawer = reinterpret_cast<CreateDrawer_t>(find(kCreateDrawer));
-  s_settingsCtor = reinterpret_cast<Settings_t>(find(kSettingsCtor));
   s_settingsDtor = reinterpret_cast<Settings_t>(find(kSettingsDtor));
   s_builderCtor = reinterpret_cast<BuilderCtor_t>(find(kBuilderCtor));
   s_builderDtor = reinterpret_cast<BuilderDtor_t>(find(kBuilderDtor));
-  s_addWorldText = reinterpret_cast<AddWorldText_t>(find(kAddWorldText));
-  if (!s_fragments || !s_collect || !s_registerStage || !s_clearStage || !s_renderer || !s_releaseDrawer || !s_createDrawer || !s_settingsCtor || !s_settingsDtor || !s_builderCtor || !s_builderDtor || !s_addWorldText) {
+  s_addFlatText = reinterpret_cast<AddFlatText_t>(find(kAddFlatText));
+  s_flush = reinterpret_cast<Flush_t>(find(kFlush));
+  if (!s_fragments || !s_collect || !s_registerStage || !s_clearBucket || !s_renderer ||
+      !s_dropReference || !s_createDrawer || !s_settingsDtor || !s_builderCtor || !s_builderDtor || !s_addFlatText || !s_flush) {
     aSdk->logger->Warn(aHandle, "a drawing address is missing, so shapes are drawn flat on the screen");
     return false;
   }
@@ -822,8 +871,8 @@ bool Load(const RED4ext::v1::Sdk *aSdk, RED4ext::v1::PluginHandle aHandle) {
   const Hook hooks[] = {{kUpscaleExecute, reinterpret_cast<void *>(&OnUpscale), reinterpret_cast<void **>(&s_upscale)},
                         {kSubpixelOffset, reinterpret_cast<void *>(&OnSubpixelOffset), reinterpret_cast<void **>(&s_subpixelOffset)},
                         {kGlyphExecute, reinterpret_cast<void *>(&OnGlyph), reinterpret_cast<void **>(&s_glyph)}};
-  s_fragments = Unhooked(s_fragments, kFragmentsStart);
-  s_collect = Unhooked(s_collect, kCollectStart);
+  s_fragments = Unhooked(s_fragments, {kFragments25, kFragments251});
+  s_collect = Unhooked(s_collect, {kCollect25, kCollect251});
   uintptr_t done[3]{};
   for (size_t n = 0; n < 3; ++n) {
     const uintptr_t address = find(hooks[n].hash);
@@ -840,7 +889,7 @@ bool Load(const RED4ext::v1::Sdk *aSdk, RED4ext::v1::PluginHandle aHandle) {
 }
 
 void RegisterNatives() {
-  using F = RED4ext::ScriptingFunction_t<void *>;
+  using F = RED4ext::NativeFunction<void *>;
   const auto add = [](const char *aName, void *aFunc, std::initializer_list<std::pair<const char *, const char *>> aParams,
                       const char *aReturn = nullptr) {
     auto function = RED4ext::CGlobalFunction::Create(aName, aName, reinterpret_cast<F>(aFunc));

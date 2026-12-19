@@ -286,7 +286,7 @@ local function update()
     if not player then return end
 
     if not navmeshViewer.pluginReady() then
-        navmeshViewer.status = "The WorldBuilderNavmesh plugin is not loaded. It needs RED4ext and game version 2.5."
+        navmeshViewer.status = "The WorldBuilderNavmesh plugin is not loaded. It needs RED4ext and game version 2.5 or 2.51."
         return
     end
     navmeshViewer.status = ""
