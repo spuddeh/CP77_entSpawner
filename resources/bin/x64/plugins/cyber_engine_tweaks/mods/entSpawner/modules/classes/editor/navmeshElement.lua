@@ -26,7 +26,7 @@ navmeshElement.kinds = {
 }
 
 -- Loaded on first use, because they need this file themselves. Looking a module up is slow.
-local navmeshEditor, propertiesUI = nil, nil
+local navmeshEditor, propertiesUI, navmeshLocate = nil, nil, nil
 
 local function getEditor()
 	navmeshEditor = navmeshEditor or require("modules/utils/navmesh/navmeshEditor")
@@ -56,6 +56,12 @@ function navmeshElement:new(sUI)
 			operation = function (instance) getEditor().beginEdit(instance) end,
 			condition = function (instance) return not isEditing(instance) and instance:kind() ~= "removed" end,
 			tooltip = "Edit"
+		},
+		[IconGlyphs.RunFast] = {
+			operation = function (instance) instance:teleportTo() end,
+			condition = function (instance) return not isEditing(instance) end,
+			tooltip = "Teleport to it",
+			allowWhenLocked = true
 		},
 		[IconGlyphs.CheckBold] = {
 			operation = function () getEditor().acceptEdit() end,
@@ -159,6 +165,12 @@ function navmeshElement:getGroupedProperties()
 		end
 	}
 	return properties
+end
+
+---Takes the player onto a floor, and beside anything else.
+function navmeshElement:teleportTo()
+	navmeshLocate = navmeshLocate or require("modules/utils/navmesh/navmeshLocate")
+	navmeshLocate.goTo(self)
 end
 
 ---Every point that makes it up.

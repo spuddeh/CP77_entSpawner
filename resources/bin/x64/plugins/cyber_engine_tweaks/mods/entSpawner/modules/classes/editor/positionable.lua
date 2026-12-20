@@ -1108,10 +1108,15 @@ function positionable:drawPosition(position, axes)
         tooltipOffsetX = 5,
         tooltipOffsetY = 5
     }) then
-		editor.teleportToPosition(self:getPosition())
+		self:teleportTo()
 	end
 
     style.pushButtonNoBG(false)
+end
+
+---Takes the player, or the detached editor camera, to it.
+function positionable:teleportTo()
+    editor.teleportToPosition(self:getPosition())
 end
 
 ---@protected

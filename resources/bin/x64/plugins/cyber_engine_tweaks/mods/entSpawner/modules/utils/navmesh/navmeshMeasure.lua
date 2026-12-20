@@ -62,6 +62,12 @@ local SAME_FLOOR = 0.3
 -- open floor, which a container has none of. BUILDING_WALLS of the navmesh there is under walls (square metres), and at least
 -- BUILDING_SHARE of it: the game's own navmesh goes round the walls of its buildings. A wall is as high as WALL (metres).
 local ROOF, BUILDING_AREA, BUILDING_WALLS, BUILDING_SHARE, WALL = 6, 8, 1.5, 0.05, 2.2
+-- A thing low enough to be ignored gets no floor of its own when it is smaller than THING_AREA (square metres), nothing beside it is
+-- higher, and floor lies along at least THING_OPEN of its sides. A step of stairs has the next one beside it.
+local THING_AREA, THING_OPEN = 6, 0.4
+-- Two fine cells beside each other are on one surface when they differ less than this in height, metres.
+local ONE_SURFACE = 0.1
+
 -- New floor in a building that is smaller than this (square metres) is left out.
 local MIN_ROOM = 1.5
 -- How far (in cells) ground is taken on into places that have neither navmesh nor ground, such as the inside of walls.
@@ -93,7 +99,7 @@ local MIN_SIDES = 14
 -- How far (in fine cells) a measured step may be off the straight side it belongs to.
 local FLOOR_STRAIGHT, CUT_STRAIGHT = 1.2, 1.5
 -- The same for the outline of a building, in cells.
-local UNDER_STRAIGHT = 0.8
+local UNDER_STRAIGHT = 1.2
 -- A person keeps this many fine cells from what is solid.
 local PERSON = 3
 -- A cell whose middle is this near (metres) a loaded mesh is blocked by it, on each size of cell.
@@ -706,9 +712,58 @@ local function testIndoors(cell)
     s.roofed[k] = cell
 end
 
+---The outlines of a group of fine cells, as grid corners. A cut-out cannot have a hole, so a group
+---round a place to stand, such as the walls of a room, is cut in two across it.
+---@param step number? Side of a cell, metres: a fine one's when left out.
+local function outlinesOf(cells, depth, step)
+    local outer = {}
+    local square = (step or FINE_STEP) ^ 2
+    for _, loop in ipairs(outline.loops(cells)) do
+        if loop.area > 0 then
+            outer[#outer + 1] = loop.points
+        elseif -loop.area * square >= MIN_HOLE and depth < 8 then
+            local middle = 0
+            for _, point in ipairs(loop.points) do middle = middle + point[1] / #loop.points end
+            local low, high = {}, {}
+            for k, cell in pairs(cells) do
+                if cell.i < middle then low[k] = cell else high[k] = cell end
+            end
+            local both = outlinesOf(low, depth + 1, step)
+            for _, points in ipairs(outlinesOf(high, depth + 1, step)) do both[#both + 1] = points end
+            return both
+        end
+    end
+    return outer
+end
+
+---The outline of the navmesh under a building, its sides laid straight.
+---@param cells table<integer, table>
+---@param z number The height where there is no navmesh by a corner.
+---@return table[] pieces Each { points, under }.
+local function underOf(cells, z)
+    local under = {}
+    for _, loop in ipairs(outlinesOf(cells, 0, STEP)) do
+        local points = {}
+        for index, point in ipairs(outline.fit(loop, UNDER_STRAIGHT)) do
+            local best, bestDistance = z, math.huge
+            local ci, cj = math.floor(point[1]), math.floor(point[2])
+            for di = -4, 4 do
+                for dj = -4, 4 do
+                    local nav = s.nav[key(ci + di, cj + dj)]
+                    if nav and di * di + dj * dj < bestDistance then best, bestDistance = nav.z, di * di + dj * dj end
+                end
+            end
+            points[index] = { x = s.ox + (point[1] - 0.5) * STEP, y = s.oy + (point[2] - 0.5) * STEP, z = best }
+        end
+        if #points >= 3 then under[#under + 1] = { points = points, under = true } end
+    end
+    return under
+end
+
 ---Finds the buildings whose navmesh is to be replaced: each cell of one in `s.region`, and what is known of each in `s.buildings`.
 local function findBuildings()
-    s.region, s.buildings, navmeshMeasure.clipped, navmeshMeasure.roofs = {}, {}, false, {}
+    -- The cells along the edge of a building are in `s.rim`: which part of them is in it, its outline tells.
+    s.region, s.rim, s.buildings, navmeshMeasure.clipped, navmeshMeasure.roofs = {}, {}, {}, false, {}
     local edge = (s.reach - 2 * STEP) ^ 2
 
     for _, group in ipairs(groupsOf(s.roofed, true)) do
@@ -753,8 +808,16 @@ local function findBuildings()
                 end
                 local building = { cells = cells, x = s.ox + x * STEP, y = s.oy + y * STEP, z = z, area = under * STEP * STEP, floors = {}, cuts = {}, doors = {} }
                 if not navmeshMeasure.isRejected({ kind = "building", x = building.x, y = building.y, z = building.z }) then
+                    building.under = underOf(cells, z)
                     s.buildings[#s.buildings + 1] = building
                     for k in pairs(cells) do s.region[k] = s.region[k] or building end
+                    for _, cell in pairs(cells) do
+                        local isEdge = false
+                        for _, side in ipairs(SIDES) do isEdge = isEdge or not cells[key(cell.i + side[1], cell.j + side[2])] end
+                        for di = isEdge and -2 or 0, isEdge and 2 or -1 do
+                            for dj = -2, 2 do s.rim[key(cell.i + di, cell.j + dj)] = building end
+                        end
+                    end
                 end
             end
         end
@@ -764,7 +827,14 @@ end
 
 ---The building a fine cell is in, nil for none.
 local function buildingOf(i, j)
-    return s.region[key(math.floor((i + 1) / FINE), math.floor((j + 1) / FINE))]
+    local k = key(math.floor((i + 1) / FINE), math.floor((j + 1) / FINE))
+    local building = s.rim[k]
+    if not building then return s.region[k] end
+
+    for _, piece in ipairs(building.under) do
+        if polygon.contains(piece.points, s.ox + i * FINE_STEP, s.oy + j * FINE_STEP) then return building end
+    end
+    return nil
 end
 
 -- What stands on the navmesh, closer ---------------------------------------------------------------
@@ -919,7 +989,7 @@ local function nearMissing(cells)
     for _, cell in ipairs(cells) do
         local k = key(cell.i, cell.j)
         local nav = s.nav[k]
-        if not nav or s.region[k] or not covers(nav.z, cell.z) then
+        if not nav or s.region[k] or s.rim[k] or not covers(nav.z, cell.z) then
             local clear = not underWater(cell)
             for _, side in ipairs(SIDES) do
                 clear = clear and linked(k, key(cell.i + side[1], cell.j + side[2]))
@@ -957,10 +1027,96 @@ end
 
 local function testFloor(cell)
     local x, y = s.ox + cell.i * FINE_STEP, s.oy + cell.j * FINE_STEP
-    local hit = cast(x, y, cell.z + HEAD_ROOM - 0.1, x, y, cell.z - STEP_LIMIT)
+    local hit, normal = cast(x, y, cell.z + HEAD_ROOM - 0.1, x, y, cell.z - STEP_LIMIT)
     -- Over a drop, or inside something with no way in, there is no ground.
     cell.void = hit == nil
-    if hit and hit.z > cell.z + s.minHeight then s.solid[key(cell.i, cell.j)] = true end
+    if not hit then return end
+    if hit.z > cell.z + s.minHeight then
+        s.solid[key(cell.i, cell.j)] = true
+    elseif math.abs(hit.z - cell.z) > ONE_SURFACE and normal.z >= MIN_UP then
+        -- Its height is from a cell three times its size, which can be on the other side of an edge.
+        cell.z, cell.nx, cell.ny, cell.nz = hit.z, normal.x, normal.y, normal.z
+    end
+end
+
+---Sorts the floor into surfaces, some cells at a time: `surface` on each cell.
+---@return fun(): boolean step
+local function findSurfaces()
+    s.surfaces = {}
+    local at, surface, head = 1, nil, 1
+    return function()
+        for _ = 1, 1500 do
+            if surface and surface.cells[head] then
+                local cell = surface.cells[head]
+                head = head + 1
+                for _, side in ipairs(SIDES) do
+                    local k = key(cell.i + side[1], cell.j + side[2])
+                    local near = s.floor[k]
+                    if near and not near.surface and not near.void and not s.solid[k] and math.abs(near.z - cell.z) <= ONE_SURFACE then
+                        near.surface = surface
+                        surface.cells[#surface.cells + 1] = near
+                    end
+                end
+            else
+                local first = s.floorList[at]
+                if not first then return true end
+                at = at + 1
+                if not first.surface and not first.void and not s.solid[key(first.i, first.j)] then
+                    surface, head = { cells = { first } }, 1
+                    first.surface = surface
+                    s.surfaces[#s.surfaces + 1] = surface
+                end
+            end
+        end
+        return false
+    end
+end
+
+---Puts the floor straight through things low enough to be ignored, such as a bed. The highest go first, so that a pillow is
+---part of the bed by the time the bed is looked at.
+local function levelThings()
+    local small = {}
+    for _, surface in ipairs(s.surfaces) do
+        if #surface.cells * FINE_STEP * FINE_STEP < THING_AREA then
+            local sum = 0
+            for _, cell in ipairs(surface.cells) do sum = sum + cell.z end
+            surface.z = sum / #surface.cells
+            small[#small + 1] = surface
+        end
+    end
+    table.sort(small, function(a, b) return a.z > b.z end)
+
+    for _, surface in ipairs(small) do
+        local sides, lower, higher, beside = 0, 0, false, {}
+        for _, cell in ipairs(surface.cells) do
+            for _, side in ipairs(SIDES) do
+                local near = s.floor[key(cell.i + side[1], cell.j + side[2])]
+                local other = near and near.surface
+                if other ~= surface then
+                    sides = sides + 1
+                    if other and near.z > cell.z then
+                        higher = true
+                    elseif other and cell.z - near.z <= s.minHeight then
+                        lower = lower + 1
+                        local known = beside[other] or { count = 0, z = 0 }
+                        beside[other] = known
+                        known.count, known.z = known.count + 1, known.z + near.z
+                    end
+                end
+            end
+        end
+
+        if not higher and sides > 0 and lower / sides >= THING_OPEN and #surface.cells * FINE_STEP * FINE_STEP < THING_AREA then
+            local into, most = nil, nil
+            for other, known in pairs(beside) do
+                if not most or known.count > most.count then into, most = other, known end
+            end
+            for _, cell in ipairs(surface.cells) do
+                cell.z, cell.nx, cell.ny, cell.nz, cell.surface = most.z / most.count, 0, 0, 1, into
+                into.cells[#into.cells + 1] = cell
+            end
+        end
+    end
 end
 
 -- Suggestions --------------------------------------------------------------------------------------
@@ -1116,30 +1272,6 @@ local function closed(cells)
     return out
 end
 
----The outlines of a group of fine cells, as grid corners. A cut-out cannot have a hole, so a group
----round a place to stand, such as the walls of a room, is cut in two across it.
----@param step number? Side of a cell, metres: a fine one's when left out.
-local function outlinesOf(cells, depth, step)
-    local outer = {}
-    local square = (step or FINE_STEP) ^ 2
-    for _, loop in ipairs(outline.loops(cells)) do
-        if loop.area > 0 then
-            outer[#outer + 1] = loop.points
-        elseif -loop.area * square >= MIN_HOLE and depth < 8 then
-            local middle = 0
-            for _, point in ipairs(loop.points) do middle = middle + point[1] / #loop.points end
-            local low, high = {}, {}
-            for k, cell in pairs(cells) do
-                if cell.i < middle then low[k] = cell else high[k] = cell end
-            end
-            local both = outlinesOf(low, depth + 1, step)
-            for _, points in ipairs(outlinesOf(high, depth + 1, step)) do both[#both + 1] = points end
-            return both
-        end
-    end
-    return outer
-end
-
 ---The navmesh that something solid stands on.
 local function cutSuggestion(out, cells, group)
     local own, onNavmesh = {}, {}
@@ -1253,25 +1385,11 @@ end
 ---The buildings, each with all that replaces the navmesh under it.
 local function buildingSuggestions(out)
     for _, building in ipairs(s.buildings) do
-        local under = {}
-        for _, loop in ipairs(outlinesOf(building.cells, 0, STEP)) do
-            local points = {}
-            for index, point in ipairs(outline.fit(loop, UNDER_STRAIGHT)) do
-                local best, bestDistance = building.z, math.huge
-                local ci, cj = math.floor(point[1]), math.floor(point[2])
-                for di = -4, 4 do
-                    for dj = -4, 4 do
-                        local nav = s.nav[key(ci + di, cj + dj)]
-                        if nav and di * di + dj * dj < bestDistance then best, bestDistance = nav.z, di * di + dj * dj end
-                    end
-                end
-                points[index] = { x = s.ox + (point[1] - 0.5) * STEP, y = s.oy + (point[2] - 0.5) * STEP, z = best }
-            end
-            if #points >= 3 then under[#under + 1] = { points = points, under = true } end
-        end
-        for _, cut in ipairs(building.cuts) do under[#under + 1] = cut end
+        local cuts = {}
+        for _, piece in ipairs(building.under) do cuts[#cuts + 1] = piece end
+        for _, cut in ipairs(building.cuts) do cuts[#cuts + 1] = cut end
         if #building.floors > 0 then
-            out[#out + 1] = suggestion("building", building, { area = building.area, floors = building.floors, cuts = under, doors = building.doors })
+            out[#out + 1] = suggestion("building", building, { area = building.area, floors = building.floors, cuts = cuts, doors = building.doors })
         end
     end
 end
@@ -1393,6 +1511,8 @@ local STEPS = {
         end)
     end },
     { "floor tops", function() return inParts(s.floorList, 20, function(part) for _, cell in ipairs(part) do testFloor(cell) end end) end },
+    { "floor surfaces", findSurfaces },
+    { "floor things", function() levelThings() end },
     -- A person keeps their width from everything solid, and the game a little more.
     { "floor edges", function() s.tight = within(s.solid, PERSON) end },
     { "floor walls", function() s.walled = within(s.solid, MISSING) end },
