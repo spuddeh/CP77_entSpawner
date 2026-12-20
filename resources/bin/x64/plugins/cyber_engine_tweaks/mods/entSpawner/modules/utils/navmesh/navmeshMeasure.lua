@@ -69,7 +69,6 @@ local THING_AREA, THING_OPEN = 6, 0.4
 local ONE_SURFACE = 0.1
 -- How many fine cells each way a plane is laid through, and how far off in height (metres) is past an edge.
 local SMOOTH, EDGE = 4, 0.25
-
 -- New floor in a building that is smaller than this (square metres) is left out.
 local MIN_ROOM = 1.5
 -- How far (in cells) ground is taken on into places that have neither navmesh nor ground, such as the inside of walls.
@@ -119,11 +118,50 @@ local MIN_MISSING, MIN_FLOOR = 0.2, 0.6
 local FLOOR_OVERLAP = 2
 -- Ground further than this (metres) under water is no place to stand.
 local WADE = 0.05
+-- It is taken this many fine cells on in one go.
+local RINGS = 8
 -- Takes off what of new floor is narrower than this many fine cells each way.
 local SPUR = 2
 
 local SIDES = { { 1, 0 }, { 0, 1 }, { -1, 0 }, { 0, -1 } }
 local key = outline.key
+
+-- What to add to a cell's key for the cells beside it: across its sides, and all round it.
+local SIDE_KEYS, ROUND_KEYS = {}, {}
+for di = -1, 1 do
+    for dj = -1, 1 do
+        local offset = key(di, dj) - key(0, 0)
+        if di == 0 or dj == 0 then SIDE_KEYS[#SIDE_KEYS + 1] = offset end
+        ROUND_KEYS[#ROUND_KEYS + 1] = offset
+    end
+end
+-- The same for every cell within so many cells, by how many.
+local DISC_KEYS = {}
+
+---@param reach integer
+---@return integer[]
+local function discKeys(reach)
+    local offsets = DISC_KEYS[reach]
+    if not offsets then
+        offsets = {}
+        for di = -reach, reach do
+            for dj = -reach, reach do
+                if di * di + dj * dj <= reach * reach + 1 then offsets[#offsets + 1] = key(di, dj) - key(0, 0) end
+            end
+        end
+        DISC_KEYS[reach] = offsets
+    end
+    return offsets
+end
+
+-- The cells looked at round one for that: as keys, and how far off each is.
+local SMOOTH_KEYS, SMOOTH_I, SMOOTH_J = {}, {}, {}
+for di = -SMOOTH, SMOOTH, 2 do
+    for dj = -SMOOTH, SMOOTH, 2 do
+        local index = #SMOOTH_KEYS + 1
+        SMOOTH_KEYS[index], SMOOTH_I[index], SMOOTH_J[index] = key(di, dj) - key(0, 0), di, dj
+    end
+end
 
 local s = nil
 
@@ -138,6 +176,9 @@ navmeshMeasure.timing = {}
 navmeshMeasure.roofs = {}
 ---Set to keep what the next scan measured in `navmeshMeasure.state`, for checks from the console.
 navmeshMeasure.keepState = false
+---Set to have a scan take the ground as if there was no navmesh, to compare what it makes with the game's own: `truth` on
+---each cell is the height of that.
+navmeshMeasure.ignoreNavmesh = false
 
 ---The first thing solid between two points. What can move and is at a vehicle or a person is not
 ---part of the place.
@@ -187,6 +228,7 @@ local function readHeights(cells, step, within, at, above)
         local height, area = heights[2 * index - 1], heights[2 * index]
         local off = height - at(cell)
         local near = height > -99999 and area ~= DRONES and off >= -within and off <= (above or within)
+        if navmeshMeasure.ignoreNavmesh then cell.truth, near = near and height or nil, false end
         cell.height, cell.crouch = near and height or nil, near and area == CROUCHABLE or nil
     end
 end
@@ -392,6 +434,10 @@ local function listNavmesh()
 end
 
 local function keepNavmesh(cells)
+    if navmeshMeasure.keepState then
+        s.asked = s.asked or {}
+        for _, cell in ipairs(cells) do s.asked[#s.asked + 1] = cell end
+    end
     for _, cell in ipairs(cells) do
         if cell.height then
             s.nav[key(cell.i, cell.j)] = { i = cell.i, j = cell.j, z = cell.height, crouch = cell.crouch, nx = 0, ny = 0, nz = 1 }
@@ -652,24 +698,26 @@ end
 ---@param rise number? Cells that differ more than this in height, metres, do not touch.
 ---@return table[] groups Each a list of keys.
 local function groupsOf(cells, diagonal, rise)
-    local seen, groups, order = {}, {}, {}
-    for k in pairs(cells) do order[#order + 1] = k end
-    table.sort(order)
+    local seen, groups = {}, {}
+    local offsets = diagonal and ROUND_KEYS or SIDE_KEYS
+    local count = #offsets
 
-    for _, first in ipairs(order) do
+    for _, first in ipairs(outline.inOrder(cells)) do
         if not seen[first] then
-            local group = { first }
+            local group, head, tail = { first }, 1, 1
             seen[first] = true
-            local head = 1
-            while group[head] do
-                local cell = cells[group[head]]
+            while head <= tail do
+                local from = group[head]
+                local z = cells[from].z
                 head = head + 1
-                for di = -1, 1 do
-                    for dj = -1, 1 do
-                        local k = key(cell.i + di, cell.j + dj)
-                        if (diagonal or di == 0 or dj == 0) and cells[k] and not seen[k] and (not rise or math.abs(cells[k].z - cell.z) <= rise) then
+                for index = 1, count do
+                    local k = from + offsets[index]
+                    if not seen[k] then
+                        local cell = cells[k]
+                        if cell and (not rise or math.abs(cell.z - z) <= rise) then
                             seen[k] = true
-                            group[#group + 1] = k
+                            tail = tail + 1
+                            group[tail] = k
                         end
                     end
                 end
@@ -1048,15 +1096,19 @@ end
 ---ground as even. What is further off in height than EDGE is past an edge, and is left out.
 ---@param cells table[]
 local function smoothFloor(cells)
+    local floor, solid = s.floor, s.solid
+    local count = #SMOOTH_KEYS
     for _, cell in ipairs(cells) do
-        if not cell.void and not s.solid[key(cell.i, cell.j)] then
+        local k, z0 = key(cell.i, cell.j), cell.z
+        if not cell.void and not solid[k] then
             local n, sx, sy, sz, sxx, syy, sxy, sxz, syz = 0, 0, 0, 0, 0, 0, 0, 0, 0
-            for di = -SMOOTH, SMOOTH, 2 do
-                for dj = -SMOOTH, SMOOTH, 2 do
-                    local k = key(cell.i + di, cell.j + dj)
-                    local near = s.floor[k]
-                    if near and not near.void and not s.solid[k] and math.abs(near.z - cell.z) <= EDGE then
-                        local z = near.z - cell.z
+            for index = 1, count do
+                local nk = k + SMOOTH_KEYS[index]
+                local near = floor[nk]
+                if near and not near.void and not solid[nk] then
+                    local z = near.z - z0
+                    if z <= EDGE and z >= -EDGE then
+                        local di, dj = SMOOTH_I[index], SMOOTH_J[index]
                         n, sx, sy, sz = n + 1, sx + di, sy + dj, sz + z
                         sxx, syy, sxy, sxz, syz = sxx + di * di, syy + dj * dj, sxy + di * dj, sxz + di * z, syz + dj * z
                     end
@@ -1067,7 +1119,7 @@ local function smoothFloor(cells)
                 local xz, yz, det = sxz - sx * sz / n, syz - sy * sz / n, xx * yy - xy * xy
                 if det > 1 then
                     local a, b = (xz * yy - yz * xy) / det, (yz * xx - xz * xy) / det
-                    cell.sz, cell.sx, cell.sy = cell.z + (sz - a * sx - b * sy) / n, a / FINE_STEP, b / FINE_STEP
+                    cell.sz, cell.sx, cell.sy = z0 + (sz - a * sx - b * sy) / n, a / FINE_STEP, b / FINE_STEP
                 end
             end
         end
@@ -1077,6 +1129,7 @@ end
 ---Puts those planes in place of what was measured.
 local function useSmooth()
     for _, cell in ipairs(s.floorList) do
+        if navmeshMeasure.keepState then cell.raw = { cell.z, cell.nx, cell.ny, cell.nz } end
         if cell.sz then
             local length = math.sqrt(1 + cell.sx * cell.sx + cell.sy * cell.sy)
             cell.z, cell.nx, cell.ny, cell.nz = cell.sz, -cell.sx / length, -cell.sy / length, 1 / length
@@ -1094,8 +1147,9 @@ local function findSurfaces()
             if surface and surface.cells[head] then
                 local cell = surface.cells[head]
                 head = head + 1
-                for _, side in ipairs(SIDES) do
-                    local k = key(cell.i + side[1], cell.j + side[2])
+                local from = key(cell.i, cell.j)
+                for index = 1, 5 do
+                    local k = from + SIDE_KEYS[index]
                     local near = s.floor[k]
                     if near and not near.surface and not near.void and not s.solid[k] and math.abs(near.z - cell.z) <= ONE_SURFACE then
                         near.surface = surface
@@ -1187,16 +1241,24 @@ end
 
 ---Every cell within so many of some cells.
 local function within(cells, reach)
-    local out = {}
+    local out, offsets = {}, discKeys(reach)
+    local count = #offsets
     for k in pairs(cells) do
-        local i, j = outline.cell(k)
-        for di = -reach, reach do
-            for dj = -reach, reach do
-                if di * di + dj * dj <= reach * reach + 1 then out[key(i + di, j + dj)] = true end
-            end
+        out[k] = true
+        -- What is round a cell with cells on all sides is round those too.
+        if not (cells[k - 1] and cells[k + 1] and cells[k + SIDE_KEYS[1]] and cells[k + SIDE_KEYS[5]]) then
+            for index = 1, count do out[k + offsets[index]] = true end
         end
     end
     return out
+end
+
+-- What has to be there round a cell for it to be no spur.
+local SPUR_KEYS = {}
+for di = -SPUR, SPUR do
+    for dj = -SPUR, SPUR do
+        if di * di + dj * dj <= SPUR * SPUR then SPUR_KEYS[#SPUR_KEYS + 1] = key(di, dj) - key(0, 0) end
+    end
 end
 
 ---Takes off what is narrow and leads nowhere, such as the space between two legs of a chair.
@@ -1204,10 +1266,8 @@ local function withoutSpurs(cells)
     local core, out = {}, {}
     for k, cell in pairs(cells) do
         local whole = true
-        for di = -SPUR, SPUR do
-            for dj = -SPUR, SPUR do
-                if di * di + dj * dj <= SPUR * SPUR then whole = whole and cells[key(cell.i + di, cell.j + dj)] ~= nil end
-            end
+        for index = 1, #SPUR_KEYS do
+            if not cells[k + SPUR_KEYS[index]] then whole = false break end
         end
         if whole then core[k] = cell end
     end
@@ -1220,30 +1280,89 @@ end
 ---@param walled table<integer, boolean> Those the game leaves along its walls.
 ---@return fun(): boolean step Answers true when all of it is looked at.
 local function floorSuggestions(out, tight, walled)
-    local missing, bare = {}, {}
-    for k, cell in pairs(s.floor) do
-        if not cell.height and not cell.void and not tight[k] then
-            bare[k] = cell
-            if not walled[k] then missing[k] = cell end
-        end
-    end
+    local bare, missing = s.bare, s.missing
+    local groups, at, stage = s.missingGroups, 0, nil
 
-    return inParts(groupsOf(missing, false, STEP_LIMIT), 1, function(part)
-        local start = part[1]
-        if #start * FINE_STEP * FINE_STEP >= MIN_MISSING and not s.taken[start[1]] then
-            -- From what is missing, out to what is solid or to the navmesh.
-            local cells, edge = {}, {}
-            for _, k in ipairs(start) do cells[k], edge[#edge + 1] = bare[k], k end
-            -- All of a building's floor is new, so there it goes on through every doorway a person fits in.
-            local reach = MISSING_REACH
-            while #edge > 0 do
+    ---Looks at one place that wants floor, a stage at a time.
+    ---@param start integer[]
+    ---@return fun(): fun()? first Each stage gives the next, the last nothing.
+    local function look(start)
+        local cells, edge, reach = {}, {}, MISSING_REACH
+        local group, building, area, outlineStep = {}, nil, 0, nil
+
+        local function finish(made)
+            local floors, cuts = {}, {}
+            for _, floor in ipairs(made.floors) do
+                floors[#floors + 1] = { points = floor.points, surface = building and INDOORS or builder.surfaceAround(floor.points) }
+            end
+            for _, cut in ipairs(made.cuts) do
+                local x, y, count = 0, 0, #cut.points
+                for _, point in ipairs(cut.points) do x, y = x + point.x / count, y + point.y / count end
+                -- A hole the navmesh already fills is not a hole.
+                local cell = s.floor[cellKey(x, y, FINE_STEP)]
+                if not (cell and cell.height) then cuts[#cuts + 1] = cut end
+            end
+            if #floors > 0 and building then
+                for _, floor in ipairs(floors) do building.floors[#building.floors + 1] = floor end
+                for _, cut in ipairs(cuts) do building.cuts[#building.cuts + 1] = cut end
+            elseif #floors > 0 then
+                out[#out + 1] = suggestion("floor", middleOf(s.floor, group), { area = area, floors = floors, cuts = cuts })
+            end
+        end
+
+        local function lay()
+            local made = outlineStep()
+            if not made then return lay end
+            finish(made)
+            return nil
+        end
+
+        local function weigh()
+            local indoors = 0
+            for _, k in ipairs(outline.inOrder(cells)) do
+                local cell = cells[k]
+                if not cell.height then
+                    group[#group + 1] = k
+                    local inside = buildingOf(cell.i, cell.j)
+                    if inside then indoors, building = indoors + 1, inside end
+                end
+            end
+            if 2 * indoors < #group then building = nil end
+            area = #group * FINE_STEP * FINE_STEP
+            if area < (building and MIN_ROOM or MIN_FLOOR) then return nil end
+
+            outlineStep = outline.start(cells, {}, { step = FINE_STEP, originX = s.ox, originY = s.oy, sameFacing = 0.9, planeTolerance = 0.25,
+                minArea = building and MIN_ROOM or 0.8, simplify = FLOOR_STRAIGHT, fit = true, linkSpacing = 3, twoWayHeight = 1 })
+            return lay
+        end
+
+        local function trim()
+            cells = withoutSpurs(cells)
+            return weigh
+        end
+
+        local function overlap()
+            for k in pairs(within(cells, FLOOR_OVERLAP)) do
+                local cell = s.floor[k]
+                if cell and cell.height and not tight[k] then cells[k] = cells[k] or cell end
+            end
+            return trim
+        end
+
+        -- From what is missing, out to what is solid or to the navmesh.
+        local function spread()
+            for _ = 1, RINGS do
+                if not edge[1] then return overlap end
                 local ring = {}
                 reach = reach - 1
                 for _, k in ipairs(edge) do
-                    for _, side in ipairs(SIDES) do
-                        local nk = key(cells[k].i + side[1], cells[k].j + side[2])
-                        if bare[nk] and not cells[nk] and math.abs(bare[nk].z - cells[k].z) <= STEP_LIMIT and (reach >= 0 or buildingOf(bare[nk].i, bare[nk].j)) then
-                            cells[nk] = bare[nk]
+                    local z = cells[k].z
+                    for index = 1, 5 do
+                        local nk = k + SIDE_KEYS[index]
+                        local near = bare[nk]
+                        -- All of a building's floor is new, so there it goes on through every doorway a person fits in.
+                        if near and not cells[nk] and math.abs(near.z - z) <= STEP_LIMIT and (reach >= 0 or buildingOf(near.i, near.j)) then
+                            cells[nk] = near
                             ring[#ring + 1] = nk
                             -- Another missing part met on the way is part of this one.
                             if missing[nk] then s.taken[nk] = true end
@@ -1252,50 +1371,25 @@ local function floorSuggestions(out, tight, walled)
                 end
                 edge = ring
             end
-            for k in pairs(within(cells, FLOOR_OVERLAP)) do
-                local cell = s.floor[k]
-                if cell and cell.height and not tight[k] then cells[k] = cells[k] or cell end
-            end
-            cells = withoutSpurs(cells)
-
-            local group, indoors, building = {}, 0, nil
-            for k, cell in pairs(cells) do
-                if not cell.height then
-                    group[#group + 1] = k
-                    local within = buildingOf(cell.i, cell.j)
-                    if within then indoors, building = indoors + 1, within end
-                end
-            end
-            if 2 * indoors < #group then building = nil end
-            local area = #group * FINE_STEP * FINE_STEP
-            if area >= (building and MIN_ROOM or MIN_FLOOR) then
-                table.sort(group)
-                if navmeshMeasure.keepState then
-                    s.builds = s.builds or {}
-                    s.builds[#s.builds + 1] = cells
-                end
-                local made = outline.build(cells, {}, { step = FINE_STEP, originX = s.ox, originY = s.oy, sameFacing = 0.9, planeTolerance = 0.25,
-                    minArea = building and MIN_ROOM or 0.8, simplify = FLOOR_STRAIGHT, fit = true, linkSpacing = 3, twoWayHeight = 1 })
-                local floors, cuts = {}, {}
-                for _, floor in ipairs(made.floors) do
-                    floors[#floors + 1] = { points = floor.points, surface = building and INDOORS or builder.surfaceAround(floor.points) }
-                end
-                for _, cut in ipairs(made.cuts) do
-                    local x, y, count = 0, 0, #cut.points
-                    for _, point in ipairs(cut.points) do x, y = x + point.x / count, y + point.y / count end
-                    -- A hole the navmesh already fills is not a hole.
-                    local cell = s.floor[cellKey(x, y, FINE_STEP)]
-                    if not (cell and cell.height) then cuts[#cuts + 1] = cut end
-                end
-                if #floors > 0 and building then
-                    for _, floor in ipairs(floors) do building.floors[#building.floors + 1] = floor end
-                    for _, cut in ipairs(cuts) do building.cuts[#building.cuts + 1] = cut end
-                elseif #floors > 0 then
-                    out[#out + 1] = suggestion("floor", middleOf(s.floor, group), { area = area, floors = floors, cuts = cuts })
-                end
-            end
+            return spread
         end
-    end)
+
+        return function()
+            for index, k in ipairs(start) do cells[k], edge[index] = bare[k], k end
+            return spread
+        end
+    end
+
+    return function()
+        while not stage do
+            at = at + 1
+            local start = groups[at]
+            if not start then return true end
+            if #start * FINE_STEP * FINE_STEP >= MIN_MISSING and not s.taken[start[1]] then stage = look(start) end
+        end
+        stage = stage()
+        return false
+    end
 end
 
 ---Fills the gaps one fine cell wide between blocked cells.
@@ -1567,6 +1661,19 @@ local STEPS = {
     -- A person keeps their width from everything solid, and the game a little more.
     { "floor edges", function() s.tight = within(s.solid, PERSON) end },
     { "floor walls", function() s.walled = within(s.solid, MISSING) end },
+    { "floor bare", function()
+        s.bare, s.missing = {}, {}
+        return inParts(s.floorList, 3000, function(part)
+            for _, cell in ipairs(part) do
+                local k = key(cell.i, cell.j)
+                if not cell.height and not cell.void and not s.tight[k] then
+                    s.bare[k] = cell
+                    if not s.walled[k] then s.missing[k] = cell end
+                end
+            end
+        end)
+    end },
+    { "floor groups", function() s.missingGroups = groupsOf(s.missing, false, STEP_LIMIT) end },
     { "floor outlines", function() return floorSuggestions(s.out, s.tight, s.walled) end },
     { "cut closed", function() s.closed = closed(s.marks) end },
     { "cut groups", function() s.groups = groupsOf(s.closed, true) end },
