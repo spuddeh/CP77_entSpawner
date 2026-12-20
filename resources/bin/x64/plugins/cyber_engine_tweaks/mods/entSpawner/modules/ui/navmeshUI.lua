@@ -381,7 +381,9 @@ local function drawCheck()
         ImGui.PushID(index)
         if problem.element then
             local label = problem.element.icon .. " " .. problem.element.name
-            if ImGui.Selectable(label .. "##navmeshCheckRow", problem.element.selected) then
+            -- It answers with the row's state, so only a change is a click.
+            local was = problem.element.selected == true
+            if ImGui.Selectable(label .. "##navmeshCheckRow", was) ~= was then
                 navmeshDocument.selectElements({ problem.element })
                 editor.spawnedUI.spawner.baseUI.selectTab("spawned")
             end
