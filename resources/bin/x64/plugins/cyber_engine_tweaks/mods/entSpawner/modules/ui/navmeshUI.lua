@@ -16,6 +16,7 @@ local navmeshSettingsUI = require("modules/ui/navmeshSettingsUI")
 local navmeshData = require("modules/utils/navmesh/navmeshData")
 local history = require("modules/utils/project/history")
 local input = require("modules/utils/core/input")
+local navmeshLog = require("modules/utils/navmesh/navmeshLog")
 
 -- Gives the editor its names for surfaces.
 require("modules/ui/navmeshPropertiesUI")
@@ -539,6 +540,7 @@ navmeshUI.jumps = require("modules/utils/navmesh/navmeshJumps")
 
 -- A build changes the live mesh, so the viewer reads it again.
 navmeshEditor.onBuilt = viewer.refresh
+navmeshLog.install(navmeshUI)
 
 function navmeshUI.draw()
     navmeshEditor.tabShown()
@@ -546,6 +548,7 @@ function navmeshUI.draw()
     input.updateContext("spawned")
     editor.spawnedUI.ensureCache()
 
+    navmeshLog.draw()
     drawTop()
     ImGui.Separator()
     ImGui.Spacing()
