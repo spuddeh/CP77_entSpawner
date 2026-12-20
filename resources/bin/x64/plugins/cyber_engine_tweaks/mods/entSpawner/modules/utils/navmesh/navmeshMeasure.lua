@@ -67,6 +67,8 @@ local ROOF, BUILDING_AREA, BUILDING_WALLS, BUILDING_SHARE, WALL = 6, 8, 1.5, 0.0
 local THING_AREA, THING_OPEN = 6, 0.4
 -- Two fine cells beside each other are on one surface when they differ less than this in height, metres.
 local ONE_SURFACE = 0.1
+-- How many fine cells each way a plane is laid through, and how far off in height (metres) is past an edge.
+local SMOOTH, EDGE = 4, 0.25
 
 -- New floor in a building that is smaller than this (square metres) is left out.
 local MIN_ROOM = 1.5
@@ -97,7 +99,7 @@ local MIN_HOLE = 1
 -- Fewer sides of fine cells than this are no outline.
 local MIN_SIDES = 14
 -- How far (in fine cells) a measured step may be off the straight side it belongs to.
-local FLOOR_STRAIGHT, CUT_STRAIGHT = 1.2, 1.5
+local FLOOR_STRAIGHT, CUT_STRAIGHT = 1.5, 1.5
 -- The same for the outline of a building, in cells.
 local UNDER_STRAIGHT = 1.2
 -- A person keeps this many fine cells from what is solid.
@@ -134,6 +136,8 @@ function navmeshMeasure.isRejected(item) return false end
 navmeshMeasure.timing = {}
 ---What the last scan measured of each roofed place with walls on navmesh, for checks from the console.
 navmeshMeasure.roofs = {}
+---Set to keep what the next scan measured in `navmeshMeasure.state`, for checks from the console.
+navmeshMeasure.keepState = false
 
 ---The first thing solid between two points. What can move and is at a vehicle or a person is not
 ---part of the place.
@@ -645,8 +649,9 @@ end
 
 ---Splits cells into groups that touch.
 ---@param diagonal boolean Cells that only touch at a corner count.
+---@param rise number? Cells that differ more than this in height, metres, do not touch.
 ---@return table[] groups Each a list of keys.
-local function groupsOf(cells, diagonal)
+local function groupsOf(cells, diagonal, rise)
     local seen, groups, order = {}, {}, {}
     for k in pairs(cells) do order[#order + 1] = k end
     table.sort(order)
@@ -662,7 +667,7 @@ local function groupsOf(cells, diagonal)
                 for di = -1, 1 do
                     for dj = -1, 1 do
                         local k = key(cell.i + di, cell.j + dj)
-                        if (diagonal or di == 0 or dj == 0) and cells[k] and not seen[k] then
+                        if (diagonal or di == 0 or dj == 0) and cells[k] and not seen[k] and (not rise or math.abs(cells[k].z - cell.z) <= rise) then
                             seen[k] = true
                             group[#group + 1] = k
                         end
@@ -1033,9 +1038,49 @@ local function testFloor(cell)
     if not hit then return end
     if hit.z > cell.z + s.minHeight then
         s.solid[key(cell.i, cell.j)] = true
-    elseif math.abs(hit.z - cell.z) > ONE_SURFACE and normal.z >= MIN_UP then
+    elseif normal.z >= MIN_UP then
         -- Its height is from a cell three times its size, which can be on the other side of an edge.
         cell.z, cell.nx, cell.ny, cell.nz = hit.z, normal.x, normal.y, normal.z
+    end
+end
+
+---Lays a plane through the floor round each cell, as `sz` and `sx`, `sy`: steps of stairs come out as one slope and rough
+---ground as even. What is further off in height than EDGE is past an edge, and is left out.
+---@param cells table[]
+local function smoothFloor(cells)
+    for _, cell in ipairs(cells) do
+        if not cell.void and not s.solid[key(cell.i, cell.j)] then
+            local n, sx, sy, sz, sxx, syy, sxy, sxz, syz = 0, 0, 0, 0, 0, 0, 0, 0, 0
+            for di = -SMOOTH, SMOOTH, 2 do
+                for dj = -SMOOTH, SMOOTH, 2 do
+                    local k = key(cell.i + di, cell.j + dj)
+                    local near = s.floor[k]
+                    if near and not near.void and not s.solid[k] and math.abs(near.z - cell.z) <= EDGE then
+                        local z = near.z - cell.z
+                        n, sx, sy, sz = n + 1, sx + di, sy + dj, sz + z
+                        sxx, syy, sxy, sxz, syz = sxx + di * di, syy + dj * dj, sxy + di * dj, sxz + di * z, syz + dj * z
+                    end
+                end
+            end
+            if n >= 6 then
+                local xx, yy, xy = sxx - sx * sx / n, syy - sy * sy / n, sxy - sx * sy / n
+                local xz, yz, det = sxz - sx * sz / n, syz - sy * sz / n, xx * yy - xy * xy
+                if det > 1 then
+                    local a, b = (xz * yy - yz * xy) / det, (yz * xx - xz * xy) / det
+                    cell.sz, cell.sx, cell.sy = cell.z + (sz - a * sx - b * sy) / n, a / FINE_STEP, b / FINE_STEP
+                end
+            end
+        end
+    end
+end
+
+---Puts those planes in place of what was measured.
+local function useSmooth()
+    for _, cell in ipairs(s.floorList) do
+        if cell.sz then
+            local length = math.sqrt(1 + cell.sx * cell.sx + cell.sy * cell.sy)
+            cell.z, cell.nx, cell.ny, cell.nz = cell.sz, -cell.sx / length, -cell.sy / length, 1 / length
+        end
     end
 end
 
@@ -1183,7 +1228,7 @@ local function floorSuggestions(out, tight, walled)
         end
     end
 
-    return inParts(groupsOf(missing, false), 1, function(part)
+    return inParts(groupsOf(missing, false, STEP_LIMIT), 1, function(part)
         local start = part[1]
         if #start * FINE_STEP * FINE_STEP >= MIN_MISSING and not s.taken[start[1]] then
             -- From what is missing, out to what is solid or to the navmesh.
@@ -1197,7 +1242,7 @@ local function floorSuggestions(out, tight, walled)
                 for _, k in ipairs(edge) do
                     for _, side in ipairs(SIDES) do
                         local nk = key(cells[k].i + side[1], cells[k].j + side[2])
-                        if bare[nk] and not cells[nk] and (reach >= 0 or buildingOf(bare[nk].i, bare[nk].j)) then
+                        if bare[nk] and not cells[nk] and math.abs(bare[nk].z - cells[k].z) <= STEP_LIMIT and (reach >= 0 or buildingOf(bare[nk].i, bare[nk].j)) then
                             cells[nk] = bare[nk]
                             ring[#ring + 1] = nk
                             -- Another missing part met on the way is part of this one.
@@ -1225,8 +1270,12 @@ local function floorSuggestions(out, tight, walled)
             local area = #group * FINE_STEP * FINE_STEP
             if area >= (building and MIN_ROOM or MIN_FLOOR) then
                 table.sort(group)
-                local made = outline.build(cells, {}, { step = FINE_STEP, originX = s.ox, originY = s.oy, sameFacing = 0.985, planeTolerance = 0.12,
-                    minArea = building and MIN_ROOM or 0.3, simplify = FLOOR_STRAIGHT, fit = true, linkSpacing = 3, twoWayHeight = 1 })
+                if navmeshMeasure.keepState then
+                    s.builds = s.builds or {}
+                    s.builds[#s.builds + 1] = cells
+                end
+                local made = outline.build(cells, {}, { step = FINE_STEP, originX = s.ox, originY = s.oy, sameFacing = 0.9, planeTolerance = 0.25,
+                    minArea = building and MIN_ROOM or 0.8, simplify = FLOOR_STRAIGHT, fit = true, linkSpacing = 3, twoWayHeight = 1 })
                 local floors, cuts = {}, {}
                 for _, floor in ipairs(made.floors) do
                     floors[#floors + 1] = { points = floor.points, surface = building and INDOORS or builder.surfaceAround(floor.points) }
@@ -1511,6 +1560,8 @@ local STEPS = {
         end)
     end },
     { "floor tops", function() return inParts(s.floorList, 20, function(part) for _, cell in ipairs(part) do testFloor(cell) end end) end },
+    { "floor smooth", function() return inParts(s.floorList, 300, smoothFloor) end },
+    { "floor smoothed", function() useSmooth() end },
     { "floor surfaces", findSurfaces },
     { "floor things", function() levelThings() end },
     -- A person keeps their width from everything solid, and the game a little more.
@@ -1593,6 +1644,7 @@ function navmeshMeasure.run(seconds)
             if not STEPS[s.at] then
                 local out = s.out
                 navmeshMeasure.timing.rays = s.rays
+                navmeshMeasure.state = navmeshMeasure.keepState and s or nil
                 s = nil
                 return out
             end

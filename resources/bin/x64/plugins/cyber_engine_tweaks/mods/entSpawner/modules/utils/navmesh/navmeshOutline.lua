@@ -34,8 +34,14 @@ local SIDES = {
     { di = -1, dj = 0, a = { 0, 1 }, b = { 0, 0 } }
 }
 
+-- Two cells beside each other that differ more than this in height, metres, are on two floors.
+local DROP = 0.5
+
 ---Height of a region's plane at a grid position.
 local function planeZ(region, gi, gj, step)
+    local fitted = region.fitted
+    if fitted then return fitted.z + fitted.a * (gi - fitted.i) + fitted.b * (gj - fitted.j) end
+
     local ref = region.ref
     return ref.z - (ref.nx * (gi - ref.i) + ref.ny * (gj - ref.j)) * step / ref.nz
 end
@@ -79,6 +85,27 @@ local function segment(cells, step, opts)
     end
 
     return label, regions
+end
+
+---Lays the plane of each region through all of its cells, in place of the one its first cell gave.
+local function fitPlanes(cells, label, regions)
+    local sums = {}
+    for k, id in pairs(label) do
+        local cell, s = cells[k], sums[id] or { n = 0, i = 0, j = 0, z = 0, ii = 0, jj = 0, ij = 0, iz = 0, jz = 0 }
+        sums[id] = s
+        s.n, s.i, s.j, s.z = s.n + 1, s.i + cell.i, s.j + cell.j, s.z + cell.z
+        s.ii, s.jj, s.ij = s.ii + cell.i * cell.i, s.jj + cell.j * cell.j, s.ij + cell.i * cell.j
+        s.iz, s.jz = s.iz + cell.i * cell.z, s.jz + cell.j * cell.z
+    end
+    for id, s in pairs(sums) do
+        local i, j, z = s.i / s.n, s.j / s.n, s.z / s.n
+        local ii, jj, ij = s.ii / s.n - i * i, s.jj / s.n - j * j, s.ij / s.n - i * j
+        local iz, jz, det = s.iz / s.n - i * z, s.jz / s.n - j * z, ii * jj - ij * ij
+        -- Too thin a strip has no slope across it to go by.
+        if det > 1 then
+            regions[id].fitted = { i = i, j = j, z = z, a = (iz * jj - jz * ij) / det, b = (jz * ii - iz * ij) / det }
+        end
+    end
 end
 
 ---Removes cells until no region touches itself only corner to corner, which would make its
@@ -165,7 +192,8 @@ local function absorbSmall(cells, label, regions, minCells)
             local cell = cells[k]
             local taken = nil
             for _, side in ipairs(SIDES) do
-                taken = taken or label[key(cell.i + side.di, cell.j + side.dj)]
+                local nk = key(cell.i + side.di, cell.j + side.dj)
+                if not taken and label[nk] and math.abs(cells[nk].z - cell.z) <= DROP then taken = label[nk] end
             end
             if taken then
                 label[k] = taken
@@ -610,6 +638,7 @@ function navmeshOutline.build(cells, ledges, opts)
     removePinches(cells, label)
     label, regions, result.dropped = relabel(cells, label, regions, minCells)
     if #regions == 0 then return result end
+    fitPlanes(cells, label, regions)
 
     local obstacleCells = labelObstacles(cells, label)
 
