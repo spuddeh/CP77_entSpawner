@@ -168,10 +168,10 @@ constexpr size_t kMostVertices = 8184;
 
 enum class Shape { Lines, Triangles, Text };
 
-// What is drawn over what: filled shapes, then hairlines, then thick lines. Each is drawn this share of
-// its distance nearer the camera, which hides bumps of the ground over it and keeps the three apart.
-enum class Layer { Fill, Hairline, Bar };
-constexpr float kPull[] = {0.015F, 0.023F, 0.027F};
+// What is drawn over what: filled shapes, then hairlines, then thick lines, then their cores. Each is drawn this share of
+// its distance nearer the camera, which hides bumps of the ground over it and keeps them apart.
+enum class Layer { Fill, Hairline, Bar, Core };
+constexpr float kPull[] = {0.015F, 0.023F, 0.027F, 0.029F};
 
 struct Item {
   uint64_t channel;
@@ -291,7 +291,7 @@ public:
     MakeSettings(settings);
     settings[kSettingsFlags] = static_cast<uint8_t>((m_throughWalls ? 1 : 0) | (m_clear ? 2 : 0));
     Geometry geometry;
-    geometry.mode = m_layer == Layer::Hairline ? 0 : 2;
+    geometry.mode = m_layer == Layer::Hairline || m_layer == Layer::Core ? 0 : 2;
     geometry.vertices = m_vertices.data();
     geometry.vertexCount = static_cast<uint32_t>(m_vertices.size());
     geometry.indices = m_indices.data();
@@ -370,8 +370,17 @@ void *Build(const std::vector<Item> &aItems, const std::unordered_map<uint64_t, 
     const uint16_t color[4] = {Linear(aItem.color.Red, gain), Linear(aItem.color.Green, gain), Linear(aItem.color.Blue, gain), Half(alpha)};
     const Layer layer = filled ? Layer::Fill : aItem.size > 0 ? Layer::Bar : Layer::Hairline;
     const bool clear = alpha < 0.999F;
-    const int key = static_cast<int>(layer) << 2 | (aThroughWalls ? 2 : 0) | (clear ? 1 : 0);
-    Batch &batch = batches.try_emplace(key, drawer, layer, aThroughWalls, clear, aPlaced).first->second;
+    const auto batchOf = [&](Layer aLayer) -> Batch & {
+      const int key = static_cast<int>(aLayer) << 2 | (aThroughWalls ? 2 : 0) | (clear ? 1 : 0);
+      return batches.try_emplace(key, drawer, aLayer, aThroughWalls, clear, aPlaced).first->second;
+    };
+    Batch &batch = batchOf(layer);
+    const auto addHairline = [&](Batch &aBatch, const RED4ext::Vector4 &aFrom, const RED4ext::Vector4 &aTo) {
+      const uint16_t base = aBatch.Room(2);
+      aBatch.Add(&aFrom.X, color);
+      aBatch.Add(&aTo.X, color);
+      aBatch.Index({0, 1}, base);
+    };
 
     if (filled) {
       for (size_t n = 0; n + 2 < aItem.points.size(); n += 3) {
@@ -389,11 +398,10 @@ void *Build(const std::vector<Item> &aItems, const std::unordered_map<uint64_t, 
         const uint16_t black[4] = {0, 0, 0, color[3]};
         AddBar(batch, aItem.points[n], aItem.points[n + 1], aItem.size * kEdge, black, true);
         AddBar(batch, aItem.points[n], aItem.points[n + 1], aItem.size, color, false);
+        // Far away a bar is thinner than a pixel and breaks up into dashes. A hairline is a pixel wide at any distance.
+        addHairline(batchOf(Layer::Core), aItem.points[n], aItem.points[n + 1]);
       } else {
-        const uint16_t base = batch.Room(2);
-        batch.Add(&aItem.points[n].X, color);
-        batch.Add(&aItem.points[n + 1].X, color);
-        batch.Index({0, 1}, base);
+        addHairline(batch, aItem.points[n], aItem.points[n + 1]);
       }
     }
   };
