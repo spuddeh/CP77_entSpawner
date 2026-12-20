@@ -88,26 +88,23 @@ end
 
 navmeshOutline.inOrder = inOrder
 
----Groups cells into regions that each lie on one plane.
+-- Cells looked at in one go.
+local PART = 12000
+
+---Groups cells into regions that each lie on one plane, some cells at a time.
+---@return fun(): boolean step Answers whether there is more to do.
 ---@return table<integer, integer> label Cell key to region index.
 ---@return table[] regions
 local function segment(cells, order, step, opts)
     local label, regions = {}, {}
     local facingLeast, tolerance = opts.sameFacing, opts.planeTolerance
+    local at, count = 1, #order
+    local queue, head, tail, id = {}, 1, 0, 0
+    local nx, ny, nz, si, sj, regionI, regionJ, regionZ
 
-    for _, start in ipairs(order) do
-        if not label[start] then
-            local ref = cells[start]
-            local nx, ny, nz = ref.nx, ref.ny, ref.nz
-            local si, sj = nx * step / nz, ny * step / nz
-            local regionI, regionJ, regionZ = ref.i, ref.j, ref.z
-            local region = { ref = ref, count = 0 }
-            regions[#regions + 1] = region
-            local id = #regions
-            local queue, head, tail = { start }, 1, 1
-            label[start] = id
-
-            while head <= tail do
+    return function()
+        for _ = 1, PART do
+            if head <= tail then
                 local k = queue[head]
                 head = head + 1
                 for side = 1, 4 do
@@ -122,12 +119,24 @@ local function segment(cells, order, step, opts)
                         end
                     end
                 end
-            end
-            region.count = tail
-        end
-    end
+            else
+                if id > 0 then regions[id].count = tail end
+                while at <= count and label[order[at]] do at = at + 1 end
+                local start = order[at]
+                if not start then return false end
 
-    return label, regions
+                local ref = cells[start]
+                nx, ny, nz = ref.nx, ref.ny, ref.nz
+                si, sj = nx * step / nz, ny * step / nz
+                regionI, regionJ, regionZ = ref.i, ref.j, ref.z
+                id = id + 1
+                regions[id] = { ref = ref, count = 0 }
+                queue[1], head, tail = start, 1, 1
+                label[start] = id
+            end
+        end
+        return true
+    end, label, regions
 end
 
 ---Lays the plane of each region through all of its cells, in place of the one its first cell gave.
@@ -250,7 +259,9 @@ local function absorbSmall(cells, order, label, regions, minCells)
 end
 
 ---Labels the unwalkable cells that floor surrounds, each joined group with its own negative
----number. Cells the outside reaches keep no label.
+---number, some cells at a time. Cells the outside reaches keep no label.
+---@return fun(): boolean step Answers whether there is more to do.
+---@return table<integer, table> obstacleCells
 local function labelObstacles(cells, order, label)
     local minI, maxI, minJ, maxJ = math.huge, -math.huge, math.huge, -math.huge
     for _, k in ipairs(order) do
@@ -266,42 +277,43 @@ local function labelObstacles(cells, order, label)
     for i = minI - 2, maxI + 2 do seen[key(i, minJ - 2)], seen[key(i, maxJ + 2)] = 0, 0 end
     for j = minJ - 2, maxJ + 2 do seen[key(minI - 2, j)], seen[key(maxI + 2, j)] = 0, 0 end
 
-    local queue = {}
-    local function flood(start, mark)
-        local head, tail = 1, 1
-        queue[1], seen[start] = start, mark
-        while head <= tail do
-            local k = queue[head]
-            head = head + 1
-            for side = 1, 4 do
-                local nk = k + BESIDE[side]
-                if not seen[nk] and not label[nk] then
-                    seen[nk] = mark
-                    tail = tail + 1
-                    queue[tail] = nk
-                end
-            end
-        end
-        return tail
-    end
-    flood(key(minI - 1, minJ - 1), 0)
-
     local out, obstacles = {}, 0
-    for i = minI, maxI do
-        local k = key(i, minJ)
-        for j = minJ, maxJ do
-            if not label[k] and not seen[k] then
-                obstacles = obstacles + 1
-                for index = 1, flood(k, -obstacles) do
-                    local inside = queue[index]
-                    out[inside] = { mark = -obstacles, i = math.floor(inside / SPAN) - SPAN / 2, j = inside % SPAN - SPAN / 2 }
-                end
-            end
-            k = k + 1
-        end
-    end
+    local first = key(minI - 1, minJ - 1)
+    local queue, head, tail, mark = { first }, 1, 1, 0
+    local i, j = minI, minJ
+    seen[first] = 0
 
-    return out, obstacles
+    -- From outside first, then from each cell that did not reach.
+    return function()
+        for _ = 1, PART do
+            if head <= tail then
+                local k = queue[head]
+                head = head + 1
+                if mark < 0 then out[k] = { mark = mark, i = math.floor(k / SPAN) - SPAN / 2, j = k % SPAN - SPAN / 2 } end
+                for side = 1, 4 do
+                    local nk = k + BESIDE[side]
+                    if not seen[nk] and not label[nk] then
+                        seen[nk] = mark
+                        tail = tail + 1
+                        queue[tail] = nk
+                    end
+                end
+            elseif i > maxI then
+                return false
+            else
+                local k = key(i, j)
+                if not label[k] and not seen[k] then
+                    obstacles = obstacles + 1
+                    mark = -obstacles
+                    queue[1], head, tail = k, 1, 1
+                    seen[k] = mark
+                end
+                j = j + 1
+                if j > maxJ then i, j = i + 1, minJ end
+            end
+        end
+        return true
+    end, out
 end
 
 ---Walks the outlines of a group of cells, the group on the left.
@@ -759,7 +771,8 @@ function navmeshOutline.start(cells, ledges, opts)
     local result = { floors = {}, cuts = {}, links = {}, dropped = 0 }
     local minCells = math.max(1, math.ceil(opts.minArea / (step * step)))
     local order, label, regions, obstacleCells
-    local stages, at = {}, 0
+    -- A stage that answers true is not done. `more` is what goes on with it.
+    local stages, at, more = {}, 1, nil
 
     local function labelOf(k)
         local id = label[k]
@@ -815,14 +828,18 @@ function navmeshOutline.start(cells, ledges, opts)
     end
 
     stages[1] = function() order = inOrder(cells) end
-    stages[2] = function() label, regions = segment(cells, order, step, opts) end
+    stages[2] = function()
+        if not more then more, label, regions = segment(cells, order, step, opts) end
+        return more()
+    end
     stages[3] = function() absorbSmall(cells, order, label, regions, minCells) end
     stages[4] = function() removePinches(order, label) end
     stages[5] = function() label, regions, result.dropped = relabel(order, label, regions, minCells) end
     stages[6] = function() fitPlanes(cells, label, regions) end
     stages[7] = function()
-        if #regions == 0 then return end
-        obstacleCells = labelObstacles(cells, order, label)
+        if #regions == 0 then return false end
+        if not more then more, obstacleCells = labelObstacles(cells, order, label) end
+        return more()
     end
     stages[8] = function()
         if #regions == 0 then return end
@@ -862,9 +879,9 @@ function navmeshOutline.start(cells, ledges, opts)
     end
 
     return function()
-        at = at + 1
-        stages[at]()
-        return at == #stages and at >= 8 and result or nil
+        if stages[at]() then return nil end
+        at, more = at + 1, nil
+        return at > #stages and at > 8 and result or nil
     end
 end
 
