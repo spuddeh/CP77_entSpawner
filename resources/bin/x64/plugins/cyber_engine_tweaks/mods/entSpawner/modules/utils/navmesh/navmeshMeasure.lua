@@ -32,6 +32,8 @@ local CLEAR_HEIGHTS = { 0.7, 1.5 }
 local HEAD_ROOM = 1.8
 -- The collision a person walks on and into.
 local COLLISION_GROUP = "PlayerBlocker"
+-- The collision that stands in the way: the same, and loose things such as carts and bins.
+local OBSTACLE_GROUP = "VehicleBlocker"
 -- How far (metres) from a vehicle or a person a thing that can move counts as part of it.
 local MOVER_REACH = { vehicle = 8, person = 1 }
 -- Vehicles drive on while the ground is measured, so where they are is looked up again this often, seconds.
@@ -188,10 +190,12 @@ navmeshMeasure.ignoreNavmesh = false
 
 ---The first thing solid between two points. What can move and is at a vehicle or a person is not
 ---part of the place.
-local function cast(x1, y1, z1, x2, y2, z2)
+---@param group string? What to look for, what a person walks on and into when left out.
+local function cast(x1, y1, z1, x2, y2, z2, group)
+    group = group or COLLISION_GROUP
     local from, to = Vector4.new(x1, y1, z1, 1), Vector4.new(x2, y2, z2, 1)
     s.rays = s.rays + 1
-    local ok, hit = s.queries:SyncRaycastByCollisionGroup(from, to, COLLISION_GROUP, false, false)
+    local ok, hit = s.queries:SyncRaycastByCollisionGroup(from, to, group, false, false)
     if not ok then return nil, nil end
 
     local position = hit.position
@@ -199,7 +203,7 @@ local function cast(x1, y1, z1, x2, y2, z2)
         local dx, dy = position.x - mover.x, position.y - mover.y
         if dx * dx + dy * dy <= mover.reach * mover.reach and math.abs(position.z - mover.z) < 4 then
             s.rays = s.rays + 1
-            ok, hit = s.queries:SyncRaycastByCollisionGroup(from, to, COLLISION_GROUP, true, false)
+            ok, hit = s.queries:SyncRaycastByCollisionGroup(from, to, group, true, false)
             if not ok then return nil, nil end
             position = hit.position
             break
@@ -325,7 +329,7 @@ local function sweep(map, step, heights, onHit)
                 local x, y = way == 1 and run.x1 or run.x2, way == 1 and run.y1 or run.y2
                 local ex, ey = way == 1 and run.x2 or run.x1, way == 1 and run.y2 or run.y1
                 while (ex - x) * dx + (ey - y) * dy > 0.001 do
-                    local hit = cast(x, y, z, ex, ey, z)
+                    local hit = cast(x, y, z, ex, ey, z, OBSTACLE_GROUP)
                     if not hit then break end
                     met = true
                     onHit(hit.x, hit.y, dx, dy, run.row, run.base, index, way)
@@ -1002,7 +1006,7 @@ local function testFine(cell)
     local x, y = s.ox + cell.i * FINE_STEP, s.oy + cell.j * FINE_STEP
     local k = key(cell.i, cell.j)
     if s.marks[k] or cell.crouch then return end
-    local hit = cast(x, y, cell.z + NAV_TOP, x, y, cell.base + s.lowPart)
+    local hit = cast(x, y, cell.z + NAV_TOP, x, y, cell.base + s.lowPart, OBSTACLE_GROUP)
     if hit then (hit.z > cell.base + s.minHeight and s.marks or s.lows)[k] = cell end
 end
 
