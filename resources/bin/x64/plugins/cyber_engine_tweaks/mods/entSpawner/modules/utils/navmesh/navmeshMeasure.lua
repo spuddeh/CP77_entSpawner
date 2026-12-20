@@ -65,7 +65,8 @@ local SAME_FLOOR = 0.3
 -- A building whose navmesh is to be replaced: one piece of ground under roofs up to ROOF (metres) over it. BUILDING_AREA of it is
 -- open floor, which a container has none of. BUILDING_WALLS of the navmesh there is under walls (square metres), and at least
 -- BUILDING_SHARE of it: the game's own navmesh goes round the walls of its buildings. A wall is as high as WALL (metres).
-local ROOF, BUILDING_AREA, BUILDING_WALLS, BUILDING_SHARE, WALL = 6, 8, 1.5, 0.05, 2.2
+-- BUILDING_NAVMESH of the ground there has navmesh: what stands where the game had a thing of its own is the game's.
+local ROOF, BUILDING_AREA, BUILDING_WALLS, BUILDING_SHARE, WALL, BUILDING_NAVMESH = 6, 8, 1.5, 0.05, 2.2, 0.5
 -- A thing low enough to be ignored gets no floor of its own when it is smaller than THING_AREA (square metres), nothing beside it is
 -- higher, and floor lies along at least THING_OPEN of its sides. A step of stairs has the next one beside it.
 local THING_AREA, THING_OPEN = 6, 0.4
@@ -735,6 +736,7 @@ end
 ---@param rise number?
 ---@return fun(): boolean step Answers true when they are all in one.
 ---@return table[] groups Each a list of keys.
+---@return table<integer, integer> groupOf The group each cell is in.
 local function groupsInParts(cells, diagonal, rise)
     local seen, groups = {}, {}
     local offsets = diagonal and ROUND_KEYS or SIDE_KEYS
@@ -756,7 +758,7 @@ local function groupsInParts(cells, diagonal, rise)
                     if not seen[k] then
                         local cell = cells[k]
                         if cell and (not rise or math.abs(cell.z - z) <= rise) then
-                            seen[k] = true
+                            seen[k] = #groups
                             tail = tail + 1
                             group[tail] = k
                         end
@@ -768,13 +770,13 @@ local function groupsInParts(cells, diagonal, rise)
                 at = at + 1
                 if not seen[first] then
                     group, head, tail = { first }, 1, 1
-                    seen[first] = true
                     groups[#groups + 1] = group
+                    seen[first] = #groups
                 end
             end
         end
         return false
-    end, groups
+    end, groups, seen
 end
 
 ---Splits cells into groups that touch.
@@ -890,6 +892,7 @@ local function findBuildings()
             open = open + (s.ground[k] and not s.blocked[k] and 1 or 0)
         end
         local isBuilding = open * STEP * STEP >= BUILDING_AREA and walls >= BUILDING_SHARE * onNav and walls * STEP * STEP >= BUILDING_WALLS
+            and onNav >= BUILDING_NAVMESH * #group
         if walls > 0 then
             local middle = s.roofed[group[1]]
             table.insert(navmeshMeasure.roofs, { x = s.ox + middle.i * STEP, y = s.oy + middle.j * STEP, area = #group * STEP * STEP, navmesh = onNav * STEP * STEP,
@@ -1358,8 +1361,8 @@ end
 ---@param walled table<integer, boolean> Those the game leaves along its walls.
 ---@return fun(): boolean step Answers true when all of it is looked at.
 local function floorSuggestions(out, tight, walled)
-    local bare, missing = s.bare, s.missing
-    local groups, at, stage = s.missingGroups, 0, nil
+    local bare = s.bare
+    local groups, groupOf, at, stage = s.missingGroups, s.missingGroupOf, 0, nil
 
     ---Looks at one place that wants floor, a stage at a time.
     ---@param start integer[]
@@ -1432,6 +1435,7 @@ local function floorSuggestions(out, tight, walled)
             for _ = 1, RINGS do
                 if not edge[1] then return overlap end
                 local ring = {}
+                local met = {}
                 reach = reach - 1
                 for _, k in ipairs(edge) do
                     local z = cells[k].z
@@ -1442,8 +1446,21 @@ local function floorSuggestions(out, tight, walled)
                         if near and not cells[nk] and math.abs(near.z - z) <= STEP_LIMIT and (reach >= 0 or buildingOf(near.i, near.j)) then
                             cells[nk] = near
                             ring[#ring + 1] = nk
-                            -- Another missing part met on the way is part of this one.
-                            if missing[nk] then s.taken[nk] = true end
+                            local other = groupOf[nk]
+                            if other and not s.taken[other] then
+                                s.taken[other] = true
+                                met[#met + 1] = other
+                            end
+                        end
+                    end
+                end
+                -- Another missing part met on the way is part of this one, all of it.
+                for _, other in ipairs(met) do
+                    reach = MISSING_REACH
+                    for _, k in ipairs(groups[other]) do
+                        if not cells[k] then
+                            cells[k] = bare[k]
+                            ring[#ring + 1] = k
                         end
                     end
                 end
@@ -1463,7 +1480,10 @@ local function floorSuggestions(out, tight, walled)
             at = at + 1
             local start = groups[at]
             if not start then return true end
-            if #start * FINE_STEP * FINE_STEP >= MIN_MISSING and not s.taken[start[1]] then stage = look(start) end
+            if #start * FINE_STEP * FINE_STEP >= MIN_MISSING and not s.taken[at] then
+                s.taken[at] = true
+                stage = look(start)
+            end
         end
         stage = stage()
         return false
@@ -1763,7 +1783,7 @@ local STEPS = {
     end },
     { "floor groups", function()
         local step
-        step, s.missingGroups = groupsInParts(s.missing, false, STEP_LIMIT)
+        step, s.missingGroups, s.missingGroupOf = groupsInParts(s.missing, false, STEP_LIMIT)
         return step
     end },
     { "floor outlines", function() return floorSuggestions(s.out, s.tight, s.walled) end },
