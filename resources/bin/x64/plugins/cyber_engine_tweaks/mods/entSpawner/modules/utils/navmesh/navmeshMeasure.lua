@@ -190,12 +190,16 @@ navmeshMeasure.ignoreNavmesh = false
 
 ---The first thing solid between two points. What can move and is at a vehicle or a person is not
 ---part of the place.
+---@return Vector4? position
+---@return table? hit What the ray met, with its `normal`.
 ---@param group string? What to look for, what a person walks on and into when left out.
 local function cast(x1, y1, z1, x2, y2, z2, group)
     group = group or COLLISION_GROUP
-    local from, to = Vector4.new(x1, y1, z1, 1), Vector4.new(x2, y2, z2, 1)
+    local from, to, queries, raycast = s.rayFrom, s.rayTo, s.queries, s.raycast
+    from.x, from.y, from.z = x1, y1, z1
+    to.x, to.y, to.z = x2, y2, z2
     s.rays = s.rays + 1
-    local ok, hit = s.queries:SyncRaycastByCollisionGroup(from, to, group, false, false)
+    local ok, hit = raycast(queries, from, to, group, false, false)
     if not ok then return nil, nil end
 
     local position = hit.position
@@ -203,13 +207,13 @@ local function cast(x1, y1, z1, x2, y2, z2, group)
         local dx, dy = position.x - mover.x, position.y - mover.y
         if dx * dx + dy * dy <= mover.reach * mover.reach and math.abs(position.z - mover.z) < 4 then
             s.rays = s.rays + 1
-            ok, hit = s.queries:SyncRaycastByCollisionGroup(from, to, group, true, false)
+            ok, hit = raycast(queries, from, to, group, true, false)
             if not ok then return nil, nil end
             position = hit.position
             break
         end
     end
-    return position, hit.normal
+    return position, hit
 end
 
 ---The vehicles and people near the player.
@@ -369,8 +373,10 @@ end
 ---Ground a person could stand on at a cell, looked for round a height.
 local function groundAt(i, j, z, below)
     local x, y = s.ox + i * STEP, s.oy + j * STEP
-    local position, normal = cast(x, y, z + HEAD_ROOM - 0.1, x, y, z - below)
-    if not position or normal.z < MIN_UP then return nil end
+    local position, hit = cast(x, y, z + HEAD_ROOM - 0.1, x, y, z - below)
+    if not position then return nil end
+    local normal = hit.normal
+    if normal.z < MIN_UP then return nil end
     return { i = i, j = j, z = position.z, base = position.z, nx = normal.x, ny = normal.y, nz = normal.z }
 end
 
@@ -1130,16 +1136,35 @@ local function listFloor(cells)
     end
 end
 
+---The cells over a drop, without the ones at its edge. A gap in the floor of up to two cells is no drop.
+local function wideDrops()
+    local drops, floor = {}, s.floor
+    for _, cell in ipairs(s.floorList) do
+        if cell.void then
+            local k, all = key(cell.i, cell.j), true
+            for _, offset in ipairs(SIDE_KEYS) do
+                local near = floor[k + offset]
+                all = all and near ~= nil and near.void
+            end
+            if all then drops[k] = cell end
+        end
+    end
+    return drops
+end
+
 local function testFloor(cell)
     local x, y = s.ox + cell.i * FINE_STEP, s.oy + cell.j * FINE_STEP
-    local hit, normal = cast(x, y, cell.z + HEAD_ROOM - 0.1, x, y, cell.z - STEP_LIMIT)
+    local hit, ray = cast(x, y, cell.z + HEAD_ROOM - 0.1, x, y, cell.z - STEP_LIMIT)
     -- Over a drop, or inside something with no way in, there is no ground.
     cell.void = hit == nil
     if not hit then return end
     if hit.z > cell.z + s.minHeight then
         s.solid[key(cell.i, cell.j)] = true
         cell.topped = true
-    elseif normal.z >= MIN_UP then
+        return
+    end
+    local normal = ray.normal
+    if normal.z >= MIN_UP then
         -- Its height is from a cell three times its size, which can be on the other side of an edge.
         cell.z, cell.nx, cell.ny, cell.nz = hit.z, normal.x, normal.y, normal.z
     end
@@ -1720,6 +1745,9 @@ local STEPS = {
     { "floor things", function() levelThings() end },
     -- A person keeps their width from everything solid, and the game a little more.
     { "floor edges", function() s.tight = within(s.solid, PERSON) end },
+    { "floor drops", function()
+        for k in pairs(within(wideDrops(), PERSON + 1)) do s.tight[k] = true end
+    end },
     { "floor walls", function() s.walled = within(s.solid, MISSING) end },
     { "floor bare", function()
         s.bare, s.missing = {}, {}
@@ -1777,6 +1805,7 @@ function navmeshMeasure.start(position, reach, minHeight)
         ground = {}, groundQueue = {}, groundHead = 1, walls = {}, cells = {}, doors = {},
         nav = {}, navList = {}, grownFrom = 1, blocked = {}, hulls = {}, fine = {}, fineList = {}, marks = {}, lows = {},
         floor = {}, floorList = {}, solid = {}, taken = {}, out = {}, sheets = {} }
+    s.raycast, s.rayFrom, s.rayTo = s.queries.SyncRaycastByCollisionGroup, Vector4.new(0, 0, 0, 1), Vector4.new(0, 0, 0, 1)
     s.built = { items = {}, sheets = s.sheets, lost = 0 }
     s.elements = loadedElements()
     s.minHeight = math.max(minHeight, LEAST_HEIGHT)
