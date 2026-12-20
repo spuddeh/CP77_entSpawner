@@ -625,7 +625,12 @@ function navmeshLog.install(ui)
         after = function(took, navmesh, problems)
             local sizes = {}
             for _, tile in ipairs(navmesh and navmesh.tiles or {}) do sizes[#sizes + 1] = #(tile.bytes or "") end
-            return string.format("%.0f ms %s", took * 1000, write({ made = navmesh ~= nil, tiles = sizes, problems = problems }))
+            local edited = {}
+            for _, tile in ipairs(navmesh and navmesh.gameTiles or {}) do
+                edited[#edited + 1] = { x = tile.x, y = tile.y, agent = tile.agent, resource = tile.resource, sector = tile.sector, row = tile.row,
+                    expectedNodes = tile.expectedNodes, removed = #tile.removedIds, size = #(tile.bytes or "") }
+            end
+            return string.format("%.0f ms %s", took * 1000, write({ made = navmesh ~= nil, tiles = sizes, gameTiles = edited, linkData = navmesh and navmesh.linkData, problems = problems }))
         end
     })
     wrap(ui.check, "run", "check", { after = function(took)
