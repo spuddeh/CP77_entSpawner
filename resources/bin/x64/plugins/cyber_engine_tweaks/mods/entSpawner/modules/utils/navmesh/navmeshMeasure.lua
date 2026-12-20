@@ -33,11 +33,13 @@ local HEAD_ROOM = 1.8
 -- The collision a person walks on and into.
 local COLLISION_GROUP = "PlayerBlocker"
 -- How far (metres) from a vehicle or a person a thing that can move counts as part of it.
-local MOVER_REACH = { vehicle = 4, person = 1 }
+local MOVER_REACH = { vehicle = 8, person = 1 }
+-- Vehicles drive on while the ground is measured, so where they are is looked up again this often, seconds.
+local MOVERS_AGAIN = 0.25
 
--- What stands on the navmesh is looked for up to this far over it, and at these heights over the
+-- What stands on the navmesh is looked for up to this far over it, and at this height over the
 -- floor besides the lowest that counts, metres.
-local NAV_TOP, NAV_HEIGHTS = 1.5, { 0.85, 1.2 }
+local NAV_TOP, NAV_HEIGHT = 1.5, 1.2
 -- Navmesh lies up to this far (metres) above the floor under it.
 local NAV_LIFT = 0.8
 -- Two neighbouring cells of one navmesh differ in height by less than this, metres.
@@ -77,6 +79,8 @@ local INTO_WALLS = 4
 -- A ray along a row of cells goes on while the floor rises or falls less than this from its start
 -- (metres), for at most this many cells. After a hit it goes on from this far past it.
 local SWEEP_RISE, SWEEP_CELLS, SWEEP_SKIP = 0.1, 80, 0.04
+-- The rays for this many cells are listed in one go.
+local SWEEP_PART = 3000
 -- What a ray hits is taken to be this far (metres) past the hit.
 local INTO = 0.03
 
@@ -92,7 +96,7 @@ local LEAST_HEIGHT = 0.05
 -- How far (in fine cells) past the navmesh's edge a thing is followed.
 local NAV_EDGE = 3
 -- Less navmesh than this (square metres) under a thing is not worth a cut-out.
-local MIN_CUT = 0.15
+local MIN_CUT = 0.25
 -- A hole this big (square metres) in what is cut out is a place to stand, and is left.
 local MIN_HOLE = 1
 -- Fewer sides of fine cells than this are no outline.
@@ -112,7 +116,7 @@ local MISSING = 6
 -- From there floor is put as far as this many fine cells towards what is solid.
 local MISSING_REACH = 5
 -- The least of both, square metres.
-local MIN_MISSING, MIN_FLOOR = 0.2, 0.6
+local MIN_MISSING, MIN_FLOOR = 0.2, 1.5
 -- New floor reaches this many fine cells over the navmesh beside it. What is on the navmesh is left
 -- out when it is built, and more than its outline can be off by leaves no slit between the two.
 local FLOOR_OVERLAP = 2
@@ -135,6 +139,8 @@ for di = -1, 1 do
         ROUND_KEYS[#ROUND_KEYS + 1] = offset
     end
 end
+-- Cells put in groups in one go.
+local GROUP_PART = 6000
 -- The same for every cell within so many cells, by how many.
 local DISC_KEYS = {}
 
@@ -267,17 +273,24 @@ end
 ---@return fun(): boolean step Answers true when every ray is cast.
 local function sweep(map, step, heights, onHit)
     local runs = {}
-    for axis = 1, 2 do
+    ---Lists the rays along the rows some cells are the start of.
+    ---@param starts table[]
+    ---@param axis integer
+    local function listRuns(starts, axis)
         local di, dj = axis == 1 and 1 or 0, axis == 1 and 0 or 1
-        for _, start in pairs(map) do
-            if not map[key(start.i - di, start.j - dj)] then
+        local onward = key(di, dj) - key(0, 0)
+        for _, start in ipairs(starts) do
+            local at = key(start.i, start.j)
+            if not map[at - onward] then
                 local first = start
                 while first do
                     local last, count = first, 1
-                    local following = map[key(last.i + di, last.j + dj)]
+                    at = at + onward
+                    local following = map[at]
                     while following and count < SWEEP_CELLS and math.abs(following.base - first.base) <= SWEEP_RISE do
                         last, count = following, count + 1
-                        following = map[key(last.i + di, last.j + dj)]
+                        at = at + onward
+                        following = map[at]
                     end
                     runs[#runs + 1] = { di = di, dj = dj, row = axis == 1 and first.j or first.i, base = (first.base + last.base) / 2,
                         x1 = s.ox + (first.i - di / 2) * step, y1 = s.oy + (first.j - dj / 2) * step,
@@ -288,21 +301,34 @@ local function sweep(map, step, heights, onHit)
         end
     end
 
+    local cells = listOf(map)
+    local listing = inParts(cells, SWEEP_PART, function(part)
+        listRuns(part, 1)
+        listRuns(part, 2)
+    end)
     local at = 1
     return function()
+        if listing then
+            if listing() then listing = nil end
+            return false
+        end
         local run = runs[at]
         if not run then return true end
         at = at + 1
-        for _, height in ipairs(heights) do
+        for index, height in ipairs(heights) do
             local z = run.base + height
+            local met = false
+            -- A ray that met nothing on its way there has nothing to meet on its way back.
             for way = 1, -1, -2 do
+                if way == -1 and not met then break end
                 local dx, dy = run.di * way, run.dj * way
                 local x, y = way == 1 and run.x1 or run.x2, way == 1 and run.y1 or run.y2
                 local ex, ey = way == 1 and run.x2 or run.x1, way == 1 and run.y2 or run.y1
                 while (ex - x) * dx + (ey - y) * dy > 0.001 do
                     local hit = cast(x, y, z, ex, ey, z)
                     if not hit then break end
-                    onHit(hit.x, hit.y, dx, dy, run.row, run.base)
+                    met = true
+                    onHit(hit.x, hit.y, dx, dy, run.row, run.base, index, way)
                     -- A ray that starts in something stops where it starts.
                     x = math.max(hit.x * dx, x * dx) * dx + SWEEP_SKIP * dx
                     y = math.max(hit.y * dy, y * dy) * dy + SWEEP_SKIP * dy
@@ -331,7 +357,7 @@ end
 ---The heights over the floor at which something counts.
 local function wayHeights()
     local low = s.minHeight + 0.03
-    return { low, math.max(low, NAV_HEIGHTS[1]), math.max(low, NAV_HEIGHTS[2]) }
+    return { low, math.max(low, NAV_HEIGHT) }
 end
 
 -- Ground -------------------------------------------------------------------------------------------
@@ -693,20 +719,25 @@ local function hullCells(run)
     end
 end
 
----Splits cells into groups that touch.
----@param diagonal boolean Cells that only touch at a corner count.
----@param rise number? Cells that differ more than this in height, metres, do not touch.
+---Splits cells into groups that touch, some cells at a time.
+---@param cells table<integer, table>
+---@param diagonal boolean
+---@param rise number?
+---@return fun(): boolean step Answers true when they are all in one.
 ---@return table[] groups Each a list of keys.
-local function groupsOf(cells, diagonal, rise)
+local function groupsInParts(cells, diagonal, rise)
     local seen, groups = {}, {}
     local offsets = diagonal and ROUND_KEYS or SIDE_KEYS
     local count = #offsets
+    local order, at, group, head, tail
 
-    for _, first in ipairs(outline.inOrder(cells)) do
-        if not seen[first] then
-            local group, head, tail = { first }, 1, 1
-            seen[first] = true
-            while head <= tail do
+    return function()
+        if not order then
+            order, at = outline.inOrder(cells), 1
+            return order[1] == nil
+        end
+        for _ = 1, GROUP_PART do
+            if group and head <= tail then
                 local from = group[head]
                 local z = cells[from].z
                 head = head + 1
@@ -721,11 +752,28 @@ local function groupsOf(cells, diagonal, rise)
                         end
                     end
                 end
+            else
+                local first = order[at]
+                if not first then return true end
+                at = at + 1
+                if not seen[first] then
+                    group, head, tail = { first }, 1, 1
+                    seen[first] = true
+                    groups[#groups + 1] = group
+                end
             end
-            groups[#groups + 1] = group
         end
-    end
+        return false
+    end, groups
+end
 
+---Splits cells into groups that touch.
+---@param diagonal boolean Cells that only touch at a corner count.
+---@param rise number? Cells that differ more than this in height, metres, do not touch.
+---@return table[] groups Each a list of keys.
+local function groupsOf(cells, diagonal, rise)
+    local step, groups = groupsInParts(cells, diagonal, rise)
+    while not step() do end
     return groups
 end
 
@@ -1086,6 +1134,7 @@ local function testFloor(cell)
     if not hit then return end
     if hit.z > cell.z + s.minHeight then
         s.solid[key(cell.i, cell.j)] = true
+        cell.topped = true
     elseif normal.z >= MIN_UP then
         -- Its height is from a cell three times its size, which can be on the other side of an edge.
         cell.z, cell.nx, cell.ny, cell.nz = hit.z, normal.x, normal.y, normal.z
@@ -1331,7 +1380,7 @@ local function floorSuggestions(out, tight, walled)
             area = #group * FINE_STEP * FINE_STEP
             if area < (building and MIN_ROOM or MIN_FLOOR) then return nil end
 
-            outlineStep = outline.start(cells, {}, { step = FINE_STEP, originX = s.ox, originY = s.oy, sameFacing = 0.9, planeTolerance = 0.25,
+            outlineStep = outline.start(cells, {}, { step = FINE_STEP, originX = s.ox, originY = s.oy, sameFacing = 0.9, planeTolerance = 0.3,
                 minArea = building and MIN_ROOM or 0.8, simplify = FLOOR_STRAIGHT, fit = true, linkSpacing = 3, twoWayHeight = 1 })
             return lay
         end
@@ -1649,8 +1698,15 @@ local STEPS = {
         end)
     end },
     { "floor rays", function()
-        return sweep(s.floor, FINE_STEP, wayHeights(), function(x, y, dx, dy)
-            s.solid[cellKey(x + dx * INTO, y + dy * INTO, FINE_STEP)] = true
+        s.by = {}
+        return sweep(s.floor, FINE_STEP, wayHeights(), function(x, y, dx, dy, _, _, index, way)
+            local k = cellKey(x + dx * INTO, y + dy * INTO, FINE_STEP)
+            s.solid[k] = true
+            if navmeshMeasure.keepState then
+                local bit = 2 ^ ((index - 1) * 2 + (way == 1 and 0 or 1))
+                local was = s.by[k] or 0
+                if math.floor(was / bit) % 2 == 0 then s.by[k] = was + bit end
+            end
         end)
     end },
     { "floor tops", function() return inParts(s.floorList, 20, function(part) for _, cell in ipairs(part) do testFloor(cell) end end) end },
@@ -1673,10 +1729,18 @@ local STEPS = {
             end
         end)
     end },
-    { "floor groups", function() s.missingGroups = groupsOf(s.missing, false, STEP_LIMIT) end },
+    { "floor groups", function()
+        local step
+        step, s.missingGroups = groupsInParts(s.missing, false, STEP_LIMIT)
+        return step
+    end },
     { "floor outlines", function() return floorSuggestions(s.out, s.tight, s.walled) end },
     { "cut closed", function() s.closed = closed(s.marks) end },
-    { "cut groups", function() s.groups = groupsOf(s.closed, true) end },
+    { "cut groups", function()
+        local step
+        step, s.groups = groupsInParts(s.closed, true)
+        return step
+    end },
     { "cut outlines", function() return inParts(s.groups, 1, function(part) cutSuggestion(s.out, s.closed, part[1]) end) end },
     { "doors", function() doorSuggestions(s.out) end },
     { "replace", function() buildingSuggestions(s.out) end },
@@ -1715,7 +1779,7 @@ function navmeshMeasure.start(position, reach, minHeight)
     s.lowPart = math.min(LOW_PART, s.minHeight)
     navmeshMeasure.timing = {}
 
-    s.movers = moversAround(reach + 10)
+    s.movers, s.moversAt = moversAround(reach + 10), os.clock()
     for _, entity in ipairs(doors.around(reach + 2)) do
         local door = doors.layout(entity)
         if (door.x - position.x) ^ 2 + (door.y - position.y) ^ 2 <= reach * reach and math.abs(door.z - position.z) <= 4 then
@@ -1745,6 +1809,7 @@ end
 ---@return navmeshSuggestion[]? suggestions What was found, once it is all done.
 function navmeshMeasure.run(seconds)
     local started = os.clock()
+    if started - s.moversAt > MOVERS_AGAIN then s.movers, s.moversAt = moversAround(s.reach + 10), started end
     while true do
         if not s.step then
             s.at = s.at + 1

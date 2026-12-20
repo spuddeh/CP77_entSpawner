@@ -818,15 +818,13 @@ function navmeshOutline.start(cells, ledges, opts)
     stages[2] = function() label, regions = segment(cells, order, step, opts) end
     stages[3] = function() absorbSmall(cells, order, label, regions, minCells) end
     stages[4] = function() removePinches(order, label) end
-    stages[5] = function()
-        label, regions, result.dropped = relabel(order, label, regions, minCells)
-        fitPlanes(cells, label, regions)
-    end
-    stages[6] = function()
+    stages[5] = function() label, regions, result.dropped = relabel(order, label, regions, minCells) end
+    stages[6] = function() fitPlanes(cells, label, regions) end
+    stages[7] = function()
         if #regions == 0 then return end
         obstacleCells = labelObstacles(cells, order, label)
     end
-    stages[7] = function()
+    stages[8] = function()
         if #regions == 0 then return end
 
         -- Floors: the outer outline of each region. A region inside another is listed first, and the
@@ -866,7 +864,7 @@ function navmeshOutline.start(cells, ledges, opts)
     return function()
         at = at + 1
         stages[at]()
-        return at == #stages and at >= 7 and result or nil
+        return at == #stages and at >= 8 and result or nil
     end
 end
 
