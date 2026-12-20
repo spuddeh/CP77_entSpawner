@@ -8,6 +8,7 @@ local navmeshBuilder = require("modules/utils/navmesh/navmeshBuilder")
 local scan = require("modules/utils/navmesh/navmeshScan")
 local objects = require("modules/utils/navmesh/navmeshObjects")
 local check = require("modules/utils/navmesh/navmeshCheck")
+local locate = require("modules/utils/navmesh/navmeshLocate")
 local navmeshElement = require("modules/classes/editor/navmeshElement")
 local colors = require("modules/utils/navmesh/navmeshColors")
 local walkTest = require("modules/utils/navmesh/navmeshWalkTest")
@@ -379,7 +380,14 @@ local function drawCheck()
 
     for index, problem in ipairs(check.problems) do
         ImGui.PushID(index)
+        if problem.element or problem.spots[1] then
+            if ImGui.Button(IconGlyphs.RunFast .. "##navmeshCheckGo") then locate.goToProblem(problem) end
+            style.wrappedTooltip(editor.isCameraTeleportTarget() and "Take the camera to it." or "Teleport to it.")
+            if ImGui.IsItemHovered() then check.hovered = index end
+        end
         if problem.element then
+            ImGui.SameLine()
+            ImGui.AlignTextToFramePadding()
             local label = problem.element.icon .. " " .. problem.element.name
             -- It answers with the row's state, so only a change is a click.
             local was = problem.element.selected == true
