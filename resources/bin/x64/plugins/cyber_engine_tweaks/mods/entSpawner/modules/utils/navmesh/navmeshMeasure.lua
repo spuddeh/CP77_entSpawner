@@ -66,7 +66,7 @@ local SAME_FLOOR = 0.3
 -- open floor, which a container has none of. BUILDING_WALLS of the navmesh there is under walls (square metres), and at least
 -- BUILDING_SHARE of it: the game's own navmesh goes round the walls of its buildings. A wall is as high as WALL (metres).
 -- BUILDING_NAVMESH of the ground there has navmesh: what stands where the game had a thing of its own is the game's.
-local ROOF, BUILDING_AREA, BUILDING_WALLS, BUILDING_SHARE, WALL, BUILDING_NAVMESH = 6, 8, 1.5, 0.05, 2.2, 0.5
+local ROOF, BUILDING_AREA, BUILDING_WALLS, BUILDING_SHARE, WALL, BUILDING_NAVMESH = 6, 8, 1.5, 0.05, 2.2, 0.7
 -- A thing low enough to be ignored gets no floor of its own when it is smaller than THING_AREA (square metres), nothing beside it is
 -- higher, and floor lies along at least THING_OPEN of its sides. A step of stairs has the next one beside it.
 local THING_AREA, THING_OPEN = 6, 0.4
