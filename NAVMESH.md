@@ -1,0 +1,115 @@
+# Navmesh rules for World Builder
+
+Navmesh is the floor NPCs know they can walk on. This page explains how it works, then gives the rules for making your own with World Builder's navmesh tools.
+
+## Short version
+
+1. Finish the build and its collision first, then do the navmesh.
+2. Cover the floor NPCs should use, and cut out what stands on it.
+3. Join every piece to the rest, by touching it or with a link.
+4. Use the Door, Stairs, Ladder, Climb and Vault tools for those things.
+5. Run Check, then Test walk, before you export.
+
+## How navmesh works
+
+**It is a map, not a surface.** Navmesh is an invisible layer that tells NPCs where they can walk. An NPC uses it to plan a route, then follows the route. It does not hold anyone up. That is collision's job, and an NPC needs both.
+
+**V does not need it.** V can walk on anything with collision. A place that works when you walk through it can still be closed to every NPC.
+
+**The game's navmesh is fixed.** It was made for the city as CDPR built it, and placing or removing objects does not change it:
+
+- Build a new floor, and NPCs do not know it is there.
+- Put a wall or a vending machine on the navmesh, and NPCs still try to walk through it.
+- Remove a wall, and the gap in the navmesh where it stood is still there.
+
+**It is made of three things:**
+
+- **Floor**: flat or sloped areas NPCs can walk on.
+- **Holes**: places with no floor, where walls and furniture stand.
+- **Links**: connections that carry NPCs where floor cannot, such as through a door, up a ladder or over a barrier.
+
+**Pieces that do not join are islands.** An NPC can reach anywhere on its own island, and nowhere on another one. A room with perfect floor and no way in is an island. This is the most common reason an NPC will not go somewhere.
+
+## Rules for floor
+
+1. **Draw it where feet can go.** Follow the walls and leave out what is solid. NPCs trust the navmesh, even where it runs through a wall.
+2. **Overlap the floor next to it.** New floor joins floor it touches at about the same height. With "Keep a person's width" on, your outline is pulled in by 0.3 m, so overlap by more than that.
+3. **Click along the walls and keep "Keep a person's width" on.** It stops NPCs from brushing against the walls. It takes 0.3 m off each side, so a 1 m corridor has 0.4 m left to walk on.
+4. **Do not make it too narrow.** Check reports floor less than 0.3 m wide.
+5. **Leave 1.8 m of headroom.** That is the height the game's navmesh for people is made for.
+6. **Put corners at the real height.** Each corner takes the height of what you click, so a ramp is a floor with one end higher. Use a separate floor for each level or slope.
+7. **Give what is under it collision.** Most meshes have none until you add a Collision Shape, and NPCs sink through them.
+
+**Where there is floor already**, pick what a new floor does:
+
+- **Fill gaps**: adds floor where there is none, and leaves the rest as it is.
+- **Replace and fill**: fills the gaps, and gives all of it your surface.
+- **Replace only**: changes the surface of floor that is there, and adds none.
+
+## Rules for surfaces
+
+The surface tells the game what kind of ground it is. If you are not sure, use Match.
+
+- **Match**: the same as most of the navmesh around it.
+- **Regular**: ordinary ground, indoors and out.
+- **Pavement**: where crowds walk.
+- **Road**: where cars drive. NPCs avoid crossing it when they can.
+- **Terrain**: open ground, such as dirt and grass.
+- **Stairs**: flights of stairs. The Stairs tool sets it for you.
+- **Crouchable**: vents and crawlspaces. Only the player's GPS line uses it, and NPCs do not walk on it. Join both ends to ordinary floor.
+- **Drones**: a flat layer in the air for drones. Keep it at least 1.5 m above floor people walk on, or drones may ignore it.
+
+## Rules for cut-outs
+
+1. **Cut out what NPCs should walk around**, such as walls, counters and large furniture.
+2. **Leave low things alone.** NPCs step over or onto things up to about 0.45 m high, and the game's own navmesh runs over them too.
+3. **Do not close off a room by accident.** A cut-out across the only way in makes everything behind it an island.
+4. **Use few corners**, above all on open ground such as the Badlands, where a detailed cut-out can be slow.
+5. **Replace the old navmesh under a new building.** It was made for the empty ground, so it runs straight through your walls. Scan can do this for you: accept the suggestion called Building. By hand, draw a cut-out under the whole building with "Only the game's navmesh" on, then draw the floors.
+
+A cut-out also cuts floor you drew, unless "Only the game's navmesh" is on.
+
+## Rules for doors, stairs and other links
+
+1. **Doors: stop the floor on each side, then use the Door tool.** The link lets NPCs through, and the door opens for them. If your floor already runs through the doorway, the tool adds nothing.
+2. **Doors that lock need a NodeRef.** Without one, the link stays on when the door is locked. Two doors must not have NodeRefs that differ only in the last part, or they share one link.
+3. **Open doorways need no link.** Run the floor straight through.
+4. **Stairs: one ramp for each flight, and one floor for each landing.** Do not draw each step. The Stairs tool also places the collision that makes NPCs use their stairs walk. For stairs you made another way, put a sloped Collision Shape through the middle of the steps and tick Stairs on it.
+5. **Ladders, climbs and vaults: use their tools.** They also set the animation, which a plain link does not have.
+   - Climb: up to 3.4 m up, and 6 m down.
+   - Vault: barriers 0.7 to 1.4 m high, and up to 1.3 m thick.
+6. **Crowds and children do not use ladders, climbs or vaults.** Give them another way, or accept that they stay out.
+7. **Use a Join link for a small gap** between two floors that cannot touch.
+8. **Check the direction.** A two-way link works both ways. A one-way link only goes from its first click to its second.
+
+## Rules for NPCs you place
+
+**Keep all the AI spots of one NPC on the same island.** An NPC in a community only uses the spots it can walk to.
+
+## The order to work in
+
+1. Finish the build and add its collision. If you move a wall later, you have to fix the navmesh too.
+2. Turn on the eye button to see the navmesh that is already there.
+3. Run **Scan** inside the build, or select what you built and use **Make walkable**. For an upper floor, stand on that floor and scan again.
+4. Look at each suggestion before you accept it. Scan does most of the work, and you fix the rest by hand.
+5. Set **Color by** to **Island**. Places NPCs should walk between must have the same color.
+6. Run **Check** and fix what it lists.
+7. Use **Test walk** through every door, up every flight of stairs and on every ladder.
+8. Export, install, and test again in the game with the group removed from World Builder.
+
+## When something is wrong
+
+- **The NPC does not go there at all**: the floor is an island, or there is no floor. Color by Island and look for the gap.
+- **The NPC walks into a wall or an object**: the navmesh runs under it. Cut it out.
+- **The NPC sinks into the floor**: the collision is missing.
+- **The NPC's feet sink into the stairs**: the collision has no Stairs tick, or it does not run through the middle of the steps.
+- **The NPC stops at a door**: the door has no link, or one side has no floor.
+- **The NPC will not climb a ladder**: try two or three times. The game's own ladders sometimes fail too.
+- **Your changes seem to be there twice**: an installed export of the same place is on. Turn it off while you edit.
+
+## Good to know
+
+- The game only loads navmesh around V, so stand near the place you are checking. Check skips pieces more than 100 m away.
+- An export replaces the game's navmesh in squares of 162 m. Two mods that change the same square may conflict. This has not been tested.
+- There is no tool for elevators yet.
+- Navmesh does not make NPCs take cover. Cover is a separate system.
