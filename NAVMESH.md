@@ -59,6 +59,14 @@ The surface tells the game what kind of ground it is. If you are not sure, use M
 - **Crouchable**: vents and crawlspaces. Only the player's GPS line uses it, and NPCs do not walk on it. Join both ends to ordinary floor.
 - **Drones**: a flat layer in the air for drones. Keep it at least 1.5 m above floor people walk on, or drones may ignore it.
 
+## Holes that are there on purpose
+
+**Not every hole in the game's navmesh is a mistake.** Some parts of the world are sector variants: sets of objects the game switches on and off, for example at a certain point in a quest. A hole with nothing in it may be the space for something that is not there right now.
+
+1. **Scan does not know about variants.** It only sees what is loaded at that moment, so it can suggest filling these holes.
+2. **Be careful with a hole on open ground** that has a clear shape, such as a car, a barrier or a stall, and nothing standing in it. If you do not know why it is there, reject the suggestion.
+3. **If NPCs start walking through objects later on, this could be why.** The objects were switched on after you filled their space. Delete the floor you added there.
+
 ## Rules for cut-outs
 
 1. **Cut out what NPCs should walk around**, such as walls, counters and large furniture.
@@ -69,18 +77,44 @@ The surface tells the game what kind of ground it is. If you are not sure, use M
 
 A cut-out also cuts floor you drew, unless "Only the game's navmesh" is on.
 
-## Rules for doors, stairs and other links
+## Rules for links
 
-1. **Doors: stop the floor on each side, then use the Door tool.** The link lets NPCs through, and the door opens for them. If your floor already runs through the doorway, the tool adds nothing.
-2. **Doors that lock need a NodeRef.** Without one, the link stays on when the door is locked. Two doors must not have NodeRefs that differ only in the last part, or they share one link.
-3. **Open doorways need no link.** Run the floor straight through.
-4. **Stairs: one ramp for each flight, and one floor for each landing.** Do not draw each step. The Stairs tool also places the collision that makes NPCs use their stairs walk. For stairs you made another way, put a sloped Collision Shape through the middle of the steps and tick Stairs on it.
-5. **Ladders, climbs and vaults: use their tools.** They also set the animation, which a plain link does not have.
-   - Climb: up to 3.4 m up, and 6 m down.
-   - Vault: barriers 0.7 to 1.4 m high, and up to 1.3 m thick.
-6. **Crowds and children do not use ladders, climbs or vaults.** Give them another way, or accept that they stay out.
-7. **Use a Join link for a small gap** between two floors that cannot touch.
-8. **Check the direction.** A two-way link works both ways. A one-way link only goes from its first click to its second.
+These apply to every link:
+
+1. **Both ends need navmesh close to them.** For a link you draw with the Link tool, that is within 0.5 m. For links from the Door, Ladder, Climb and Vault tools, it is within 1 m. The navmesh also has to be within 0.6 m above or below the end.
+2. **A red link does nothing**, because one or both ends have no navmesh in reach. Links more than 120 m from V are not checked.
+3. **Check the direction.** A two-way link works both ways. A one-way link only goes from its first click to its second.
+4. **Crowds and children do not use ladders, climbs or vaults.** Give them another way, or accept that they stay out.
+5. **Use the tool made for the job.** The Ladder, Climb and Vault tools also set the animation, which a link you draw yourself does not have.
+
+### Doors
+
+1. **Stop the floor on each side of the door, then use the Door tool.** Click within 3 m of the door. If NPCs can already get through, for example because your floor runs through the doorway, the tool adds nothing.
+2. **Bring the floor up to the door on both sides.** The link is only 0.4 m long, or 1 m on shutters and large gates, and sits in the middle of the doorway. On a normal door, floor that stops more than about 1.2 m from the middle is out of reach.
+3. **Doors that lock need a NodeRef.** Without one, the link stays on when the door is locked. Two doors must not have NodeRefs that differ only in the last part, or they share one link.
+4. **Open doorways need no link.** Run the floor straight through.
+
+### Ladders, climbs, vaults and gaps
+
+- **Ladder**: at least 1.5 m high. Click where the NPC stands to start climbing, about 0.4 m in front of the ladder, then the floor at the top. The top needs floor to about 1.2 m past the ladder.
+- **Climb**: 0.7 to 3.4 m up. Drops go down as far as 6 m, and above 3.4 m you only get the way down. Leave about 2 m of clear floor at the bottom and 1 m at the top. The ledge needs collision, or the tool has to guess where the edge is.
+- **Vault**: barriers 0.7 to 1.4 m high and up to 1.3 m thick, with the ground on both sides within 0.4 m of the same height. Leave clear floor to about 2.2 m from the middle of the barrier on each side.
+- **Join**: for a gap between two floors that cannot touch. The game's own are about 1 to 5 m long.
+
+NPCs step up about 0.6 m by themselves, so anything lower needs no climb.
+
+## Rules for stairs
+
+Stairs need two things: navmesh, and collision marked as stairs.
+
+1. **Navmesh: one ramp for each flight, and one floor for each landing.** Do not draw each step. Most of the game's flights slope between 17 and 36 degrees.
+2. **Collision: one slope through the middle of the steps, with the Stairs flag on it.** The flag is what makes an NPC use its stairs walk. Without it, the NPC goes up at full speed and its legs go through the steps. The Stairs surface on the navmesh does not do this.
+3. **Ordinary collision does not have the flag.** You get it in one of these ways:
+   - The **Stairs tool** with **Add collision** on. It places the slope and sets the flag for you.
+   - **Scan** or **Make walkable** with **Add collision** on, when they find stairs you built.
+   - By hand, tick **Stairs** on a Collision Shape or Collision Mesh.
+4. **To check it in WolvenKit**, look for `Uk1` on the collision actor in the exported sector. Stairs is the value 4. If Not Climbable is ticked too, it is 36.
+5. **A Bended Mesh cannot have the flag.** Put a Collision Shape with Stairs ticked over it.
 
 ## Rules for NPCs you place
 
@@ -91,7 +125,7 @@ A cut-out also cuts floor you drew, unless "Only the game's navmesh" is on.
 1. Finish the build and add its collision. If you move a wall later, you have to fix the navmesh too.
 2. Turn on the eye button to see the navmesh that is already there.
 3. Run **Scan** inside the build, or select what you built and use **Make walkable**. For an upper floor, stand on that floor and scan again.
-4. Look at each suggestion before you accept it. Scan does most of the work, and you fix the rest by hand.
+4. Look at each suggestion before you accept it, above all floor that fills a hole in the game's own navmesh. Scan does most of the work, and you fix the rest by hand.
 5. Set **Color by** to **Island**. Places NPCs should walk between must have the same color.
 6. Run **Check** and fix what it lists.
 7. Use **Test walk** through every door, up every flight of stairs and on every ladder.
@@ -100,10 +134,11 @@ A cut-out also cuts floor you drew, unless "Only the game's navmesh" is on.
 ## When something is wrong
 
 - **The NPC does not go there at all**: the floor is an island, or there is no floor. Color by Island and look for the gap.
-- **The NPC walks into a wall or an object**: the navmesh runs under it. Cut it out.
+- **The NPC walks into a wall or an object**: the navmesh runs under it. Cut it out. If you filled a hole there, delete that floor instead. See "Holes that are there on purpose".
 - **The NPC sinks into the floor**: the collision is missing.
-- **The NPC's feet sink into the stairs**: the collision has no Stairs tick, or it does not run through the middle of the steps.
-- **The NPC stops at a door**: the door has no link, or one side has no floor.
+- **The NPC runs up stairs with its legs through the steps**: the collision does not have the Stairs flag.
+- **The NPC's feet sink into the stairs**: the collision does not run through the middle of the steps.
+- **The NPC stops at a door**: the door has no link, or the floor on one side stops too far from it.
 - **The NPC will not climb a ladder**: try two or three times. The game's own ladders sometimes fail too.
 - **Your changes seem to be there twice**: an installed export of the same place is on. Turn it off while you edit.
 
