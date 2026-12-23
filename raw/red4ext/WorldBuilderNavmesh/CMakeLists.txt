@@ -62,6 +62,14 @@ add_executable(meshfile_test test/meshfile_test.cpp)
 target_link_libraries(meshfile_test PRIVATE meshshape)
 target_compile_definitions(meshfile_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
 
+# What a sector's file holds, with no game or SDK dependency.
+add_library(sectorfile STATIC src/world/Sector.cpp)
+target_include_directories(sectorfile PUBLIC src)
+
+add_executable(sectorfile_test test/sectorfile_test.cpp)
+target_link_libraries(sectorfile_test PRIVATE sectorfile meshshape)
+target_compile_definitions(sectorfile_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+
 # RED4ext.SDK is used header-only. It defaults to the checkout WorldBuilderTools builds against.
 set(RED4EXT_SDK_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../WorldBuilder/vendor/RED4ext.SDK" CACHE PATH "RED4ext.SDK checkout")
 if (NOT EXISTS "${RED4EXT_SDK_DIR}/include/RED4ext/RED4ext.hpp")
