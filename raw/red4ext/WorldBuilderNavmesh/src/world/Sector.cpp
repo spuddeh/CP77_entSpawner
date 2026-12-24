@@ -11,14 +11,14 @@ namespace sectorfile {
 namespace {
 
 constexpr uint32_t kFile = 0x57325243; // "CR2W"
-// The layout of a sector that game 2.5 and 2.51 write.
-constexpr uint32_t kVersion = 68;
+// The layouts of a sector that game 2.5 and 2.51 read: their own, and the one of game 2.3, which many mods have.
+constexpr uint32_t kVersion = 68, kOldVersion = 62;
 constexpr size_t kHeader = 40, kTable = 12, kTables = 10;
 enum Table { kStrings, kNames, kImports, kProperties, kObjects };
 constexpr size_t kNameRow = 8, kImportRow = 8, kObjectRow = 24;
 // A row of the sector's nodes, and where its parts are.
-constexpr size_t kRow = 144, kRowSize = 32, kRowBits = 112, kRowEntry = 128;
-constexpr uint64_t kNodeMask = 0x7FFFF;
+constexpr size_t kRow = 144, kRowSize = 32, kRowBits = 112, kRowEntry = 128, kOldRowBits = 120;
+constexpr uint64_t kNodeMask = 0x7FFFF, kOldNodeMask = 0xFFFFF;
 // A number for a block of data has this bit set. One without it is a size, with the data right behind.
 constexpr uint32_t kIsBlock = 0x80000000;
 
@@ -298,8 +298,9 @@ bool Read(const uint8_t *aData, size_t aSize, bool aAll, BlockReader aBlock, voi
     return false;
   }
   const uint32_t version = data.Get<uint32_t>();
-  if (version != kVersion) {
-    aError = "sector version " + std::to_string(version) + ", not " + std::to_string(kVersion);
+  const bool old = version == kOldVersion;
+  if (version != kVersion && !old) {
+    aError = "sector version " + std::to_string(version);
     return false;
   }
   data.Get<uint32_t>(); // the size of what follows
@@ -344,8 +345,8 @@ bool Read(const uint8_t *aData, size_t aSize, bool aAll, BlockReader aBlock, voi
   std::vector<Node> read(objects.size());
   const auto nodeOf = [&](uint32_t row) {
     uint64_t bits;
-    std::memcpy(&bits, &rows[row * kRow + kRowBits], sizeof(bits));
-    return static_cast<size_t>(bits & kNodeMask);
+    std::memcpy(&bits, &rows[row * kRow + (old ? kOldRowBits : kRowBits)], sizeof(bits));
+    return static_cast<size_t>(bits & (old ? kOldNodeMask : kNodeMask));
   };
   for (uint32_t row = 0; row < aOut.rows; ++row) {
     const size_t index = nodeOf(row);
@@ -369,8 +370,10 @@ bool Read(const uint8_t *aData, size_t aSize, bool aAll, BlockReader aBlock, voi
       continue;
     }
     const uint8_t *from = &rows[row * kRow];
-    uint32_t entry;
-    std::memcpy(&entry, from + kRowEntry, sizeof(entry));
+    uint32_t entry = 0;
+    if (!old) {
+      std::memcpy(&entry, from + kRowEntry, sizeof(entry));
+    }
     Item item;
     item.row = row;
     item.range = static_cast<uint16_t>((std::max)(range, decltype(range){0}));
@@ -389,6 +392,68 @@ bool Read(const uint8_t *aData, size_t aSize, bool aAll, BlockReader aBlock, voi
     for (const Place &place : node.places) {
       aOut.items.push_back(Placed(item, place));
     }
+  }
+  return true;
+}
+
+bool ReadBlock(const uint8_t *aData, size_t aSize, std::vector<Listed> &aOut, size_t &aTotal, std::string &aError) {
+  File file;
+  std::string_view type;
+  Cursor data(nullptr, 0);
+  aTotal = 0;
+  if (!file.Open(aData, aSize) || !file.Object(0, type, data) || type != "worldStreamingBlock") {
+    aError = "not a block";
+    return false;
+  }
+  bool whole = true;
+  const auto variants = [&](Cursor list, Listed &sector) {
+    const uint32_t count = list.Get<uint32_t>();
+    for (uint32_t i = 0; i < count && whole; ++i) {
+      uint32_t range = 0;
+      std::string text;
+      whole = file.Properties(list, [&](std::string_view name, Cursor value) {
+        if (name == "rangeIndex") {
+          range = value.Get<uint32_t>();
+        } else if (name == "name") {
+          text = file.Name(value.Get<uint16_t>());
+        }
+      });
+      sector.names.push_back({range, std::move(text)});
+    }
+  };
+  const bool ends = file.Properties(data, [&](std::string_view list, Cursor sectors) {
+    if (list != "descriptors") {
+      return;
+    }
+    const uint32_t count = sectors.Get<uint32_t>();
+    for (; aTotal < count && whole; ++aTotal) {
+      Listed sector;
+      uint16_t path = 0;
+      const bool read = file.Properties(sectors, [&](std::string_view name, Cursor value) {
+        if (name == "data") {
+          path = value.Get<uint16_t>();
+        } else if (name == "category") {
+          sector.quest = file.Name(value.Get<uint16_t>()) == "Quest";
+        } else if (name == "variants") {
+          variants(value, sector);
+        } else if (name == "streamingBox") {
+          file.Properties(value, [&](std::string_view side, Cursor corner) {
+            if (side == "Min" || side == "Max") {
+              Numbers(file, corner, {"X", "Y", "Z", "W"}, side == "Min" ? sector.low : sector.high, 3);
+            }
+          });
+        }
+      });
+      whole = whole && read;
+      if (whole && (sector.quest || !sector.names.empty())) {
+        sector.path = file.Import(path);
+        aOut.push_back(std::move(sector));
+      }
+    }
+  });
+  if (!ends || !whole) {
+    aError = "a sector it lists is cut short";
+    return false;
   }
   return true;
 }

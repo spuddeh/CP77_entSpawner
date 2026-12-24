@@ -313,8 +313,7 @@ local function drawScan()
     else
         if ImGui.Button(IconGlyphs.Refresh .. " Re-scan##navmeshScan") then scan.cancel() end
         style.wrappedTooltip("Drop what is left on the list and bring the ring back to V.")
-        ImGui.SameLine()
-        style.mutedText(scan.status)
+        style.styledTextWrapped(scan.status, style.mutedColor)
     end
 
     if #navmeshDocument.rejected > 0 and not scan.placed then

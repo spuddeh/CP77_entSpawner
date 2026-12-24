@@ -82,6 +82,8 @@ local function describe(fresh)
     end
     if fresh and switched.unknown then
         navmeshScan.status = navmeshScan.status .. " Could not check for gaps that are there on purpose, so look before you accept."
+    elseif fresh and switched.partly then
+        navmeshScan.status = navmeshScan.status .. " Some of the world's files could not be read, so a gap on purpose may be missed."
     end
     if fresh and measure.clipped then
         navmeshScan.status = navmeshScan.status .. " A building at the edge of the ring is only partly in it. To replace the navmesh under that one, stand in its middle and scan again."

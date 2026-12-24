@@ -85,6 +85,22 @@ int main(int argc, char **argv) {
       }
       spent += std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count();
       std::string text;
+      std::vector<sectorfile::Listed> listed;
+      size_t total = 0;
+      if (std::string why; !ok && sectorfile::ReadBlock(file.main.data(), file.main.size(), listed, total, why)) {
+        ok = true;
+        printf("block %s lists %zu, with something switched %zu\n", files[i].stem().string().c_str(), total, listed.size());
+        for (const auto &s : listed) {
+          char line[200];
+          snprintf(line, sizeof(line), "L %llu %d %.9g %.9g %.9g %.9g %.9g %.9g", static_cast<unsigned long long>(s.path), s.quest, s.low[0], s.low[1],
+                   s.low[2], s.high[0], s.high[1], s.high[2]);
+          text += line;
+          for (const auto &[range, variant] : s.names) {
+            text += " " + std::to_string(range) + ":" + variant;
+          }
+          text += "\n";
+        }
+      }
       const std::string name = files[i].stem().string();
       for (const auto &item : sector.items) {
         char line[320];

@@ -6,8 +6,8 @@ local navmeshSwitched = {}
 
 ---What the last answer took, or why there was none.
 navmeshSwitched.note = ""
----Whether the last gaps could not be looked up.
-navmeshSwitched.unknown = false
+---Whether the last gaps could not be looked up, or not in every file.
+navmeshSwitched.unknown, navmeshSwitched.partly = false, false
 
 -- An answer that takes longer than this (seconds) is not waited for.
 local WAIT = 15
@@ -31,7 +31,7 @@ end
 ---@return boolean started False when there is nothing to ask, or the plugin cannot be asked.
 function navmeshSwitched.start(suggestions)
     number, asked, startedAt = nil, {}, os.clock()
-    navmeshSwitched.note, navmeshSwitched.unknown = "no gaps", false
+    navmeshSwitched.note, navmeshSwitched.unknown, navmeshSwitched.partly = "no gaps", false, false
     local values = {}
     for _, item in ipairs(suggestions) do
         if item.kind == "floor" and not item.built then
@@ -56,7 +56,9 @@ function navmeshSwitched.poll()
     if values[1] == "0" and os.clock() - startedAt < WAIT then return false end
 
     number = nil
-    navmeshSwitched.unknown = values[1] ~= "1"
+    -- "2" is an answer with a file missing from it.
+    navmeshSwitched.partly = values[1] == "2"
+    navmeshSwitched.unknown = values[1] ~= "1" and not navmeshSwitched.partly
     navmeshSwitched.note = values[2] or "it took too long"
     if not navmeshSwitched.unknown then
         for index, item in ipairs(asked) do

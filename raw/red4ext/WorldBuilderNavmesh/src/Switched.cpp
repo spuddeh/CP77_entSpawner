@@ -1,7 +1,6 @@
 // Whether the game can switch something on in a gap of the navmesh.
 #include "Switched.hpp"
 
-#include "Engine.hpp"
 #include "GameFile.hpp"
 #include "MeshShape.hpp"
 #include "world/Sector.hpp"
@@ -9,7 +8,6 @@
 #include <RED4ext/RED4ext.hpp>
 
 #include <RED4ext/Scripting/Natives/Generated/world/StreamingBlock.hpp>
-#include <RED4ext/Scripting/Natives/Generated/world/StreamingSectorDescriptor.hpp>
 #include <RED4ext/Scripting/Natives/Generated/world/StreamingWorld.hpp>
 
 #include <algorithm>
@@ -57,12 +55,6 @@ struct Box {
   }
 };
 
-struct SectorInfo {
-  uint64_t path = 0;
-  bool quest = false;
-  std::vector<std::pair<uint32_t, std::string>> names; // of its ranges
-};
-
 struct Floor {
   size_t gap = 0;
   MeshShape::Cells cells;
@@ -78,6 +70,7 @@ struct Found {
   std::vector<Candidate> meshes; // their shape is still to be looked at
   std::vector<std::string> names;
   std::string note;
+  bool whole = true; // every file was read
 };
 
 struct Job {
@@ -98,47 +91,49 @@ std::unordered_map<uint64_t, std::shared_ptr<const sectorfile::Sector>> s_sector
 std::unordered_map<uint64_t, std::unique_ptr<Box>> s_boxes; // null for a mesh with none
 std::unordered_map<uint64_t, bool> s_seen;
 
-// The sectors with things that come and go: all that belong to quests, as those say nothing of where they are, and those round here.
-bool Sectors(const Box &aNear, std::vector<SectorInfo> &aOut, std::string &aError) {
-  auto *world = static_cast<RED4ext::world::StreamingWorld *>(Engine::StreamingWorld());
-  if (!world) {
-    aError = "no streaming world";
-    return false;
+// The sectors each block lists with things that come and go.
+std::unordered_map<uint64_t, std::shared_ptr<const std::vector<sectorfile::Listed>>> s_blocks;
+
+// The blocks of each world whose file was loaded, and the world the game went into last.
+std::mutex s_worldLock;
+std::unordered_map<uint64_t, std::vector<uint64_t>> s_worlds;
+uint64_t s_world = 0;
+
+// Both hooked functions are the same in game 2.5 and 2.51.
+// void world::StreamingWorld::OnPostLoad(const PostLoadContext&)
+constexpr uint32_t kWorldPostLoad = 3585742515;
+using WorldPostLoad_t = void (*)(RED4ext::world::StreamingWorld *aWorld, const void *aContext);
+WorldPostLoad_t s_worldPostLoad = nullptr;
+
+// It takes the blocks off the world's list. Before it, all of them are there, and those ArchiveXL adds for mods.
+void OnWorldPostLoad(RED4ext::world::StreamingWorld *aWorld, const void *aContext) {
+  std::vector<uint64_t> blocks;
+  for (const auto &block : aWorld->blockRefs) {
+    blocks.push_back(block.path.hash);
   }
-  size_t missing = 0;
-  for (auto &ref : world->blockRefs) {
-    if (!ref.token || !ref.token->IsLoaded() || !ref.token->Get()) {
-      ++missing;
-      continue;
-    }
-    for (const auto &sector : ref.token->Get()->descriptors) {
-      const bool quest = sector.category == RED4ext::world::StreamingSectorCategory::Quest;
-      if (!quest) {
-        if (sector.variants.size() == 0) {
-          continue;
-        }
-        const auto &low = sector.streamingBox.Min, &high = sector.streamingBox.Max;
-        Box box;
-        box.Add(low.X - kBeside, low.Y - kBeside, low.Z - kBeside);
-        box.Add(high.X + kBeside, high.Y + kBeside, high.Z + kBeside);
-        if (!box.Meets(aNear)) {
-          continue;
-        }
-      }
-      SectorInfo info;
-      info.path = sector.data.path.hash;
-      info.quest = quest;
-      for (const auto &variant : sector.variants) {
-        const char *name = variant.name.ToString();
-        info.names.push_back({variant.rangeIndex, name ? name : ""});
-      }
-      aOut.push_back(std::move(info));
-    }
+  {
+    const std::lock_guard hold(s_worldLock);
+    s_worlds[aWorld->path.hash] = std::move(blocks);
   }
-  if (missing > 0) {
-    aError = std::to_string(missing) + " of " + std::to_string(world->blockRefs.size()) + " blocks are not loaded";
+  s_worldPostLoad(aWorld, aContext);
+}
+
+// The data of world::RuntimeSystemWorldStreaming's LoadWorldJob, which puts the game into a world.
+struct LoadWorldData {
+  void *system;
+  RED4ext::SharedPtr<RED4ext::ResourceToken<RED4ext::world::StreamingWorld>> token;
+};
+constexpr uint32_t kLoadWorldJob = 2872059340;
+using LoadWorld_t = void (*)(LoadWorldData *aData, const void *aJobGroup);
+LoadWorld_t s_loadWorld = nullptr;
+
+// The job frees its data, so it is read first.
+void OnLoadWorld(LoadWorldData *aData, const void *aJobGroup) {
+  if (aData && aData->token) {
+    const std::lock_guard hold(s_worldLock);
+    s_world = aData->token->path.hash;
   }
-  return missing == 0;
+  s_loadWorld(aData, aJobGroup);
 }
 
 bool Inside(const Outline &aOutline, double aX, double aY) {
@@ -256,7 +251,7 @@ bool Stands(const Floor &aFloor, const float aAt[3]) {
 }
 
 // Away from the game's own thread: finds what can be in the gaps, all but the shapes of meshes.
-Found Look(const std::vector<SectorInfo> &aSectors, const std::vector<Floor> &aFloors, size_t aGaps) {
+Found Look(const std::vector<uint64_t> &aBlocks, const Box &aNear, const std::vector<Floor> &aFloors, size_t aGaps) {
   const std::lock_guard hold(s_reading);
   const auto start = Clock::now();
   Found found;
@@ -264,7 +259,34 @@ Found Look(const std::vector<SectorInfo> &aSectors, const std::vector<Floor> &aF
   size_t disk = 0, unpacked = 0, read = 0, failed = 0, things = 0;
   std::string error;
 
-  for (const SectorInfo &info : aSectors) {
+  // All that belong to quests, as those say nothing of where they are, and those round here.
+  std::vector<const sectorfile::Listed *> sectors;
+  for (const uint64_t path : aBlocks) {
+    auto &block = s_blocks[path];
+    if (!block) {
+      GameFile file;
+      std::vector<sectorfile::Listed> list;
+      size_t total = 0;
+      std::string why;
+      if (!file.Open(path, why) || !sectorfile::ReadBlock(file.Main().data(), file.Main().size(), list, total, why)) {
+        ++failed;
+        error = "block " + std::to_string(path) + ": " + why;
+      }
+      disk += file.DiskSize(), unpacked += file.Main().size();
+      block = std::make_shared<const std::vector<sectorfile::Listed>>(std::move(list));
+    }
+    for (const sectorfile::Listed &sector : *block) {
+      Box box;
+      box.Add(sector.low[0] - kBeside, sector.low[1] - kBeside, sector.low[2] - kBeside);
+      box.Add(sector.high[0] + kBeside, sector.high[1] + kBeside, sector.high[2] + kBeside);
+      if (sector.quest || box.Meets(aNear)) {
+        sectors.push_back(&sector);
+      }
+    }
+  }
+
+  for (const sectorfile::Listed *listed : sectors) {
+    const sectorfile::Listed &info = *listed;
     auto &sector = s_sectors[info.path];
     if (!sector) {
       GameFile file;
@@ -339,17 +361,27 @@ Found Look(const std::vector<SectorInfo> &aSectors, const std::vector<Floor> &aF
     }
   }
   char note[256];
-  snprintf(note, sizeof(note), "sectors %zu, read %zu in %.0f ms, %.1f MB on disk, %.1f MB unpacked, failed %zu, things %zu, shapes %zu", aSectors.size(), read,
+  snprintf(note, sizeof(note), "blocks %zu, sectors %zu, read %zu in %.0f ms, %.1f MB on disk, %.1f MB unpacked, failed %zu, things %zu, shapes %zu", aBlocks.size(), sectors.size(), read,
            std::chrono::duration<double, std::milli>(Clock::now() - start).count(), disk / 1048576.0, unpacked / 1048576.0, failed, things,
            found.meshes.size());
   found.note = note;
   if (failed > 0) {
+    found.whole = false;
     found.note += ", last failure " + error;
   }
   return found;
 }
 
 } // namespace
+
+bool Load(const RED4ext::v1::Sdk *aSdk, RED4ext::v1::PluginHandle aHandle) {
+  const auto hook = [&](uint32_t aHash, void *aDetour, void **aOriginal) {
+    const uintptr_t address = RED4ext::UniversalRelocBase::Resolve(aHash);
+    return address && aSdk->hooking->Attach(aHandle, reinterpret_cast<void *>(address), aDetour, aOriginal);
+  };
+  return hook(kWorldPostLoad, reinterpret_cast<void *>(&OnWorldPostLoad), reinterpret_cast<void **>(&s_worldPostLoad)) &&
+         hook(kLoadWorldJob, reinterpret_cast<void *>(&OnLoadWorld), reinterpret_cast<void **>(&s_loadWorld));
+}
 
 int Start(std::vector<Gap> aGaps) {
   Job job;
@@ -360,12 +392,20 @@ int Start(std::vector<Gap> aGaps) {
     near_.Add(floor.box.low[0], floor.box.low[1], floor.box.low[2]);
     near_.Add(floor.box.high[0], floor.box.high[1], floor.box.high[2]);
   }
-  std::vector<SectorInfo> sectors;
+  std::vector<uint64_t> blocks;
+  {
+    const std::lock_guard hold(s_worldLock);
+    if (const auto world = s_worlds.find(s_world); world != s_worlds.end()) {
+      blocks = world->second;
+    }
+  }
   if (job.floors.empty()) {
     job.found.names.resize(aGaps.size());
-  } else if (Sectors(near_, sectors, job.error)) {
-    job.reading = std::async(std::launch::async, [sectors = std::move(sectors), floors = job.floors, count = aGaps.size()] {
-      return Look(sectors, floors, count);
+  } else if (blocks.empty()) {
+    job.error = "it is not known which sectors this world has";
+  } else {
+    job.reading = std::async(std::launch::async, [blocks = std::move(blocks), near_, floors = job.floors, count = aGaps.size()] {
+      return Look(blocks, near_, floors, count);
     });
   }
   s_jobs[++s_lastJob] = std::move(job);
@@ -427,7 +467,7 @@ std::vector<std::string> Answer(int aNumber) {
   }
   char took[64];
   snprintf(took, sizeof(took), ", %.0f ms in all", std::chrono::duration<double, std::milli>(Clock::now() - job.start).count());
-  std::vector<std::string> out{"1", job.found.note + took};
+  std::vector<std::string> out{job.found.whole ? "1" : "2", job.found.note + took};
   out.insert(out.end(), names.begin(), names.end());
   s_jobs.erase(at);
   return out;
