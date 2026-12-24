@@ -297,7 +297,7 @@ local function drawScan()
         settings.navmeshScanMinHeight = math.max(0, math.min(height, 1.2))
         settings.save()
     end
-    style.wrappedTooltip("How tall something has to be to count as blocking the navmesh. NPCs step over or onto what is lower.\nThe game's own navmesh goes over things up to about 0.45 m. Lower this to have NPCs walk round those too.")
+    style.wrappedTooltip("How tall something has to be to count as blocking the navmesh. NPCs step over or onto what is lower.\nThe game's own navmesh goes over things up to about 0.45 m. Lower this to have NPCs walk round those too.\nNew floor always keeps off furniture over 0.25 m.")
     ImGui.EndDisabled()
     ImGui.PushID("scan")
     navmeshSettingsUI.drawStairs()
