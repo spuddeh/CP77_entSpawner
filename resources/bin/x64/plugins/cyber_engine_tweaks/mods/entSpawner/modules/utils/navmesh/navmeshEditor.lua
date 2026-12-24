@@ -1665,6 +1665,44 @@ function navmeshEditor.surfaceName(area)
     return "area " .. area
 end
 
+-- Metres between the stripes of a gap that is there on purpose. A big one has them further apart, so there are never more than so many.
+local STRIPE_GAP, MOST_STRIPES = 0.35, 60
+
+---Slanted stripes over a suggestion's floors, broken where something is cut out of them.
+---@return number[] flat x, y, z for each end, two ends a line.
+local function stripesOf(item)
+    local flat = {}
+    for _, floor in ipairs(item.floors) do
+        local rings = { floor.points }
+        for _, cut in ipairs(item.cuts or {}) do rings[#rings + 1] = cut.points end
+        -- A stripe is where x + y is the same all along it.
+        local from, to = math.huge, -math.huge
+        for _, point in ipairs(floor.points) do from, to = math.min(from, point.x + point.y), math.max(to, point.x + point.y) end
+        local gap = math.max(STRIPE_GAP * math.sqrt(2), (to - from) / MOST_STRIPES)
+        for at = from + gap / 2, to, gap do
+            local met = {}
+            for _, points in ipairs(rings) do
+                local b = points[#points]
+                for _, a in ipairs(points) do
+                    local before, after = b.x + b.y - at, a.x + a.y - at
+                    if (before > 0) ~= (after > 0) then
+                        local share = before / (before - after)
+                        met[#met + 1] = { b.x + (a.x - b.x) * share, b.y + (a.y - b.y) * share, b.z + (a.z - b.z) * share }
+                    end
+                    b = a
+                end
+            end
+            table.sort(met, function(a, b) return a[1] < b[1] end)
+            for index = 1, #met - 1, 2 do
+                for side = index, index + 1 do
+                    for axis = 1, 3 do flat[#flat + 1] = met[side][axis] end
+                end
+            end
+        end
+    end
+    return flat
+end
+
 ---What the scan suggests, numbered as the Navmesh tab lists it.
 local function drawScan(pen)
     -- How far the scan looks. While it does, a ring sweeps out to there with its trail fading behind.
@@ -1684,6 +1722,11 @@ local function drawScan(pen)
     for index, item in ipairs(scan.suggestions) do
         local picked = index == scan.selected or index == scan.hovered
         local rgb = item.kind == "cut" and colors.get("cutOut") or item.kind == "door" and colors.surface(10) or PENDING_COLOR
+        if item.switched then
+            rgb = colors.get("switched")
+            item.stripes = item.stripes or stripesOf(item)
+            pen.lines(item.stripes, rgb, 255, picked and 3 or 2)
+        end
         for _, floor in ipairs(item.floors or {}) do
             pen.lines(outline(floor.points, true), rgb, 255, picked and 4 or 2)
         end

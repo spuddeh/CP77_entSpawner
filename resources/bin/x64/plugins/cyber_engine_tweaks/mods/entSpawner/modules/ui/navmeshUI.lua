@@ -351,11 +351,19 @@ local function drawScan()
                 size = " (" .. navmeshEditor.surfaceName(item.floors[#item.floors].surface) .. ")" .. size
             end
             local was = scan.selected == index
-            if ImGui.Selectable(string.format("%d  %s %s%s, %.0f m away", index, IconGlyphs[about.icon], about.name, size, item.distance), was) ~= was then
+            local icon, name, tooltip = about.icon, about.name, about.tooltip
+            if item.switched then
+                local warn = colors.get("switched")
+                icon, name = "AlertOutline", "Gap on purpose"
+                tooltip = "Something can appear here: " .. item.switched .. ".\nThe game leaves this gap for it, so NPCs would walk through it if you accept. Reject it unless you know it is safe."
+                ImGui.PushStyleColor(ImGuiCol.Text, warn[1] / 255, warn[2] / 255, warn[3] / 255, 1)
+            end
+            if ImGui.Selectable(string.format("%d  %s %s%s, %.0f m away", index, IconGlyphs[icon], name, size, item.distance), was) ~= was then
                 scan.selected = index
             end
+            if item.switched then ImGui.PopStyleColor() end
             if ImGui.IsItemHovered() then scan.hovered = index end
-            style.wrappedTooltip(about.tooltip)
+            style.wrappedTooltip(tooltip)
             ImGui.PopID()
         end
     end
@@ -364,7 +372,7 @@ local function drawScan()
     if accepted then scan.accept(accepted) elseif rejected then scan.reject(rejected) end
 
     if ImGui.Button(IconGlyphs.CheckAll .. " Accept all##navmeshScan") then scan.acceptAll() end
-    style.wrappedTooltip("Accept everything on the list.")
+    style.wrappedTooltip("Accept everything on the list, the gaps that are there on purpose too.")
     ImGui.SameLine()
     if ImGui.Button(IconGlyphs.CloseBoxMultipleOutline .. " Reject all##navmeshScan") then scan.rejectAll() end
     style.wrappedTooltip("Reject everything on the list.")
@@ -509,6 +517,14 @@ local function drawView()
         { name = "Cut-out, removed link", rgb = colors.get("cutOut") },
         { name = "Link", rgb = colors.get("link") }
     }, "drawn")
+    if navmeshEditor.tool == navmeshEditor.tools.scan then
+        ImGui.Spacing()
+        style.mutedText("What Scan found")
+        drawSwatches({
+            { name = "Gap you can fill", rgb = colors.get("added") },
+            { name = "Gap on purpose, striped", rgb = colors.get("switched") }
+        }, "scan")
+    end
     if showsLoaded and #viewer.legend > 0 then
         ImGui.Spacing()
         style.mutedText("Loaded navmesh")

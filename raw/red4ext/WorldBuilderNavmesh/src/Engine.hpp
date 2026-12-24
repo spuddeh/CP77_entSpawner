@@ -66,6 +66,9 @@ private:
 // The navigation system, or null with no world loaded.
 char *System();
 
+// The worldStreamingWorld that says which sectors there are, or null with no world loaded.
+void *StreamingWorld();
+
 // Exclusive hold on another of the system's spin locks, by its offset, for the object's lifetime.
 class SystemLock {
 public:

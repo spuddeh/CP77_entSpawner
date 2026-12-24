@@ -8,6 +8,7 @@ local measure = require("modules/utils/navmesh/navmeshMeasure")
 local settings = require("modules/utils/core/settings")
 local shapes = require("modules/utils/navmesh/navmeshShapes")
 local navmeshData = require("modules/utils/navmesh/navmeshData")
+local switched = require("modules/utils/navmesh/navmeshSwitched")
 local saveState = require("modules/utils/project/saveState")
 
 local navmeshScan = {}
@@ -23,6 +24,7 @@ local navmeshScan = {}
 ---@field floors table[]? Outlines of new floor, each { points, surface }, and on what is built { stairs, boxes }.
 ---@field cuts table[]? Outlines to cut out, each { points }, { shrink } when a person's width is not in it yet, and { under } when it is only for the game's navmesh.
 ---@field low number? The least height of stairs, and the most as `high`.
+---@field switched string? What the game can switch on in this gap, so it was left on purpose. Nil when nothing can be.
 ---@field door navmeshDoorLayout?
 ---@field doors navmeshDoorLayout[]? The doors of a building.
 
@@ -73,6 +75,14 @@ local function describe(fresh)
     else
         navmeshScan.status = string.format("%d suggestion%s within %.0f m of you.", count, count == 1 and "" or "s", settings.navmeshScanReach)
     end
+    local warned = 0
+    for _, item in ipairs(navmeshScan.suggestions) do warned = warned + (item.switched and 1 or 0) end
+    if warned > 0 then
+        navmeshScan.status = navmeshScan.status .. string.format(" %d %s there on purpose: something appears there later.", warned, warned == 1 and "is" or "are")
+    end
+    if fresh and switched.unknown then
+        navmeshScan.status = navmeshScan.status .. " Could not check for gaps that are there on purpose, so look before you accept."
+    end
     if fresh and measure.clipped then
         navmeshScan.status = navmeshScan.status .. " A building at the edge of the ring is only partly in it. To replace the navmesh under that one, stand in its middle and scan again."
     end
@@ -83,6 +93,10 @@ end
 
 measure.isRejected = isRejected
 
+-- What was found, while its gaps are looked up.
+---@type navmeshSuggestion[]?
+local waiting = nil
+
 ---@param found navmeshSuggestion[]
 local function finish(found)
     local kept = {}
@@ -90,7 +104,14 @@ local function finish(found)
         if not isRejected(item) then kept[#kept + 1] = item end
     end
     table.sort(kept, function(a, b) return a.distance < b.distance end)
+    waiting = kept
+    switched.start(kept)
+end
 
+---Shows what was found, once it is known which gaps are there on purpose.
+local function show()
+    local kept = waiting
+    waiting = nil
     navmeshScan.running = false
     navmeshScan.suggestions = kept
     navmeshScan.selected = nil
@@ -104,6 +125,8 @@ function navmeshScan.start()
     accepted, undone = {}, {}
     navmeshScan.placed = true
 
+    switched.stop()
+    waiting = nil
     measure.start(centre, settings.navmeshScanReach, settings.navmeshScanMinHeight)
 
     navmeshScan.running = true
@@ -115,6 +138,8 @@ end
 ---Stops a scan and forgets its suggestions.
 function navmeshScan.cancel()
     measure.stop()
+    switched.stop()
+    waiting = nil
     centre, accepted, undone = nil, {}, {}
     navmeshScan.placed = false
     navmeshScan.running = false
@@ -191,8 +216,12 @@ function navmeshScan.tick()
     end
     if not navmeshScan.running then return end
 
-    local found = measure.run(FRAME_BUDGET)
-    if found then finish(found) end
+    if not waiting then
+        local found = measure.run(FRAME_BUDGET)
+        if found then finish(found) end
+    elseif not switched.isWaiting() or switched.poll() then
+        show()
+    end
 end
 
 ---Takes a suggestion off the list. The one after it is picked, so a list can be gone through.
@@ -277,5 +306,6 @@ end
 
 ---For checks from the console.
 navmeshScan.measure = measure
+navmeshScan.switched = switched
 
 return navmeshScan

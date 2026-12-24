@@ -603,7 +603,7 @@ function navmeshLog.install(ui)
             local counts = {}
             for _, item in ipairs(scan.suggestions) do counts[item.kind] = (counts[item.kind] or 0) + 1 end
             line("scanned", write({ file = name, found = counts, status = scan.status, timing = measure.timing, longest = measure.longestStep, clipped = measure.clipped,
-                lost = measure.lost, roofs = measure.roofs, loaded = #(state.elements or {}) }))
+                lost = measure.lost, switched = scan.switched.note, roofs = measure.roofs, loaded = #(state.elements or {}) }))
             local made, parts = pcall(scanParts, state, scan.suggestions, measure)
             if made then save(name, parts) else line("ERROR", "scan file: " .. tostring(parts)) end
         end
