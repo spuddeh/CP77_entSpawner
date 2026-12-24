@@ -354,7 +354,7 @@ local function drawScan()
             if item.switched then
                 local warn = colors.get("switched")
                 icon, name = "AlertOutline", "Gap on purpose"
-                tooltip = "Something can appear here: " .. item.switched .. ".\nThe game leaves this gap for it, so NPCs would walk through it if you accept. Reject it unless you know it is safe."
+                tooltip = "The game can switch something on here: " .. item.switched .. ". It may be there already.\nNPCs could walk through it if you accept. Reject it unless you know it is safe."
                 ImGui.PushStyleColor(ImGuiCol.Text, warn[1] / 255, warn[2] / 255, warn[3] / 255, 1)
             end
             if ImGui.Selectable(string.format("%d  %s %s%s, %.0f m away", index, IconGlyphs[icon], name, size, item.distance), was) ~= was then

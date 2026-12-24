@@ -628,7 +628,10 @@ function navmeshOutline.fit(points, tolerance)
     return corners
 end
 
----Moves every side of an outline out by a distance, keeping its corners sharp.
+-- A corner that would reach further out than this many times the distance is cut off square.
+local SHARPEST = 1.5
+
+---Moves every side of an outline out by a distance. Corners stay sharp, but for spikes.
 ---@param points table[] Counter-clockwise.
 ---@param distance number In cells.
 ---@return table[]? points Nil when that would fold the outline over itself.
@@ -655,11 +658,17 @@ function navmeshOutline.grow(points, distance)
         else
             at = { q[1], q[2] }
         end
-        -- A needle-sharp corner would reach far out: it stops at twice the distance.
         local dx, dy = at[1] - point[1], at[2] - point[2]
         local length = math.sqrt(dx * dx + dy * dy)
-        if length > 2 * distance then at = { point[1] + dx / length * 2 * distance, point[2] + dy / length * 2 * distance } end
-        out[index] = at
+        if length > SHARPEST * distance and turn > 0 then
+            -- Cut at the distance from the corner itself, so that it is still kept clear all round.
+            local back = (length - distance) / math.sqrt(1 - (distance / length) ^ 2)
+            out[#out + 1] = { at[1] - p[3] * back, at[2] - p[4] * back }
+            at = { at[1] + q[3] * back, at[2] + q[4] * back }
+        elseif length > 2 * distance then
+            at = { point[1] + dx / length * 2 * distance, point[2] + dy / length * 2 * distance }
+        end
+        out[#out + 1] = at
     end
 
     if loopArea(out) <= loopArea(points) or crossing(out) then return nil end
