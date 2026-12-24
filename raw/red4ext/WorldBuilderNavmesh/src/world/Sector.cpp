@@ -89,12 +89,14 @@ public:
 
   std::string_view Name(uint32_t aIndex) const { return aIndex < Count(kNames) ? Text(Number(Row(kNames, aIndex, kNameRow))) : std::string_view{}; }
 
-  // The number of a path another file is named by. It is kept as text.
+  // The path another file is named by, counted from 1.
+  std::string_view ImportPath(uint32_t aIndex) const {
+    return aIndex == 0 || aIndex > Count(kImports) ? std::string_view{} : Text(Number(Row(kImports, aIndex - 1, kImportRow)));
+  }
+
+  // The number that path stands for.
   uint64_t Import(uint32_t aIndex) const {
-    if (aIndex == 0 || aIndex > Count(kImports)) {
-      return 0;
-    }
-    const std::string_view path = Text(Number(Row(kImports, aIndex - 1, kImportRow)));
+    const std::string_view path = ImportPath(aIndex);
     return path.empty() ? 0 : PathNumber(path.data(), path.size());
   }
 
@@ -160,8 +162,8 @@ private:
 
 // What a node says of its meshes.
 struct Node {
-  bool read = false, whole = true;
-  std::vector<uint64_t> meshes; // one for each entry of a node that holds many
+  bool read = false, whole = true, entity = false;
+  std::vector<uint64_t> files;  // one for each entry of a node that holds many
   std::vector<Place> places;    // from each of its rows, for one that is a group
 };
 
@@ -173,25 +175,27 @@ bool IsSolid(std::string_view aType) {
   return std::find(std::begin(kNot), std::end(kNot), aType) == std::end(kNot) && aType.find("Proxy") == std::string_view::npos;
 }
 
+// Reads the numbers of a point or a turn.
+void Numbers(const File &aFile, Cursor aData, const std::string_view (&aNames)[4], float *aOut, int aMost) {
+  aFile.Properties(aData, [&](std::string_view name, Cursor value) {
+    for (int n = 0; n < aMost; ++n) {
+      if (name == aNames[n]) {
+        aOut[n] = value.Get<float>();
+      }
+    }
+  });
+}
+
 std::vector<Place> Places(const File &aFile, Cursor aData) {
   std::vector<Place> places;
   const uint32_t count = aData.Get<uint32_t>();
   for (uint32_t i = 0; i < count && aData.Ok(); ++i) {
     Place place;
-    const auto numbers = [&](Cursor data, const std::string_view (&names)[4], float *out, int most) {
-      aFile.Properties(data, [&](std::string_view name, Cursor value) {
-        for (int n = 0; n < most; ++n) {
-          if (name == names[n]) {
-            out[n] = value.Get<float>();
-          }
-        }
-      });
-    };
     const bool whole = aFile.Properties(aData, [&](std::string_view name, Cursor value) {
       if (name == "position") {
-        numbers(value, {"X", "Y", "Z", "W"}, place.at, 3);
+        Numbers(aFile, value, {"X", "Y", "Z", "W"}, place.at, 3);
       } else if (name == "orientation") {
-        numbers(value, {"i", "j", "k", "r"}, place.turn, 4);
+        Numbers(aFile, value, {"i", "j", "k", "r"}, place.turn, 4);
       }
     });
     if (!whole) {
@@ -213,10 +217,12 @@ void ReadNode(const File &aFile, uint32_t aObject, Node &aOut) {
   if (!IsSolid(type)) {
     return;
   }
-  uint64_t mesh = 0;
+  uint64_t mesh = 0, entity = 0;
   aOut.whole = aFile.Properties(data, [&](std::string_view name, Cursor value) {
     if (name == "mesh" || (name == "staticMesh" && mesh == 0)) {
       mesh = aFile.Import(value.Get<uint16_t>());
+    } else if (name == "entityTemplate") {
+      entity = aFile.Import(value.Get<uint16_t>());
     } else if (name == "instanceTransforms") {
       aOut.places = Places(aFile, value);
     }
@@ -224,8 +230,9 @@ void ReadNode(const File &aFile, uint32_t aObject, Node &aOut) {
   // How long an entry is, for the nodes that hold many meshes. Each starts with its mesh.
   const size_t entry = type == "worldCookedStaticMeshNode" ? 33 : 0;
   if (entry == 0) {
-    if (mesh != 0) {
-      aOut.meshes.push_back(mesh);
+    aOut.entity = entity != 0;
+    if (aOut.entity || mesh != 0) {
+      aOut.files.push_back(aOut.entity ? entity : mesh);
     }
     return;
   }
@@ -234,7 +241,7 @@ void ReadNode(const File &aFile, uint32_t aObject, Node &aOut) {
     for (int64_t n = 0; n < size / static_cast<int64_t>(entry) && data.Ok(); ++n) {
       Cursor one(data.Take(entry), entry);
       if (data.Ok()) {
-        aOut.meshes.push_back(one.Get<uint64_t>());
+        aOut.files.push_back(one.Get<uint64_t>());
       }
     }
   }
@@ -358,7 +365,7 @@ bool Read(const uint8_t *aData, size_t aSize, bool aAll, BlockReader aBlock, voi
       aError = "a node it holds is cut short";
       return false;
     }
-    if (node.meshes.empty()) {
+    if (node.files.empty()) {
       continue;
     }
     const uint8_t *from = &rows[row * kRow];
@@ -367,11 +374,12 @@ bool Read(const uint8_t *aData, size_t aSize, bool aAll, BlockReader aBlock, voi
     Item item;
     item.row = row;
     item.range = static_cast<uint16_t>((std::max)(range, decltype(range){0}));
-    item.mesh = node.meshes.size() == 1 ? node.meshes[0] : entry < node.meshes.size() ? node.meshes[entry] : 0;
+    item.entity = node.entity;
+    item.file = node.files.size() == 1 ? node.files[0] : entry < node.files.size() ? node.files[entry] : 0;
     std::memcpy(item.at, from, sizeof(item.at));
     std::memcpy(item.turn, from + 16, sizeof(item.turn));
     std::memcpy(item.size, from + kRowSize, sizeof(item.size));
-    if (item.mesh == 0) {
+    if (item.file == 0) {
       continue;
     }
     if (node.places.empty()) {
@@ -383,6 +391,42 @@ bool Read(const uint8_t *aData, size_t aSize, bool aAll, BlockReader aBlock, voi
     }
   }
   return true;
+}
+
+bool MeshBox(const uint8_t *aData, size_t aSize, float aLow[3], float aHigh[3]) {
+  File file;
+  std::string_view type;
+  Cursor data(nullptr, 0);
+  if (!file.Open(aData, aSize) || !file.Object(0, type, data) || type != "CMesh") {
+    return false;
+  }
+  bool found = false;
+  file.Properties(data, [&](std::string_view name, Cursor value) {
+    if (name != "boundingBox") {
+      return;
+    }
+    found = file.Properties(value, [&](std::string_view side, Cursor corner) {
+      if (side == "Min" || side == "Max") {
+        Numbers(file, corner, {"X", "Y", "Z", "W"}, side == "Min" ? aLow : aHigh, 3);
+      }
+    });
+  });
+  return found && aLow[0] <= aHigh[0] && aLow[1] <= aHigh[1] && aLow[2] <= aHigh[2];
+}
+
+bool IsSeen(const uint8_t *aData, size_t aSize) {
+  File file;
+  if (!file.Open(aData, aSize)) {
+    return false;
+  }
+  for (uint32_t i = 1; i <= file.Count(kImports); ++i) {
+    const std::string_view path = file.ImportPath(i);
+    const std::string_view end = path.substr((std::min)(path.size(), path.rfind('.')));
+    if (end == ".mesh" || end == ".w2mesh" || end == ".app") {
+      return true;
+    }
+  }
+  return false;
 }
 
 } // namespace sectorfile

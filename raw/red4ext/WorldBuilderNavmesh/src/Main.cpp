@@ -10,6 +10,7 @@
 #include "Links.hpp"
 #include "LiveTiles.hpp"
 #include "MeshShape.hpp"
+#include "Switched.hpp"
 #include "View.hpp"
 #include "tile/Builder.hpp"
 #include "tile/Tile.hpp"
@@ -780,6 +781,47 @@ void Native_MeshAnswer(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED
   }
 }
 
+// native func WBSwitchedFind(gaps: array<Float>) -> Int32
+// Each gap is how many floors, each its corners n and 3 n numbers, then how many cut-outs, the same. See Switched::Start.
+void Native_SwitchedFind(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, int32_t *aOut, const RED4ext::rtti::IType *) {
+  RED4ext::DynArray<float> values;
+  RED4ext::GetParameter(aFrame, &values);
+  aFrame->code++;
+  std::vector<Switched::Gap> gaps;
+  uint32_t at = 0;
+  const auto next = [&] { return at < values.size() ? values[at++] : 0.0F; };
+  const auto outlines = [&](std::vector<Switched::Outline> &aInto) {
+    for (int left = static_cast<int>(next()); left > 0 && at < values.size(); --left) {
+      Switched::Outline outline;
+      for (int corners = static_cast<int>(next()); corners > 0 && at < values.size(); --corners) {
+        Switched::Point point;
+        point.x = next(), point.y = next(), point.z = next();
+        outline.push_back(point);
+      }
+      aInto.push_back(std::move(outline));
+    }
+  };
+  while (at < values.size()) {
+    Switched::Gap gap;
+    outlines(gap.floors);
+    outlines(gap.cuts);
+    gaps.push_back(std::move(gap));
+  }
+  const int number = Switched::Start(std::move(gaps));
+  if (aOut) {
+    *aOut = number;
+  }
+}
+
+// native func WBSwitchedAnswer(number: Int32) -> array<String>
+void Native_SwitchedAnswer(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::DynArray<RED4ext::CString> *aOut,
+                           const RED4ext::rtti::IType *) {
+  int32_t number = 0;
+  RED4ext::GetParameter(aFrame, &number);
+  aFrame->code++;
+  ReturnTexts(aOut, Switched::Answer(number));
+}
+
 // native func WBMeshStatus() -> String
 void Native_MeshStatus(RED4ext::IScriptable *, RED4ext::CStackFrame *aFrame, RED4ext::CString *aOut, const RED4ext::rtti::IType *) {
   aFrame->code++;
@@ -843,6 +885,8 @@ void RegisterNatives() {
                  {{"array:String", "paths"}, {"array:Float", "places"}, {"array:Float", "cells"}, {"Float", "step"}, {"Float", "low"}, {"Float", "tall"}, {"Float", "top"}},
                  "Int32");
   RegisterNative("WBMeshAnswer", &Native_MeshAnswer, {{"Int32", "number"}}, "array:Float");
+  RegisterNative("WBSwitchedFind", &Native_SwitchedFind, {{"array:Float", "gaps"}}, "Int32");
+  RegisterNative("WBSwitchedAnswer", &Native_SwitchedAnswer, {{"Int32", "number"}}, "array:String");
   RegisterNative("WBMeshStatus", &Native_MeshStatus, {});
   RegisterNative("WBMeshShape", &Native_MeshShape, {{"String", "path"}}, "array:Float");
   RegisterNative("WBCollisionFlags", &Native_CollisionFlags, {{"handle:entIComponent", "component"}, {"Int32", "flags"}});

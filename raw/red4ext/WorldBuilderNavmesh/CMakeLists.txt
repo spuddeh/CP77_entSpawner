@@ -82,12 +82,14 @@ add_library(WorldBuilderNavmesh SHARED
     src/LiveTiles.cpp
     src/Links.cpp
     src/Collision.cpp
+    src/GameFile.cpp
     src/MeshShape.cpp
+    src/Switched.cpp
     src/View.cpp
     src/Draw.cpp
 )
 target_include_directories(WorldBuilderNavmesh PRIVATE "${RED4EXT_SDK_DIR}/include")
-target_link_libraries(WorldBuilderNavmesh PRIVATE navtile meshshape)
+target_link_libraries(WorldBuilderNavmesh PRIVATE navtile meshshape sectorfile)
 target_compile_definitions(WorldBuilderNavmesh PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS)
 
 # A PDB for reading crash reports. /DEBUG turns off the linker's size options unless they are asked for, and

@@ -1,4 +1,4 @@
-// Reads sectors and writes what they hold, one line a mesh: sectorfile_test <oo2ext_7_win64.dll> <folder> <out>
+// Reads sectors and writes what they hold, one line a thing: sectorfile_test <oo2ext_7_win64.dll> <folder> <out>
 // Each file in the folder is a sector as it is stored, behind the stored and unpacked size of its main part.
 #include "mesh/File.hpp"
 #include "world/Sector.hpp"
@@ -88,8 +88,8 @@ int main(int argc, char **argv) {
       const std::string name = files[i].stem().string();
       for (const auto &item : sector.items) {
         char line[320];
-        snprintf(line, sizeof(line), "%s %u %u %llu %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g\n", name.c_str(), item.row, item.range,
-                 static_cast<unsigned long long>(item.mesh), item.at[0], item.at[1], item.at[2], item.turn[0], item.turn[1], item.turn[2],
+        snprintf(line, sizeof(line), "%s %u %u %u %llu %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g\n", name.c_str(), item.row, item.range, item.entity,
+                 static_cast<unsigned long long>(item.file), item.at[0], item.at[1], item.at[2], item.turn[0], item.turn[1], item.turn[2],
                  item.turn[3], item.size[0], item.size[1], item.size[2]);
         text += line;
       }

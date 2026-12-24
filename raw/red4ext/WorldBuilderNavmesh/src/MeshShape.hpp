@@ -18,6 +18,15 @@ float Cast(const char *aPath, const float aOrigin[3], const float aDirection[3])
 struct Placed {
   std::string path;
   double at[3], x[3], y[3], z[3];
+  // For StartOver: what it is called in the answer, and the only places it is asked about.
+  int number = 0;
+  std::vector<size_t> over;
+};
+
+// Floor as cells on a grid: x, y, z in the world for each.
+struct Cells {
+  double step = 0;
+  std::vector<double> places;
 };
 
 // Starts looking for the places to stand on some meshes, taken as one thing, and answers the number to ask Answer by. For each:
@@ -29,6 +38,10 @@ int StartSurfaces(const std::vector<Placed> &aMeshes);
 
 // The same for which cells some meshes block, see meshshape::FindBlocked. Cells are x, y, z in the world. One number a cell.
 int StartBlocked(const std::vector<Placed> &aMeshes, std::vector<double> aCells, double aStep, double aLow, double aTall, double aTop);
+
+// The same for which meshes have some of them over which floors, from aLow to aTop over it. A mesh's number and a floor's place in
+// aCells, counted from 0, for each such pair.
+int StartOver(const std::vector<Placed> &aMeshes, std::vector<Cells> aCells, double aLow, double aTop);
 
 // Called every frame until it is done: meshes are read a few at a time, and the rest is done away from the game's own thread.
 // {0} until then, {-1} for a number that is not known, and once 1, the meshes left out n, which ones, and what was found.
