@@ -69,7 +69,8 @@ local SAME_FLOOR = 0.3
 local ROOF, BUILDING_AREA, BUILDING_WALLS, BUILDING_SHARE, WALL, BUILDING_NAVMESH = 6, 8, 1.5, 0.05, 2.2, 0.7
 -- A thing low enough to be ignored gets no floor of its own when it is smaller than THING_AREA (square metres), nothing beside it is
 -- higher, and floor lies along at least THING_OPEN of its sides. A step of stairs has the next one beside it.
-local THING_AREA, THING_OPEN = 6, 0.4
+-- One with an edge all along the floor round it, such as a bed with the shelf behind it, is a thing up to EDGE_AREA.
+local THING_AREA, THING_OPEN, EDGE_AREA = 6, 0.4, 10
 -- Two fine cells beside each other are on one surface when they differ less than this in height, metres.
 local ONE_SURFACE = 0.1
 -- How many fine cells each way a plane is laid through, and how far off in height (metres) is past an edge.
@@ -118,8 +119,8 @@ local SOLID_MARGIN, FINE_MARGIN = 0.15, 0.05
 local MISSING = 6
 -- From there floor is put as far as this many fine cells towards what is solid.
 local MISSING_REACH = 5
--- The least of both, square metres.
-local MIN_MISSING, MIN_FLOOR = 0.2, 1.5
+-- The least of both, square metres. A hole with navmesh all round it is taken from MIN_HOLE_FLOOR on.
+local MIN_MISSING, MIN_FLOOR, MIN_HOLE_FLOOR = 0.2, 1.5, 0.3
 -- New floor reaches this many fine cells over the navmesh beside it. What is on the navmesh is left
 -- out when it is built, and more than its outline can be off by leaves no slit between the two.
 local FLOOR_OVERLAP = 2
@@ -533,10 +534,11 @@ local function listDrawn()
     return list
 end
 
----Finds the floor that was built a little over the navmesh: `raised` on each of its cells is how far over.
+---Finds the large level floors under the navmesh, and those that were built a little over it: `raised` on each of their cells
+---is how far over it they are. Beside a step, each side has its own.
 local function findRaised()
     local function isOver(cell)
-        return cell and cell.top and cell.top > LEAST_HEIGHT and cell.top <= COVERED and not cell.crouch
+        return cell and cell.top and cell.top <= COVERED and not cell.crouch
     end
 
     local seen = {}
@@ -556,18 +558,30 @@ local function findRaised()
                 end
             end
             if #sheet * STEP * STEP >= RAISED_AREA then
-                for _, cell in ipairs(sheet) do cell.raised = cell.top end
+                for _, cell in ipairs(sheet) do cell.raised = cell.top > LEAST_HEIGHT and cell.top or math.min(cell.top, 0) end
             end
         end
     end
 end
 
----How far the floor is from the navmesh at each cell: the lowest found close by, so that what
----stands on the floor is not taken for it. Then what stands on it.
+---How far the floor is from the navmesh at each cell: that of the nearest large floor, or the lowest found close by, so that
+---what stands on the floor is not taken for it. Then what stands on it.
 ---@param cells table[]
 local function findFloors(cells)
     for _, cell in ipairs(cells) do
         local low = cell.raised
+        if not low then
+            local nearest = math.huge
+            for di = -2, 2 do
+                for dj = -2, 2 do
+                    local near = s.nav[key(cell.i + di, cell.j + dj)]
+                    local distance = di * di + dj * dj
+                    if near and near.raised and (distance < nearest or distance == nearest and near.z + near.raised < cell.z + low) then
+                        low, nearest = near.z + near.raised - cell.z, distance
+                    end
+                end
+            end
+        end
         if not low then
             for di = -2, 2 do
                 for dj = -2, 2 do
@@ -1252,12 +1266,13 @@ local function findSurfaces()
     end
 end
 
----Puts the floor straight through things low enough to be ignored, such as a bed. The highest go first, so that a pillow is
----part of the bed by the time the bed is looked at.
+---Sorts out the small things that stand on the floor. One that is too high somewhere is solid, however gently its top slopes, and
+---so is one an edge over the floor with too little floor round it, such as a bed in an alcove. The floor goes straight through
+---any other. The highest go first, so that a pillow is part of the bed by the time the bed is looked at.
 local function levelThings()
     local small = {}
     for _, surface in ipairs(s.surfaces) do
-        if #surface.cells * FINE_STEP * FINE_STEP < THING_AREA then
+        if #surface.cells * FINE_STEP * FINE_STEP < EDGE_AREA then
             local sum = 0
             for _, cell in ipairs(surface.cells) do sum = sum + cell.z end
             surface.z = sum / #surface.cells
@@ -1268,6 +1283,7 @@ local function levelThings()
 
     for _, surface in ipairs(small) do
         local sides, lower, higher, beside = 0, 0, false, {}
+        local edges, rise = 0, 0
         for _, cell in ipairs(surface.cells) do
             for _, side in ipairs(SIDES) do
                 local near = s.floor[key(cell.i + side[1], cell.j + side[2])]
@@ -1276,7 +1292,10 @@ local function levelThings()
                     sides = sides + 1
                     if other and near.z > cell.z then
                         higher = true
-                    elseif other and cell.z - near.z <= s.minHeight then
+                    elseif other then
+                        edges, rise = edges + 1, rise + cell.z - near.z
+                    end
+                    if other and near.z <= cell.z and cell.z - near.z <= s.minHeight then
                         lower = lower + 1
                         local known = beside[other] or { count = 0, z = 0 }
                         beside[other] = known
@@ -1286,7 +1305,19 @@ local function levelThings()
             end
         end
 
-        if not higher and sides > 0 and lower / sides >= THING_OPEN and #surface.cells * FINE_STEP * FINE_STEP < THING_AREA then
+        local solid = false
+        if not higher and edges > 0 then
+            local top = -math.huge
+            for _, cell in ipairs(surface.cells) do top = math.max(top, cell.z) end
+            local low = math.huge
+            for other in pairs(beside) do low = math.min(low, beside[other].z / beside[other].count) end
+            local isLarge = #surface.cells * FINE_STEP * FINE_STEP >= THING_AREA
+            solid = top - low > s.minHeight and not isLarge or rise / edges > EDGE and (isLarge or lower / sides < THING_OPEN)
+        end
+
+        if solid then
+            for _, cell in ipairs(surface.cells) do s.solid[key(cell.i, cell.j)], cell.surface = true, nil end
+        elseif not higher and sides > 0 and lower / sides >= THING_OPEN and #surface.cells * FINE_STEP * FINE_STEP < THING_AREA then
             local into, most = nil, nil
             for other, known in pairs(beside) do
                 if not most or known.count > most.count then into, most = other, known end
@@ -1356,6 +1387,18 @@ local function withoutSpurs(cells)
     return out
 end
 
+---Whether a place that wants floor has navmesh along all its sides, so that it is a hole in it.
+---@param group integer[]
+local function enclosed(group)
+    for _, k in ipairs(group) do
+        for index = 1, #SIDE_KEYS do
+            local near = s.floor[k + SIDE_KEYS[index]]
+            if not near or not near.height and not s.bare[k + SIDE_KEYS[index]] then return false end
+        end
+    end
+    return true
+end
+
 ---The ground that wants floor, a step at a time.
 ---@param tight table<integer, boolean> The cells a person's width from what is solid.
 ---@param walled table<integer, boolean> Those the game leaves along its walls.
@@ -1410,10 +1453,11 @@ local function floorSuggestions(out, tight, walled)
             end
             if 2 * indoors < #group then building = nil end
             area = #group * FINE_STEP * FINE_STEP
-            if area < (building and MIN_ROOM or MIN_FLOOR) then return nil end
+            local isHole = not building and area < MIN_FLOOR and area >= MIN_HOLE_FLOOR and enclosed(group)
+            if not isHole and area < (building and MIN_ROOM or MIN_FLOOR) then return nil end
 
             outlineStep = outline.start(cells, {}, { step = FINE_STEP, originX = s.ox, originY = s.oy, sameFacing = 0.9, planeTolerance = 0.3,
-                minArea = building and MIN_ROOM or 0.8, simplify = FLOOR_STRAIGHT, fit = true, linkSpacing = 3, twoWayHeight = 1 })
+                minArea = building and MIN_ROOM or isHole and MIN_HOLE_FLOOR or 0.8, simplify = FLOOR_STRAIGHT, fit = true, linkSpacing = 3, twoWayHeight = 1 })
             return lay
         end
 

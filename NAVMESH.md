@@ -63,7 +63,7 @@ The surface tells the game what kind of ground it is. If you are not sure, use M
 
 **Not every hole in the game's navmesh is a mistake.** Some parts of the world are sector variants: sets of objects the game switches on and off, for example at a certain point in a quest. A hole with nothing in it may be the space for something that is not there right now.
 
-1. **Scan warns you about these holes.** One where the game can switch something on has an amber outline with stripes, and reads **Gap on purpose** in the list. Point at it to see the name of what appears there. Reject it unless you know it is safe.
+1. **Scan warns you about these holes.** One where the game can switch something on has an amber outline with stripes, and reads **Gap on purpose** in the list. Point at it to see the name of what can appear there. It may be there already. Reject it unless you know it is safe.
 2. **The warning covers objects from the game and from installed mods.** It cannot know about people or cars that scripts put there. If a hole on open ground has a clear shape and you do not know why it is there, leave it.
 3. **If NPCs start walking through objects later on, this could be why.** The objects were switched on after you filled their space. Delete the floor you added there.
 

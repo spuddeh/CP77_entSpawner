@@ -78,7 +78,7 @@ local function describe(fresh)
     local warned = 0
     for _, item in ipairs(navmeshScan.suggestions) do warned = warned + (item.switched and 1 or 0) end
     if warned > 0 then
-        navmeshScan.status = navmeshScan.status .. string.format(" %d %s there on purpose: something appears there later.", warned, warned == 1 and "is" or "are")
+        navmeshScan.status = navmeshScan.status .. string.format(" %d may be there on purpose: something can be switched on there.", warned)
     end
     if fresh and switched.unknown then
         navmeshScan.status = navmeshScan.status .. " Could not check for gaps that are there on purpose, so look before you accept."
