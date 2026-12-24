@@ -922,6 +922,9 @@ RED4EXT_C_EXPORT bool RED4EXT_CALL Main(RED4ext::v1::PluginHandle aHandle, RED4e
     if (!Collision::Load()) {
       aSdk->logger->Warn(aHandle, "collision flags are only seen once exported: an engine address is missing");
     }
+    if (!Switched::Load(aSdk, aHandle)) {
+      aSdk->logger->Warn(aHandle, "Scan cannot tell which gaps are there on purpose: the loading of a world could not be hooked");
+    }
     AddPostRegisterCallback(&RegisterNatives);
     if (Draw::Load(aSdk, aHandle)) {
       AddPostRegisterCallback(&Draw::RegisterNatives);

@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace sectorfile {
@@ -28,6 +29,18 @@ uint64_t PathNumber(const char *aText, size_t aSize);
 // always there too unless aAll. aBlock unpacks one of the blocks behind the main part.
 using BlockReader = bool (*)(void *aContext, size_t aIndex, std::vector<uint8_t> &aOut, std::string &aError);
 bool Read(const uint8_t *aData, size_t aSize, bool aAll, BlockReader aBlock, void *aContext, Sector &aOut, std::string &aError);
+
+// A sector as a streaming block lists it.
+struct Listed {
+  uint64_t path = 0;
+  bool quest = false;
+  float low[3] = {}, high[3] = {}; // whoever stands in this box has the sector loaded, but for a quest's, which says nothing
+  std::vector<std::pair<uint32_t, std::string>> names; // of its variants, by range
+};
+
+// Adds the sectors of a block that hold something the game switches on and off, from the main part of the block's file. aTotal gets
+// how many it lists in all.
+bool ReadBlock(const uint8_t *aData, size_t aSize, std::vector<Listed> &aOut, size_t &aTotal, std::string &aError);
 
 // The box round a mesh, in its own space, from the main part of its file. False when it has none.
 bool MeshBox(const uint8_t *aData, size_t aSize, float aLow[3], float aHigh[3]);

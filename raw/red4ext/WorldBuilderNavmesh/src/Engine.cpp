@@ -51,9 +51,6 @@ template <typename T> T At(const char *aBase, size_t aOffset) { return *reinterp
 constexpr size_t kEngineFramework = 0x348;
 constexpr size_t kFrameworkRuntimeScene = 0x18;
 constexpr size_t kNavigationSlot = 2;
-constexpr size_t kStreamingSlot = 27;
-// world::RuntimeSystemWorldStreaming: the Handle of its worldStreamingWorld.
-constexpr size_t kStreamingWorld = 0x270;
 constexpr size_t kNavigationLock = 0x48;
 constexpr size_t kNavigationNavmesh = 0x50;
 constexpr size_t kTileData = 0x50;
@@ -88,7 +85,7 @@ const char *NextTileIn(const void *aNavmesh, int32_t aX, int32_t aY, const char 
   return nullptr;
 }
 
-char *SystemIn(size_t aSlot, const char *aType) {
+char *NavigationSystem() {
   auto engine = reinterpret_cast<char *>(RED4ext::CGameEngine::Get());
   if (!engine) {
     return nullptr;
@@ -101,18 +98,16 @@ char *SystemIn(size_t aSlot, const char *aType) {
   if (!scene) {
     return nullptr;
   }
-  auto system = *reinterpret_cast<RED4ext::ISerializable **>(scene + 16 * aSlot);
+  auto system = *reinterpret_cast<RED4ext::ISerializable **>(scene + 16 * kNavigationSlot);
   if (!system) {
     return nullptr;
   }
   auto type = system->GetType();
-  if (!type || type->GetName() != RED4ext::CName(aType)) {
+  if (!type || type->GetName() != RED4ext::CName("worldRuntimeSystemNavigation")) {
     return nullptr;
   }
   return reinterpret_cast<char *>(system);
 }
-
-char *NavigationSystem() { return SystemIn(kNavigationSlot, "worldRuntimeSystemNavigation"); }
 
 } // namespace
 
@@ -136,13 +131,6 @@ void *Navmesh(int aAgent) {
 }
 
 char *System() { return NavigationSystem(); }
-
-void *StreamingWorld() {
-  auto system = SystemIn(kStreamingSlot, "worldRuntimeSystemWorldStreaming");
-  auto world = system ? *reinterpret_cast<RED4ext::ISerializable **>(system + kStreamingWorld) : nullptr;
-  auto type = world ? world->GetType() : nullptr;
-  return type && type->GetName() == RED4ext::CName("worldStreamingWorld") ? world : nullptr;
-}
 
 SystemLock::SystemLock(size_t aOffset) {
   auto system = NavigationSystem();
