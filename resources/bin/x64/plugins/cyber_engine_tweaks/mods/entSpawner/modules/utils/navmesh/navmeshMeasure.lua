@@ -69,7 +69,7 @@ local SAME_FLOOR = 0.3
 local ROOF, BUILDING_AREA, BUILDING_WALLS, BUILDING_SHARE, WALL, BUILDING_NAVMESH = 6, 8, 1.5, 0.05, 2.2, 0.7
 -- A thing low enough to be ignored gets no floor of its own when it is smaller than THING_AREA (square metres), nothing beside it is
 -- higher, and floor lies along at least THING_OPEN of its sides. A step of stairs has the next one beside it.
--- One with an edge all along the floor round it, such as a bed with the shelf behind it, is a thing up to EDGE_AREA.
+-- One that is more than EDGE over the floor round it, such as a bed with the shelf behind it, is a thing up to EDGE_AREA.
 local THING_AREA, THING_OPEN, EDGE_AREA = 6, 0.4, 10
 -- Two fine cells beside each other are on one surface when they differ less than this in height, metres.
 local ONE_SURFACE = 0.1
@@ -1276,9 +1276,9 @@ local function findSurfaces()
     end
 end
 
----Sorts out the small things that stand on the floor. One that is too high somewhere is solid, however gently its top slopes, and
----so is one an edge over the floor with too little floor round it, such as a bed in an alcove. The floor goes straight through
----any other. The highest go first, so that a pillow is part of the bed by the time the bed is looked at.
+---Sorts out the small things that stand on the floor. One that is an edge over it, such as a bed or a stool, is solid, and so is
+---one that is too high somewhere, however gently its top slopes. The floor goes straight through what is lower, such as a mat.
+---The highest go first, so that a pillow is part of the bed by the time the bed is looked at.
 local function levelThings()
     local small = {}
     for _, surface in ipairs(s.surfaces) do
@@ -1322,7 +1322,7 @@ local function levelThings()
             local low = math.huge
             for other in pairs(beside) do low = math.min(low, beside[other].z / beside[other].count) end
             local isLarge = #surface.cells * FINE_STEP * FINE_STEP >= THING_AREA
-            solid = top - low > s.minHeight and not isLarge or rise / edges > EDGE and (isLarge or lower / sides < THING_OPEN)
+            solid = top - low > s.minHeight and not isLarge or rise / edges > EDGE
         end
 
         if solid then
