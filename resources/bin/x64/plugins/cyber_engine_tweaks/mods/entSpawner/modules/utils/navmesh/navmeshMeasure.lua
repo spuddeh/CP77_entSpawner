@@ -76,6 +76,8 @@ local ROOF, BUILDING_AREA, BUILDING_WALLS, BUILDING_SHARE, WALL, BUILDING_NAVMES
 -- higher, and floor lies along at least THING_OPEN of its sides. A step of stairs has the next one beside it.
 -- One that is more than EDGE over the floor round it, such as a bed with the shelf behind it, is a thing up to EDGE_AREA.
 local THING_AREA, THING_OPEN, EDGE_AREA = 6, 0.4, 10
+-- The least a step of a stair takes up, in fine cells. What is smaller leads nowhere.
+local TREAD = 15
 -- Two fine cells beside each other are on one surface when they differ less than this in height, metres.
 local ONE_SURFACE = 0.1
 -- How many fine cells each way a plane is laid through, and how far off in height (metres) is past an edge.
@@ -1397,8 +1399,7 @@ local function findHeaps()
                     local cell = heap[index]
                     index = index + 1
                     local x, y = s.ox + cell.i * FINE_STEP - s.x, s.oy + cell.j * FINE_STEP - s.y
-                    -- What goes on out of reach is not known to be small.
-                    if x * x + y * y > (s.reach - 0.5) ^ 2 then isRamp = true end
+                    local isLast = x * x + y * y > (s.reach - 0.5) ^ 2
                     for _, side in ipairs(SIDES) do
                         local near = s.floor[key(cell.i + side[1], cell.j + side[2])]
                         if near and near.surface == surface and near.ground and near.z - near.ground > EDGE then
@@ -1409,7 +1410,10 @@ local function findHeaps()
                         elseif near and near.surface == surface then
                             isRamp = isRamp or near.ground ~= nil and near.ground - cell.ground > EDGE
                         elseif near and near.surface then
-                            isRamp = isRamp or near.z > cell.z and near.z - cell.z <= STEP_LIMIT
+                            isRamp = isRamp or #near.surface.cells >= TREAD and near.z > cell.z and near.z - cell.z <= STEP_LIMIT
+                        elseif not near then
+                            -- What goes on out of reach is not known to be small.
+                            isRamp = isRamp or isLast and not s.solid[key(cell.i + side[1], cell.j + side[2])]
                         end
                     end
                 end
@@ -1465,7 +1469,7 @@ local function levelThings()
                 if other ~= surface then
                     sides = sides + 1
                     if other and near.z > cell.z then
-                        higher = true
+                        higher = higher or #other.cells >= TREAD
                     elseif other then
                         edges, rise = edges + 1, rise + cell.z - near.z
                     end
