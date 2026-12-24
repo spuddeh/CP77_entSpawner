@@ -34,8 +34,10 @@ local HEAD_ROOM = 1.8
 local COLLISION_GROUP = "PlayerBlocker"
 -- The collision that stands in the way: the same, and loose things such as carts and bins.
 local OBSTACLE_GROUP = "VehicleBlocker"
--- How far (metres) from a vehicle or a person a thing that can move counts as part of it.
-local MOVER_REACH = { vehicle = 8, person = 1 }
+-- What only vehicles have. People are in neither of the two above.
+local VEHICLE_GROUP = "Vehicle"
+-- What is hit this near (metres) a vehicle's middle can be the vehicle.
+local VEHICLE_REACH = 8
 -- Vehicles drive on while the ground is measured, so where they are is looked up again this often, seconds.
 local MOVERS_AGAIN = 0.25
 
@@ -58,6 +60,9 @@ local INDOORS = 3
 -- Floor built over navmesh, such as a house on open ground, is floor and no obstacle up to COVERED above it. It is told from a
 -- thing that stands there by its size (square metres), and by neighbouring cells that differ less than this in height, metres.
 local RAISED_AREA, RAISED_STEP = 5, 0.06
+-- Ground that rises evenly, such as stairs or a hillside: at least and at most this steep, and no cell further than this
+-- (metres) off the slope. A seat with a back over it is steeper than the most.
+local SLOPE_LEAST, SLOPE_MOST, SLOPE_OFF = 0.2, 1.1, 0.15
 
 -- Floor further above the floor a ray is over than this (metres) is another floor.
 local SAME_FLOOR = 0.3
@@ -87,9 +92,11 @@ local SWEEP_RISE, SWEEP_CELLS, SWEEP_SKIP = 0.1, 80, 0.04
 local SWEEP_PART = 3000
 -- What a ray hits is taken to be this far (metres) past the hit.
 local INTO = 0.03
+-- What is thicker than this (metres) is not taken for one solid thing.
+local THICKEST = 3
 
--- The low parts of a thing count with it from this height (metres) up, when some of it is as high
--- as what counts and no more than this many fine cells from navmesh.
+-- What is no higher than this (metres) over the navmesh can be the floor itself. The low parts of a thing count with it from
+-- EDGE up, when some of it is as high as what counts and no more than this many fine cells from navmesh.
 local LOW_PART, TALL_REACH = 0.14, 2
 -- They reach no further than this many fine cells from it, and only when this many fine cells of
 -- it are there to bring them: past that it is the ground that rises.
@@ -207,25 +214,29 @@ local function cast(x1, y1, z1, x2, y2, z2, group)
     local position = hit.position
     for _, mover in ipairs(s.movers) do
         local dx, dy = position.x - mover.x, position.y - mover.y
-        if dx * dx + dy * dy <= mover.reach * mover.reach and math.abs(position.z - mover.z) < 4 then
+        if dx * dx + dy * dy <= VEHICLE_REACH * VEHICLE_REACH and math.abs(position.z - mover.z) < 4 then
             s.rays = s.rays + 1
-            ok, hit = raycast(queries, from, to, group, true, false)
-            if not ok then return nil, nil end
-            position = hit.position
+            local isVehicle, vehicle = raycast(queries, from, to, VEHICLE_GROUP, false, false)
+            local at = isVehicle and vehicle.position
+            if at and math.abs(at.x - position.x) + math.abs(at.y - position.y) + math.abs(at.z - position.z) < 0.1 then
+                s.rays = s.rays + 1
+                ok, hit = raycast(queries, from, to, group, true, false)
+                if not ok then return nil, nil end
+                position = hit.position
+            end
             break
         end
     end
     return position, hit
 end
 
----The vehicles and people near the player.
+---The vehicles near the player.
 local function moversAround(reach)
     local movers = {}
     for _, entity in ipairs(GetPlayer():GetEntitiesAroundObject(reach)) do
-        local kind = entity:IsA("vehicleBaseObject") and "vehicle" or entity:IsA("gamePuppet") and "person" or nil
-        if kind then
+        if entity:IsA("vehicleBaseObject") then
             local position = entity:GetWorldPosition()
-            movers[#movers + 1] = { x = position.x, y = position.y, z = position.z, reach = MOVER_REACH[kind] }
+            movers[#movers + 1] = { x = position.x, y = position.y, z = position.z }
         end
     end
     return movers
@@ -280,8 +291,9 @@ end
 ---@param step number
 ---@param heights number[] Above the floor.
 ---@param onHit fun(x: number, y: number, dx: integer, dy: integer, row: integer, base: number) What was hit, the way the ray went, its row and the height of its floor.
+---@param group string? What to look for, what stands in the way when left out.
 ---@return fun(): boolean step Answers true when every ray is cast.
-local function sweep(map, step, heights, onHit)
+local function sweep(map, step, heights, onHit, group)
     local runs = {}
     ---Lists the rays along the rows some cells are the start of.
     ---@param starts table[]
@@ -335,7 +347,7 @@ local function sweep(map, step, heights, onHit)
                 local x, y = way == 1 and run.x1 or run.x2, way == 1 and run.y1 or run.y2
                 local ex, ey = way == 1 and run.x2 or run.x1, way == 1 and run.y2 or run.y1
                 while (ex - x) * dx + (ey - y) * dy > 0.001 do
-                    local hit = cast(x, y, z, ex, ey, z, OBSTACLE_GROUP)
+                    local hit = cast(x, y, z, ex, ey, z, group or OBSTACLE_GROUP)
                     if not hit then break end
                     met = true
                     onHit(hit.x, hit.y, dx, dy, run.row, run.base, index, way)
@@ -361,6 +373,33 @@ local function marker(map, step, marks)
     return function(x, y, dx, dy, _, base)
         local k = cellKey(x + dx * INTO, y + dy * INTO, step)
         if map[k] and map[k].base - base <= SAME_FLOOR then marks[k] = map[k] end
+    end
+end
+
+---Marks what rays go into, and all of it between where they go in and where the ones coming back do: nothing is hit from the
+---inside.
+---@return function onHit For `sweep`.
+local function fillSolid()
+    local ins, runRow, runBase, runIndex, runAxis = {}, nil, nil, nil, nil
+    return function(x, y, dx, dy, row, base, index, way)
+        local axis = dx ~= 0
+        if row ~= runRow or base ~= runBase or index ~= runIndex or axis ~= runAxis then
+            ins, runRow, runBase, runIndex, runAxis = {}, row, base, index, axis
+        end
+        s.solid[cellKey(x + dx * INTO, y + dy * INTO, FINE_STEP)] = true
+        local at = axis and x or y
+        if way == 1 then
+            ins[#ins + 1] = at
+            return
+        end
+        local from
+        for _, into in ipairs(ins) do
+            if into <= at and (not from or into > from) then from = into end
+        end
+        if not from or at - from > THICKEST then return end
+        for along = from + INTO, at - INTO, FINE_STEP do
+            s.solid[cellKey(axis and along or x, axis and y or along, FINE_STEP)] = true
+        end
     end
 end
 
@@ -564,13 +603,47 @@ local function findRaised()
     end
 end
 
----How far the floor is from the navmesh at each cell: that of the nearest large floor, or the lowest found close by, so that
----what stands on the floor is not taken for it. Then what stands on it. Where the floor round a cell is level, `floor` is its
----height: the navmesh over a level floor can have a hump in it.
+---Finds the ground that rises evenly round each cell: `slope` is its height there and how much it rises a cell each way.
+---@param cells table[]
+local function findSlopes(cells)
+    for _, cell in ipairs(cells) do
+        cell.slope = nil
+        if cell.top and not cell.raised then
+            local round, n = {}, 0
+            local si, sj, sz, sii, sjj, sij, siz, sjz = 0, 0, 0, 0, 0, 0, 0, 0
+            for di = -1, 1 do
+                for dj = -1, 1 do
+                    local near = s.nav[key(cell.i + di, cell.j + dj)]
+                    local z = near and near.top and near.z + near.top - cell.z
+                    if z and math.abs(z - cell.top) <= 2 * SLOPE_MOST * STEP then
+                        n = n + 1
+                        round[n] = { di, dj, z }
+                        si, sj, sz = si + di, sj + dj, sz + z
+                        sii, sjj, sij, siz, sjz = sii + di * di, sjj + dj * dj, sij + di * dj, siz + di * z, sjz + dj * z
+                    end
+                end
+            end
+            local ii, jj, ij = sii - si * si / n, sjj - sj * sj / n, sij - si * sj / n
+            local iz, jz, det = siz - si * sz / n, sjz - sj * sz / n, ii * jj - ij * ij
+            if n >= 6 and det > 0.5 then
+                local a, b = (iz * jj - jz * ij) / det, (jz * ii - iz * ij) / det
+                local z = (sz - a * si - b * sj) / n
+                local steep, isEven = math.sqrt(a * a + b * b) / STEP, true
+                for _, near in ipairs(round) do isEven = isEven and math.abs(z + a * near[1] + b * near[2] - near[3]) <= SLOPE_OFF end
+                if isEven and steep >= SLOPE_LEAST and steep <= SLOPE_MOST then cell.slope = { cell.z + z, a, b } end
+            end
+        end
+    end
+end
+
+---How far the floor is from the navmesh at each cell: that of the nearest large floor or slope, or the lowest found close by, so
+---that what stands on the floor is not taken for it. Then what stands on it. Where the floor round a cell is level, `floor` is its
+---height: the navmesh over a level floor can have a hump in it. A floor further off is another storey's, and on stairs a cell
+---that shows its own ground does not go by the floor at their foot.
 ---@param cells table[]
 local function findFloors(cells)
     for _, cell in ipairs(cells) do
-        local low = cell.raised
+        local low, isSlope = cell.raised, false
         cell.floor = nil
         if not low then
             local nearest = math.huge
@@ -579,19 +652,24 @@ local function findFloors(cells)
                     local near = s.nav[key(cell.i + di, cell.j + dj)]
                     local distance = di * di + dj * dj
                     if near and near.raised and (distance < nearest or distance == nearest and near.z + near.raised < cell.z + low) then
-                        low, nearest = near.z + near.raised - cell.z, distance
+                        local off = near.z + near.raised - cell.z
+                        local isOwn = cell.top and cell.top <= 0 and math.abs(cell.top - off) > EDGE
+                        if off >= -NAV_LIFT and off <= LOW_PART and not isOwn then low, nearest, isSlope = off, distance, false end
+                    elseif near and near.slope and distance < nearest then
+                        local off = near.slope[1] - near.slope[2] * di - near.slope[3] * dj - cell.z
+                        if off >= -NAV_LIFT and off <= EDGE then low, nearest, isSlope = off, distance, true end
                     end
                 end
             end
         end
         if low then
-            cell.floor = cell.z + low
+            cell.floor = not isSlope and cell.z + low or nil
         else
             local lowest, highest = math.huge, -math.huge
             for di = -2, 2 do
                 for dj = -2, 2 do
                     local near = s.nav[key(cell.i + di, cell.j + dj)]
-                    local level = near and near.top and near.top <= LOW_PART and math.min(near.top, 0)
+                    local level = near and near.top and near.top <= LOW_PART and math.abs(near.z - cell.z) <= NAV_LIFT and math.min(near.top, 0)
                     if level then
                         low = math.min(low or level, level)
                         lowest, highest = math.min(lowest, near.z + near.top), math.max(highest, near.z + near.top)
@@ -599,6 +677,8 @@ local function findFloors(cells)
                 end
             end
             if low and highest - lowest <= RAISED_STEP then cell.floor, low = lowest, lowest - cell.z end
+            -- The navmesh can be further over the ground beside a cell than at it, and no floor is under all the ground there is.
+            if low then low = math.max(low, math.min(lowest - cell.z, 0)) end
         end
         cell.low = math.max(low or 0, -NAV_LIFT)
         if isDrawn(cell) then cell.low, cell.floor = 0, nil end
@@ -1190,6 +1270,13 @@ local function testFloor(cell)
         cell.topped = true
         return
     end
+    -- What can be moved, such as a stool, is only in the way of this one.
+    local thing = cast(x, y, cell.z + HEAD_ROOM - 0.1, x, y, hit.z + EDGE, OBSTACLE_GROUP)
+    if thing then
+        s.solid[key(cell.i, cell.j)] = true
+        cell.topped = true
+        return
+    end
     local normal = ray.normal
     if normal.z >= MIN_UP then
         -- Its height is from a cell three times its size, which can be on the other side of an edge.
@@ -1714,6 +1801,7 @@ local STEPS = {
     { "ramps", function() return growNavmesh end },
     { "tops", function() return inParts(s.navList, 20, function(part) for _, cell in ipairs(part) do readTop(cell) end end) end },
     { "raised floors", function() findRaised() end },
+    { "slopes", function() return inParts(s.navList, 400, findSlopes) end },
     { "floors", function()
         s.drawn = listDrawn()
         return inParts(s.navList, 400, findFloors)
@@ -1812,6 +1900,10 @@ local STEPS = {
             end
         end)
     end },
+    -- Some walls and tall things are in this group alone, and a ray down from head height starts inside them.
+    { "floor walls round", function()
+        return sweep(s.floor, FINE_STEP, wayHeights(), fillSolid(), COLLISION_GROUP)
+    end },
     { "floor tops", function() return inParts(s.floorList, 20, function(part) for _, cell in ipairs(part) do testFloor(cell) end end) end },
     { "floor smooth", function() return inParts(s.floorList, 300, smoothFloor) end },
     { "floor smoothed", function() useSmooth() end },
@@ -1883,7 +1975,7 @@ function navmeshMeasure.start(position, reach, minHeight)
     s.built = { items = {}, sheets = s.sheets, lost = 0 }
     s.elements = loadedElements()
     s.minHeight = math.max(minHeight, LEAST_HEIGHT)
-    s.lowPart = math.min(LOW_PART, s.minHeight)
+    s.lowPart = math.min(EDGE, s.minHeight)
     navmeshMeasure.timing = {}
 
     s.movers, s.moversAt = moversAround(reach + 10), os.clock()
