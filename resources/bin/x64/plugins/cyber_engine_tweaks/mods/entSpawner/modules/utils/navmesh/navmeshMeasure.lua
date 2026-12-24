@@ -565,11 +565,13 @@ local function findRaised()
 end
 
 ---How far the floor is from the navmesh at each cell: that of the nearest large floor, or the lowest found close by, so that
----what stands on the floor is not taken for it. Then what stands on it.
+---what stands on the floor is not taken for it. Then what stands on it. Where the floor round a cell is level, `floor` is its
+---height: the navmesh over a level floor can have a hump in it.
 ---@param cells table[]
 local function findFloors(cells)
     for _, cell in ipairs(cells) do
         local low = cell.raised
+        cell.floor = nil
         if not low then
             local nearest = math.huge
             for di = -2, 2 do
@@ -582,16 +584,24 @@ local function findFloors(cells)
                 end
             end
         end
-        if not low then
+        if low then
+            cell.floor = cell.z + low
+        else
+            local lowest, highest = math.huge, -math.huge
             for di = -2, 2 do
                 for dj = -2, 2 do
                     local near = s.nav[key(cell.i + di, cell.j + dj)]
-                    local level = near and (near.raised or (near.top and near.top <= LOW_PART and math.min(near.top, 0)))
-                    if level and (not low or level < low) then low = level end
+                    local level = near and near.top and near.top <= LOW_PART and math.min(near.top, 0)
+                    if level then
+                        low = math.min(low or level, level)
+                        lowest, highest = math.min(lowest, near.z + near.top), math.max(highest, near.z + near.top)
+                    end
                 end
             end
+            if low and highest - lowest <= RAISED_STEP then cell.floor, low = lowest, lowest - cell.z end
         end
-        cell.low = isDrawn(cell) and 0 or math.max(low or 0, -NAV_LIFT)
+        cell.low = math.max(low or 0, -NAV_LIFT)
+        if isDrawn(cell) then cell.low, cell.floor = 0, nil end
         cell.base = cell.z + cell.low
         if cell.top and not cell.crouch and cell.top > cell.low + s.minHeight then s.blocked[key(cell.i, cell.j)] = cell end
     end
@@ -975,7 +985,7 @@ local function listFine()
             for dj = -FINE_REACH, FINE_REACH do
                 local i, j = cell.i + di, cell.j + dj
                 local k = key(i, j)
-                coarse[k] = s.nav[k] or coarse[k] or { i = i, j = j, z = cell.z, low = cell.low }
+                coarse[k] = s.nav[k] or coarse[k] or { i = i, j = j, z = cell.z, low = cell.low, floor = cell.floor }
             end
         end
     end
@@ -984,7 +994,7 @@ local function listFine()
     for _, cell in pairs(coarse) do
         for a = -1, 1 do
             for b = -1, 1 do
-                list[#list + 1] = { i = FINE * cell.i + a, j = FINE * cell.j + b, z = cell.z, low = cell.low }
+                list[#list + 1] = { i = FINE * cell.i + a, j = FINE * cell.j + b, z = cell.z, low = cell.low, floor = cell.floor }
             end
         end
     end
@@ -1013,7 +1023,7 @@ local function trimFine()
     for _, cell in ipairs(s.fineList) do
         local k = key(cell.i, cell.j)
         if near[k] and not s.fine[k] then
-            cell.base = cell.z + cell.low
+            cell.base = cell.floor or cell.z + cell.low
             s.fine[k] = cell
             kept[#kept + 1] = cell
         end
