@@ -1363,6 +1363,83 @@ local function findSurfaces()
     end
 end
 
+---Makes what rises out of the floor with no edge solid, such as a heap, when it is small and higher than an edge. Each cell is
+---measured from the navmesh nearest to it. What more floor or navmesh further up joins on to is a ramp, and stays.
+local function findHeaps()
+    local surfaceAt = 0
+    ---@param surface { cells: table[] }
+    local function level(surface)
+        local queue = {}
+        for _, cell in ipairs(surface.cells) do
+            cell.ground = cell.height and math.abs(cell.height - cell.z) <= LOW_PART + EDGE and cell.z or nil
+            if cell.ground then queue[#queue + 1] = cell end
+        end
+        local head = 1
+        while queue[head] do
+            local cell = queue[head]
+            head = head + 1
+            for _, side in ipairs(SIDES) do
+                local near = s.floor[key(cell.i + side[1], cell.j + side[2])]
+                if near and near.surface == surface and not near.ground then
+                    near.ground = cell.ground
+                    queue[#queue + 1] = near
+                end
+            end
+        end
+
+        local seen, taken = {}, false
+        for _, first in ipairs(surface.cells) do
+            if first.ground and first.z - first.ground > EDGE and not seen[first] then
+                local heap, isRamp = { first }, false
+                seen[first] = true
+                local index = 1
+                while heap[index] do
+                    local cell = heap[index]
+                    index = index + 1
+                    local x, y = s.ox + cell.i * FINE_STEP - s.x, s.oy + cell.j * FINE_STEP - s.y
+                    -- What goes on out of reach is not known to be small.
+                    if x * x + y * y > (s.reach - 0.5) ^ 2 then isRamp = true end
+                    for _, side in ipairs(SIDES) do
+                        local near = s.floor[key(cell.i + side[1], cell.j + side[2])]
+                        if near and near.surface == surface and near.ground and near.z - near.ground > EDGE then
+                            if not seen[near] then
+                                seen[near] = true
+                                heap[#heap + 1] = near
+                            end
+                        elseif near and near.surface == surface then
+                            isRamp = isRamp or near.ground ~= nil and near.ground - cell.ground > EDGE
+                        elseif near and near.surface then
+                            isRamp = isRamp or near.z > cell.z and near.z - cell.z <= STEP_LIMIT
+                        end
+                    end
+                end
+                if not isRamp and #heap * FINE_STEP * FINE_STEP < EDGE_AREA then
+                    taken = true
+                    for _, cell in ipairs(heap) do s.solid[key(cell.i, cell.j)], cell.surface = true, nil end
+                end
+            end
+        end
+        if taken then
+            local kept = {}
+            for _, cell in ipairs(surface.cells) do
+                if cell.surface then kept[#kept + 1] = cell end
+            end
+            surface.cells = kept
+        end
+    end
+    return function()
+        local count = 0
+        while count < 1500 do
+            surfaceAt = surfaceAt + 1
+            local surface = s.surfaces[surfaceAt]
+            if not surface then return true end
+            count = count + #surface.cells
+            level(surface)
+        end
+        return false
+    end
+end
+
 ---Sorts out the small things that stand on the floor. One that is an edge over it, such as a bed or a stool, is solid, and so is
 ---one that is too high somewhere, however gently its top slopes. The floor goes straight through what is lower, such as a mat.
 ---The highest go first, so that a pillow is part of the bed by the time the bed is looked at.
@@ -1908,6 +1985,7 @@ local STEPS = {
     { "floor smooth", function() return inParts(s.floorList, 300, smoothFloor) end },
     { "floor smoothed", function() useSmooth() end },
     { "floor surfaces", findSurfaces },
+    { "floor heaps", findHeaps },
     { "floor things", function() levelThings() end },
     -- A person keeps their width from everything solid, and the game a little more.
     { "floor edges", function() s.tight = within(s.solid, PERSON) end },
