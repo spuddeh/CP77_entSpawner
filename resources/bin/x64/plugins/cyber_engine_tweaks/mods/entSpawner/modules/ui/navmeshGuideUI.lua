@@ -17,7 +17,8 @@ local laidOutFor
 ---Words of a line, each a list of pieces, as bold can start or stop inside a word.
 local function readWords(text)
     local words, bold = {}, false
-    text = text:gsub("`", "")
+    -- A number stays on the same line as its metres.
+    text = text:gsub("`", ""):gsub("(%d) m%f[%A]", "%1\194\160m")
     for word in text:gmatch("%S+") do
         local pieces, at = {}, 1
         while at <= #word do
