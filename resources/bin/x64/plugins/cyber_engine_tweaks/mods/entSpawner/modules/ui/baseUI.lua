@@ -22,6 +22,7 @@ baseUI = {
     savedUI = require("modules/ui/savedUI"),
     exportUI = require("modules/ui/exportUI"),
     navmeshUI = require("modules/ui/navmeshUI"),
+    navmeshGuideUI = require("modules/ui/navmeshGuideUI"),
     previewTimeline = require("modules/ui/previewTimeline"),
     speedSplineTimeline = require("modules/ui/speedSplineTimeline"),
     settingsUI = require("modules/ui/settingsUI"),
@@ -547,6 +548,7 @@ function baseUI.draw(spawner)
     if baseUI.speedSplineTimeline and baseUI.speedSplineTimeline.drawWindow then
         baseUI.speedSplineTimeline.drawWindow()
     end
+    baseUI.navmeshGuideUI.drawWindow()
     if baseUI.spawnedUI and baseUI.spawnedUI.drawPinnedHierarchyWindow then
         baseUI.spawnedUI.drawPinnedHierarchyWindow()
     end
