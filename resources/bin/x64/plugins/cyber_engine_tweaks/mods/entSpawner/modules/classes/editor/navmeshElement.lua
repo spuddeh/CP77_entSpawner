@@ -1,5 +1,6 @@
 local utils = require("modules/utils/core/utils")
 local saveState = require("modules/utils/project/saveState")
+local element = require("modules/classes/editor/element")
 local positionable = require("modules/classes/editor/positionable")
 local navmeshData = require("modules/utils/navmesh/navmeshData")
 
@@ -111,6 +112,8 @@ function navmeshElement:changed()
 	self.icon = navmeshElement.kinds[self:look()].icon
 	saveState.markDirty(self)
 	if self.parent and self.parent.invalidateAutoCenterCache then self.parent:invalidateAutoCenterCache(true) end
+	-- A selection of several is not their parent, and is told this way.
+	element.bumpWireframeEpoch(self)
 end
 
 function navmeshElement:load(data, silent)
