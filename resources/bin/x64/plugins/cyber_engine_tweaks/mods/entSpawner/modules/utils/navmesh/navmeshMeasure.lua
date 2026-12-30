@@ -1803,9 +1803,7 @@ local function doorSuggestions(out)
 
     ---Whether there is floor by a point, the game's or some that is being suggested.
     local function floorBy(point)
-        if Game.GetAINavigationSystem():IsPointOnNavmesh(GetPlayer(), Vector4.new(point.x, point.y, point.z, 1), Vector4.new(1, 1, 0.5, 1)) == true then
-            return true
-        end
+        if builder.reaches(point, 1) then return true end
         for _, other in ipairs(everything) do
             for _, floor in ipairs(other.floors or {}) do
                 for index, a in ipairs(floor.points) do

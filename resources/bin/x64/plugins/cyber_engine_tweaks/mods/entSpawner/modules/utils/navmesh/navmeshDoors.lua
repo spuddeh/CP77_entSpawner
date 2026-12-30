@@ -34,17 +34,6 @@ function navmeshDoors.around(reach)
     return found
 end
 
----The door nearest a point, or nil when there is none within `reach` of it.
-function navmeshDoors.near(point, reach)
-    local best, bestDistance = nil, reach
-    for _, entity in ipairs(navmeshDoors.around(80)) do
-        local position = entity:GetWorldPosition()
-        local distance = math.sqrt((position.x - point.x) ^ 2 + (position.y - point.y) ^ 2 + (position.z - point.z) ^ 2)
-        if distance < bestDistance then best, bestDistance = entity, distance end
-    end
-    return best
-end
-
 ---@class navmeshDoorLayout
 ---@field x number The middle of the doorway.
 ---@field y number

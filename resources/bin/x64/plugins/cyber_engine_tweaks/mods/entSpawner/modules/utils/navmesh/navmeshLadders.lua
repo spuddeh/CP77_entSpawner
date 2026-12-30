@@ -46,12 +46,13 @@ end
 ---Where a ladder's links go, or nil when it has no floor at one of its ends.
 ---@param floorAt fun(x: number, y: number, high: number, low: number): number? The height of the floor there.
 ---@return navmeshLadderLayout?
+---@return number? height How far over the entity the last rung is, nil when it is no ladder.
 function navmeshLadders.layout(entity, floorAt)
     local height
     for _, component in ipairs(entity:GetComponents()) do
         if component:IsA("gameLadderComponent") then height = component.heightOfBottomPart end
     end
-    if not height then return nil end
+    if not height then return nil, nil end
 
     local origin, forward = entity:GetWorldPosition(), entity:GetWorldForward()
     local function at(distance) return origin.x + forward.x * distance, origin.y + forward.y * distance end
@@ -60,11 +61,11 @@ function navmeshLadders.layout(entity, floorAt)
     local z = floorAt(x, y, origin.z + FOOT_OVER, origin.z - FOOT_UNDER)
     local landingX, landingY = at(ENTITY_NODE - TOP_DOWN)
     local topZ = floorAt(landingX, landingY, origin.z + height + TOP_OVER, origin.z + height - TOP_UNDER)
-    if not z or not topZ or topZ - z < MIN_HEIGHT then return nil end
+    if not z or not topZ or topZ - z < MIN_HEIGHT then return nil, height end
 
     local topX, topY = at(ENTITY_NODE - TOP)
     return { x = x, y = y, z = z, bottom = { x = x, y = y, z = z }, top = { x = topX, y = topY, z = topZ },
-        landing = { x = landingX, y = landingY, z = topZ } }
+        landing = { x = landingX, y = landingY, z = topZ } }, height
 end
 
 ---Whether a ladder already has a link, switched on or off.

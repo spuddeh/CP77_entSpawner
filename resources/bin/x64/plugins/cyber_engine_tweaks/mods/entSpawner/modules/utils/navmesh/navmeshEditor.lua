@@ -17,6 +17,7 @@ local worldDraw = require("modules/utils/navmesh/navmeshWorldDraw")
 local walkTest = require("modules/utils/navmesh/navmeshWalkTest")
 local ladders = require("modules/utils/navmesh/navmeshLadders")
 local jumps = require("modules/utils/navmesh/navmeshJumps")
+local aim = require("modules/utils/navmesh/navmeshAim")
 local settings = require("modules/utils/core/settings")
 local utils = require("modules/utils/core/utils")
 local polygon = require("modules/utils/navmesh/navmeshPolygon")
@@ -103,14 +104,6 @@ navmeshEditor.linkIssues = {}
 
 -- Links further than this (metres) from the player are not checked.
 local LINK_CHECK_RANGE = 120
--- How far up or down (metres) a link's end finds navmesh: the height a person steps.
-local LINK_REACH_HEIGHT = 0.6
-
----Whether a link's end has navmesh within the link's radius.
-local function endLands(point, radius)
-    return Game.GetAINavigationSystem():IsPointOnNavmesh(GetPlayer(), Vector4.new(point.x, point.y, point.z, 1),
-        Vector4.new(radius, radius, LINK_REACH_HEIGHT, 1)) == true
-end
 
 ---Checks every link of the file against the navmesh as it is now.
 function navmeshEditor.checkLinks()
@@ -120,7 +113,7 @@ function navmeshEditor.checkLinks()
         local radius = link.radius or 0.5
         -- Navmesh is only loaded near the player: a link further off cannot be judged from here.
         local near = math.sqrt((link.from.x - here.x) ^ 2 + (link.from.y - here.y) ^ 2) <= LINK_CHECK_RANGE
-        local from, to = endLands(link.from, radius), endLands(link.to, radius)
+        local from, to = builder.reaches(link.from, radius), builder.reaches(link.to, radius)
         if not near or link.removed then
             issues[index] = nil
         elseif not from and not to then
@@ -138,9 +131,9 @@ navmeshEditor.toolList = {
     { id = "scan", icon = "Radar", label = "Scan",
       hint = "Finds missing floor, navmesh with something solid on it, and doors with no link, inside the ring round V." },
     { id = "door", icon = "DoorOpen", label = "Door",
-      hint = "Click a door. It gets the link the game gives its own doors, in the middle of the doorway, so NPCs can walk through and the door opens for them." },
+      hint = "Point at a door to see its link, then click. It gets the link the game gives its own doors, in the middle of the doorway, so NPCs can walk through and the door opens for them." },
     { id = "ladder", icon = "Ladder", label = "Ladder",
-      hint = "Click the ground where an NPC stands to start climbing, facing the ladder, then the floor at the top where it steps off. It places the game's two ladder links: one up, one down. Right click undoes the first click." },
+      hint = "Point at a ladder to see its links, then click. It places the game's two ladder links: one up, one down. For a ladder that does not light up, or with ALT held: click the ground where an NPC stands to start climbing, facing the ladder, then the floor at the top where it steps off. Right click undoes the first click." },
     { id = "climb", icon = "StairsUp", label = "Climb",
       hint = "Click the ground below a ledge, then the floor on top of it. NPCs can then climb up it and drop down: up to 3.4 m up, and 6 m down. Right click undoes the first click." },
     { id = "vault", icon = "DebugStepOver", label = "Vault",
@@ -224,6 +217,8 @@ function navmeshEditor.setTool(tool)
     navmeshEditor.walkStart = nil
     navmeshEditor.firstClick = nil
     navmeshEditor.stairClicks = {}
+    navmeshEditor.aimed = nil
+    aim.forget()
     rectangle = nil
     grab, hover = nil, nil
     navmeshEditor.checkAgain()
@@ -606,30 +601,26 @@ end
 ---One line from the tool in use about what the last click did.
 navmeshEditor.toolStatus = ""
 
--- A door further than this (metres) from the click is not the one meant.
-local DOOR_PICK = 3
+---The ladder or door the mouse is on, while its tool is in use.
+---@type navmeshAimed?
+navmeshEditor.aimed = nil
 
 local function updateDoorTool(clicked)
-    if not clicked or not navmeshEditor.cursor then return end
+    navmeshEditor.aimed = aim.at("door", navmeshEditor.cursor)
+    if not clicked then return end
 
-    local door = doors.near(navmeshEditor.cursor, DOOR_PICK)
+    local door = navmeshEditor.aimed
     if not door then
-        navmeshEditor.toolStatus = string.format("No door within %d m of that click.", DOOR_PICK)
-        return
-    end
-
-    local layout = doors.layout(door)
-    if doors.joined(layout) then
+        navmeshEditor.toolStatus = "No door there. Point at one, and click when it lights up."
+    elseif door.state == "joined" then
         navmeshEditor.toolStatus = "NPCs can already get through this door, so nothing was added."
-        return
+    elseif door.state == "linked" then
+        navmeshEditor.toolStatus = "This door already has a link, so nothing was added. If NPCs cannot take it, the door is locked, or one side of it has no floor."
+    else
+        local _, text = doors.add(door.layout)
+        navmeshEditor.toolStatus = text
+        aim.forget()
     end
-    if doors.linked(layout) then
-        navmeshEditor.toolStatus = "This door already has a link, so nothing was added. NPCs cannot take it now: the door is locked, or one side of it has no floor."
-        return
-    end
-
-    local _, text = doors.add(layout)
-    navmeshEditor.toolStatus = text
 end
 
 ---The first click of a ladder, climb or vault.
@@ -685,6 +676,25 @@ local function updateTwoClickTool(clicked, undo)
     if undo then
         navmeshEditor.firstClick = nil
         return
+    end
+
+    -- A ladder that lights up takes one click. One being placed by hand is left to its second.
+    navmeshEditor.aimed = nil
+    if navmeshEditor.tool == navmeshEditor.tools.ladder and not navmeshEditor.firstClick
+        and not (ImGui.IsKeyDown(ImGuiKey.LeftAlt) or ImGui.IsKeyDown(ImGuiKey.RightAlt)) then
+        navmeshEditor.aimed = aim.at("ladder", navmeshEditor.cursor)
+        local ladder = navmeshEditor.aimed
+        if ladder and clicked then
+            if ladder.state == "linked" then
+                navmeshEditor.toolStatus = "This ladder already has its links, so nothing was added. Hold ALT to place one by hand."
+            elseif ladder.state == "floorless" then
+                navmeshEditor.toolStatus = "No floor was found at one end of this ladder. Hold ALT to place it by hand."
+            else
+                addLadder(ladder.layout.bottom, ladder.layout.top)
+                aim.forget()
+            end
+        end
+        if ladder then return end
     end
     if not clicked or not navmeshEditor.cursor then return end
 
@@ -1434,7 +1444,7 @@ end
 ---Reads the cursor and the mouse for the current tool.
 local function update()
     local hovered = input.context.viewport.hovered == true
-    navmeshEditor.cursor = nil
+    navmeshEditor.cursor, navmeshEditor.aimed = nil, nil
 
     if hovered then
         navmeshEditor.cursor = surface.cursor()
@@ -1839,9 +1849,57 @@ local function drawPosts(pen, ground, corners)
     end
 end
 
----What the Stairs and Remove link tools are about to do.
+-- Half as wide as a ladder, and how far it stands in front of where the climber starts, metres.
+local LADDER_HALF, LADDER_AHEAD = 0.25, 0.6
+
+---Lights up the ladder or door the mouse is on, with where NPCs get on and off, and says what a click does.
+local function drawAimed(ctx)
+    local aimed = navmeshEditor.aimed
+    local layout = aimed.layout
+    local rgb = aimed.state and HANDLE_HOVER or aimed.bare and HANDLE_HELD or HANDLE_ADD
+    local title, text
+
+    if aimed.kind == "door" then
+        overlay.lines(ctx, outline({ layout.front, layout.back }, false), rgb, 255, 4)
+        for _, point in ipairs({ layout.front, layout.back }) do overlay.dot(ctx, point.x, point.y, point.z, rgb, HANDLE_RADIUS, HANDLE_EDGE) end
+        if aimed.state == "joined" then
+            title, text = "Door", "NPCs can already get through"
+        elseif aimed.state then
+            title, text = "Door", "It already has a link"
+        else
+            title, text = "Door", "Click: add its link"
+        end
+    elseif aimed.state == "floorless" then
+        title, text = "Ladder", "No floor found at one end\nHold Alt: place it by hand"
+    else
+        local bottom, top, landing = layout.bottom, layout.top, layout.landing
+        local dx, dy = top.x - bottom.x, top.y - bottom.y
+        local length = math.sqrt(dx * dx + dy * dy)
+        local fx, fy = dx / length, dy / length
+        local x, y = bottom.x + fx * LADDER_AHEAD, bottom.y + fy * LADDER_AHEAD
+        local rx, ry = fy * LADDER_HALF, -fx * LADDER_HALF
+        overlay.lines(ctx, outline({ { x = x - rx, y = y - ry, z = bottom.z }, { x = x + rx, y = y + ry, z = bottom.z }, { x = x + rx, y = y + ry, z = top.z }, { x = x - rx, y = y - ry, z = top.z } }, true), rgb, 255, 4)
+        for _, point in ipairs({ bottom, landing }) do overlay.dot(ctx, point.x, point.y, point.z, rgb, HANDLE_RADIUS, HANDLE_EDGE) end
+
+        title = string.format("Ladder, %.1f m", top.z - bottom.z)
+        if aimed.state then
+            title, text = "Ladder", "It already has its links\nHold Alt: place one by hand"
+        else
+            text = "Click: add its links\nHold Alt: place it by hand"
+            if aimed.bare then
+                text = (aimed.bare == "both" and "No navmesh at either end: draw floor there" or "No navmesh at the " .. aimed.bare .. ": draw floor there") .. "\n" .. text
+            end
+        end
+    end
+
+    local mouseX, mouseY = ImGui.GetMousePos()
+    overlay.hint(ctx, mouseX, mouseY, title, text, rgb)
+end
+
+---What the Ladder, Door, Stairs and Remove link tools are about to do.
 local function drawToolPreview(ctx, pen)
     local cursor, tool, tools = navmeshEditor.cursor, navmeshEditor.tool, navmeshEditor.tools
+    if navmeshEditor.aimed then drawAimed(ctx) end
 
     if tool == tools.stairs then
         local clicks = navmeshEditor.stairClicks
@@ -1917,7 +1975,7 @@ local function drawPending(ctx, pen)
         pen.dot(start.x, start.y, start.z, PENDING_COLOR, 5, SELECTED_COLOR)
     end
 
-    if cursor and navmeshEditor.tool ~= navmeshEditor.tools.select and navmeshEditor.tool ~= navmeshEditor.tools.scan then
+    if cursor and not navmeshEditor.aimed and navmeshEditor.tool ~= navmeshEditor.tools.select and navmeshEditor.tool ~= navmeshEditor.tools.scan then
         overlay.dot(ctx, cursor.x, cursor.y, cursor.z, PENDING_COLOR, 3, nil)
     end
 
@@ -2017,7 +2075,7 @@ local function frame(overlayOpen)
     if overlayOpen and navmeshEditor.isActive() then
         update()
     else
-        navmeshEditor.cursor, navmeshEditor.snapped = nil, nil
+        navmeshEditor.cursor, navmeshEditor.snapped, navmeshEditor.aimed = nil, nil, nil
         grab, hover, rectangle = nil, nil, nil
         if navmeshEditor.turning then navmeshEditor.endTurn(false) end
     end

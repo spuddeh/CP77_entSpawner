@@ -89,14 +89,14 @@ These apply to every link:
 
 ### Doors
 
-1. **Stop the floor on each side of the door, then use the Door tool.** Click within 3 m of the door. If NPCs can already get through, for example because your floor runs through the doorway, the tool adds nothing.
+1. **Stop the floor on each side of the door, then use the Door tool.** Point at the door: it lights up and shows its link. Click to add it. If NPCs can already get through, for example because your floor runs through the doorway, the tool adds nothing.
 2. **Bring the floor up to the door on both sides.** The link is only 0.4 m long, or 1 m on shutters and large gates, and sits in the middle of the doorway. On a normal door, floor that stops more than about 1.2 m from the middle is out of reach.
 3. **Doors that lock need a NodeRef.** Without one, the link stays on when the door is locked. Two doors must not have NodeRefs that differ only in the last part, or they share one link.
 4. **Open doorways need no link.** Run the floor straight through.
 
 ### Ladders, climbs, vaults and gaps
 
-- **Ladder**: at least 1.5 m high. Click where the NPC stands to start climbing, about 0.4 m in front of the ladder, then the floor at the top. The top needs floor to about 1.2 m past the ladder. **Scan** suggests the links for the game's own ladders when there is navmesh, or suggested floor, at both ends. For a roof, scan while standing on the roof. It leaves out sliding ladders, and ladders that are only a mesh.
+- **Ladder**: at least 1.5 m high. Point at one of the game's ladders: it lights up and shows its links. Click to add them. For any other ladder, or with ALT held, click where the NPC stands to start climbing, about 0.4 m in front of the ladder, then the floor at the top. The top needs floor to about 1.2 m past the ladder. **Scan** suggests the links for the game's own ladders when there is navmesh, or suggested floor, at both ends. For a roof, scan while standing on the roof. It leaves out sliding ladders, and ladders that are only a mesh.
 - **Climb**: 0.7 to 3.4 m up. Drops go down as far as 6 m, and above 3.4 m you only get the way down. Leave about 2 m of clear floor at the bottom and 1 m at the top. The ledge needs collision, or the tool has to guess where the edge is.
 - **Vault**: barriers 0.7 to 1.4 m high and up to 1.3 m thick, with the ground on both sides within 0.4 m of the same height. Leave clear floor to about 2.2 m from the middle of the barrier on each side.
 - **Join**: for a gap between two floors that cannot touch. The game's own are about 1 to 5 m long.

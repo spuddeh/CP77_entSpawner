@@ -100,6 +100,34 @@ function navmeshBuilder.available()
     return ok and type(text) == "string"
 end
 
+-- How far up or down (metres) a link's end finds navmesh: the height a person steps.
+local REACH_HEIGHT = 0.6
+
+---Whether a link's end at a point finds navmesh within the link's radius. The game measures a circle, and its own
+---test a square: navmesh past the circle in a corner of the square does not count.
+---@param point table
+---@param radius number Metres.
+---@return boolean
+function navmeshBuilder.reaches(point, radius)
+    local navigation, player = Game.GetAINavigationSystem(), GetPlayer()
+    local at = Vector4.new(point.x, point.y, point.z, 1)
+    local function within(half)
+        return navigation:IsPointOnNavmesh(player, at, Vector4.new(half, half, REACH_HEIGHT, 1)) == true
+    end
+    if not within(radius) then return false end
+    if within(radius * 0.7) or not navmeshBuilder.available() then return true end
+
+    local flat = Game.WBNavBorder(at, radius + 0.5, 3, 0)
+    for n = 1, #flat - 5, 6 do
+        local ax, ay, az = flat[n], flat[n + 1], flat[n + 2]
+        local ex, ey, ez = flat[n + 3] - ax, flat[n + 4] - ay, flat[n + 5] - az
+        local t = math.max(0, math.min(1, ((point.x - ax) * ex + (point.y - ay) * ey) / math.max(1e-6, ex * ex + ey * ey)))
+        local dx, dy = point.x - ax - ex * t, point.y - ay - ey * t
+        if dx * dx + dy * dy <= radius * radius and math.abs(az + ez * t - point.z) <= REACH_HEIGHT then return true end
+    end
+    return false
+end
+
 ---Cuts some of a document's cut-outs out of the game's own navmesh.
 ---@param shapes navmeshShape[]
 ---@param wanted fun(shape: navmeshShape): boolean?
