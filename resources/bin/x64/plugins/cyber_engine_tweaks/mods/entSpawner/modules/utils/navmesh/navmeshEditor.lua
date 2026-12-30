@@ -15,6 +15,7 @@ local doors = require("modules/utils/navmesh/navmeshDoors")
 local viewer = require("modules/utils/navmesh/navmeshViewer")
 local worldDraw = require("modules/utils/navmesh/navmeshWorldDraw")
 local walkTest = require("modules/utils/navmesh/navmeshWalkTest")
+local ladders = require("modules/utils/navmesh/navmeshLadders")
 local jumps = require("modules/utils/navmesh/navmeshJumps")
 local settings = require("modules/utils/core/settings")
 local utils = require("modules/utils/core/utils")
@@ -631,67 +632,9 @@ end
 ---@type table?
 navmeshEditor.firstClick = nil
 
--- A ladder as the game lays one out, in metres. The ladder stands LADDER_FOOT in front of where
--- the climber starts. The way up ends LADDER_TOP beyond it; the way down starts LADDER_TOP_DOWN
--- beyond it and ends LADDER_FOOT_DOWN in front of it.
-local LADDER_FOOT, LADDER_TOP, LADDER_TOP_DOWN, LADDER_FOOT_DOWN = 0.4, 0.74, 1.2, 0.45
--- The animation's node sits this far under the ground for the way up and over it for the way down.
-local LADDER_NODE_UP, LADDER_NODE_DOWN = -0.7, 0.3
-local LADDER_AREA = 11
-local LADDER_TAGS = { "Ladder", "CrowdNotAllowed" }
--- A ladder shorter than this (metres) is a step, not a ladder.
-local LADDER_MIN_HEIGHT = 1.5
-
----The number that ties the links of one ladder, climb or vault together.
-local function nextPair()
-    local pair = 1
-    for _, link in ipairs(document.links) do pair = math.max(pair, (link.pair or 0) + 1) end
-    return pair
-end
-
 local function addLadder(bottom, top)
-    local dx, dy = top.x - bottom.x, top.y - bottom.y
-    local length = math.sqrt(dx * dx + dy * dy)
-    local height = top.z - bottom.z
-    if height < LADDER_MIN_HEIGHT then
-        navmeshEditor.toolStatus = string.format("The second click is only %.1f m above the first. Click the bottom first, then the floor at the top.", height)
-        return
-    end
-    if length < 0.2 then
-        navmeshEditor.toolStatus = "The two clicks are straight above each other, so the ladder has no direction. Click the top a step beyond the ladder."
-        return
-    end
-
-    local fx, fy = dx / length, dy / length
-    local yaw = math.deg(math.atan2(-fx, fy))
-    -- The ladder itself, on plan.
-    local lx, ly = bottom.x + fx * LADDER_FOOT, bottom.y + fy * LADDER_FOOT
-
-    local pair = nextPair()
-
-    local function add(from, to, smartObject, nodeZ, trajectory)
-        local index = document.addLink(from, to, false, LADDER_AREA, true)
-        local link = document.links[index]
-        link.radius = 1
-        link.polyFlags = 0
-        link.tags = LADDER_TAGS
-        link.smartObject = smartObject
-        link.linkType = "Ladder"
-        link.node = { x = lx, y = ly, z = nodeZ, yaw = yaw }
-        link.trajectory = trajectory
-        link.pair = pair
-    end
-
-    add(bottom, { x = lx + fx * LADDER_TOP, y = ly + fy * LADDER_TOP, z = top.z },
-        "ladder_up", bottom.z + LADDER_NODE_UP, { 0, 0, 1.1, 0, 0, math.max(1.15, height - 0.9) })
-    add({ x = lx + fx * LADDER_TOP_DOWN, y = ly + fy * LADDER_TOP_DOWN, z = top.z + 0.05 },
-        { x = lx - fx * LADDER_FOOT_DOWN, y = ly - fy * LADDER_FOOT_DOWN, z = bottom.z },
-        "ladder_down", bottom.z + LADDER_NODE_DOWN, { 0, 0, math.max(0.1, height - 1.85), 0, 0, 0.1 })
-
-    navmeshEditor.toolStatus = string.format("Ladder added: %.1f m high, a link up and a link down. Send an NPC over it with Walk test.%s", height,
-        math.abs(length - (LADDER_FOOT + LADDER_TOP)) > 0.7
-            and string.format(" The game's ladders have their two ends about %.1f m apart on plan; these clicks were %.1f m apart, so the top end was put where the game would put it.", LADDER_FOOT + LADDER_TOP, length)
-            or "")
+    local _, text = ladders.add(bottom, top)
+    navmeshEditor.toolStatus = text
 end
 
 ---Places a ladder between a bottom and a top point, as the Ladder tool's two clicks do.
@@ -704,7 +647,7 @@ local function addJump(tool, first, second)
     navmeshEditor.toolStatus = text
     if not links then return end
 
-    local pair = nextPair()
+    local pair = document.nextPair()
     for _, made in ipairs(links) do
         local index = document.addLink(made.from, made.to, false, made.area, true)
         local link = document.links[index]
@@ -914,7 +857,7 @@ end
 ---Takes out the game's link at a place, as a click of the Remove link tool does.
 ---@param point table
 function navmeshEditor.removeLink(point)
-    navmeshEditor.toolStatus = gameLinks.remove(point, nextPair())
+    navmeshEditor.toolStatus = gameLinks.remove(point, document.nextPair())
 end
 
 -- The link under the cursor of the Remove link tool, and when it was looked for.
@@ -1721,7 +1664,7 @@ local function drawScan(pen)
 
     for index, item in ipairs(scan.suggestions) do
         local picked = index == scan.selected or index == scan.hovered
-        local rgb = item.kind == "cut" and colors.get("cutOut") or item.kind == "door" and colors.surface(10) or PENDING_COLOR
+        local rgb = item.kind == "cut" and colors.get("cutOut") or item.kind == "door" and colors.surface(10) or item.kind == "ladder" and colors.surface(11) or PENDING_COLOR
         if item.switched then
             rgb = colors.get("switched")
             item.stripes = item.stripes or stripesOf(item)
@@ -1738,6 +1681,9 @@ local function drawScan(pen)
         end
         if item.door then
             pen.lines(outline({ item.door.front, item.door.back }, false), rgb, 255, picked and 5 or 3)
+        end
+        if item.ladder then
+            pen.lines(outline({ item.ladder.bottom, item.ladder.top }, false), rgb, 255, picked and 5 or 3)
         end
         pen.label(item.x, item.y, item.z + 0.3, " " .. index .. " ", picked and SELECTED_COLOR or rgb, picked and 2.2 or 1.6)
     end

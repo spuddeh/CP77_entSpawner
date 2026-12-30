@@ -1,5 +1,5 @@
 ---Measures the ground round a place for a navmesh scan: where floor is missing, what stands on the
----navmesh, and the doors. The work is done a little at a time.
+---navmesh, the doors and the ladders. The work is done a little at a time.
 ---
 ---Cells are on a grid fixed to the world, so a place measures the same wherever the scan is made from.
 
@@ -8,6 +8,7 @@ local navmeshData = require("modules/utils/navmesh/navmeshData")
 local polygon = require("modules/utils/navmesh/navmeshPolygon")
 local outline = require("modules/utils/navmesh/navmeshOutline")
 local doors = require("modules/utils/navmesh/navmeshDoors")
+local ladders = require("modules/utils/navmesh/navmeshLadders")
 local builder = require("modules/utils/navmesh/navmeshBuilder")
 local solids = require("modules/utils/navmesh/navmeshSolids")
 local shapes = require("modules/utils/navmesh/navmeshShapes")
@@ -30,6 +31,8 @@ local MIN_UP = 0.64
 local CLEAR_HEIGHTS = { 0.7, 1.5 }
 -- Room a person needs above the ground, metres.
 local HEAD_ROOM = 1.8
+-- How much further (metres) than the scan ladders are looked for: their entity is at the foot, which can be far below.
+local LADDER_LOOK = 20
 -- The collision a person walks on and into.
 local COLLISION_GROUP = "PlayerBlocker"
 -- The collision that stands in the way: the same, and loose things such as carts and bins.
@@ -1791,7 +1794,7 @@ local function cutSuggestion(out, cells, group)
     end
 end
 
----The doors with floor on both sides and no way through.
+---The doors with floor on both sides and no way through, and the ladders with floor at both ends and no link.
 local function doorSuggestions(out)
     local everything = {}
     for _, list in ipairs({ out, s.buildings }) do
@@ -1841,6 +1844,16 @@ local function doorSuggestions(out)
             if not twice and floorBy(door.front) and floorBy(door.back) then building.doors[#building.doors + 1] = door end
         elseif not twice and (cutShut(door) or not doors.joined(door)) and not doors.linked(door) and floorBy(door.front) and floorBy(door.back) then
             out[#out + 1] = suggestion("door", door, { door = door })
+        end
+    end
+
+    for _, ladder in ipairs(s.ladders) do
+        local twice = false
+        for _, other in ipairs(out) do
+            twice = twice or (other.ladder and (other.x - ladder.x) ^ 2 + (other.y - ladder.y) ^ 2 + (other.z - ladder.z) ^ 2 < 0.25)
+        end
+        if not twice and not ladders.linked(ladder) and floorBy(ladder.bottom) and floorBy(ladder.landing) then
+            out[#out + 1] = suggestion("ladder", ladder, { ladder = ladder })
         end
     end
 end
@@ -2050,7 +2063,7 @@ function navmeshMeasure.start(position, reach, minHeight)
     s = { x = position.x, y = position.y, z = position.z, reach = reach,
         ox = math.floor(position.x / STEP) * STEP, oy = math.floor(position.y / STEP) * STEP,
         queries = Game.GetSpatialQueriesSystem(), movers = {}, rays = 0, at = 0, step = nil,
-        ground = {}, groundQueue = {}, groundHead = 1, walls = {}, cells = {}, doors = {},
+        ground = {}, groundQueue = {}, groundHead = 1, walls = {}, cells = {}, doors = {}, ladders = {},
         nav = {}, navList = {}, grownFrom = 1, blocked = {}, hulls = {}, fine = {}, fineList = {}, marks = {}, lows = {},
         floor = {}, floorList = {}, solid = {}, taken = {}, out = {}, sheets = {} }
     s.raycast, s.rayFrom, s.rayTo = s.queries.SyncRaycastByCollisionGroup, Vector4.new(0, 0, 0, 1), Vector4.new(0, 0, 0, 1)
@@ -2065,6 +2078,17 @@ function navmeshMeasure.start(position, reach, minHeight)
         local door = doors.layout(entity)
         if (door.x - position.x) ^ 2 + (door.y - position.y) ^ 2 <= reach * reach and math.abs(door.z - position.z) <= 4 then
             s.doors[#s.doors + 1] = door
+        end
+    end
+    -- A ladder counts when the player is on the level of its foot, its top or anything between.
+    for _, entity in ipairs(ladders.around(reach + LADDER_LOOK)) do
+        local ladder = ladders.layout(entity, function(x, y, high, low)
+            local hit = cast(x, y, high, x, y, low)
+            return hit and hit.z
+        end)
+        if ladder and (ladder.x - position.x) ^ 2 + (ladder.y - position.y) ^ 2 <= reach * reach
+            and position.z >= ladder.z - 4 and position.z <= ladder.top.z + 4 then
+            s.ladders[#s.ladders + 1] = ladder
         end
     end
 

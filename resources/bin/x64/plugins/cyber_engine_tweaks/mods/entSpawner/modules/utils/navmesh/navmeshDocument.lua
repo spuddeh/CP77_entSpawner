@@ -330,6 +330,13 @@ function navmeshDocument.addLink(from, to, twoWay, area, gameTile)
     return #navmeshDocument.links
 end
 
+---A number no ladder, climb or vault has yet. It ties the links of one together.
+function navmeshDocument.nextPair()
+    local pair = 1
+    for _, link in ipairs(navmeshDocument.links) do pair = math.max(pair, (link.pair or 0) + 1) end
+    return pair
+end
+
 ---Keeps a suggestion from being made again.
 ---@param entry table { kind, x, y, z }
 function navmeshDocument.reject(entry)

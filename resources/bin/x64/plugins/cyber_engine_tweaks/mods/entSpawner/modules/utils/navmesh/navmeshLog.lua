@@ -657,6 +657,7 @@ function navmeshLog.install(ui)
     wrap(ui.objects, "make", "makeWalkable")
     for _, name in ipairs({ "climb", "vault" }) do wrap(ui.jumps, name, "link." .. name) end
     wrap(require("modules/utils/navmesh/navmeshDoors"), "add", "link.door")
+    wrap(require("modules/utils/navmesh/navmeshLadders"), "add", "link.ladder")
     for _, name in ipairs({ "goTo", "goToProblem" }) do
         wrap(require("modules/utils/navmesh/navmeshLocate"), name, "teleport", { args = function(target)
             return write(target and (target.name or target.text))

@@ -1,9 +1,10 @@
 ---Looks at the ground round the player and suggests changes to the navmesh: floor where there is
----none, cut-outs where something solid stands on it, and links for doors NPCs cannot get through.
+---none, cut-outs where something solid stands on it, and links for doors and ladders with none.
 ---Nothing is changed until a suggestion is accepted. The measuring is spread over frames.
 
 local document = require("modules/utils/navmesh/navmeshDocument")
 local doors = require("modules/utils/navmesh/navmeshDoors")
+local ladders = require("modules/utils/navmesh/navmeshLadders")
 local measure = require("modules/utils/navmesh/navmeshMeasure")
 local settings = require("modules/utils/core/settings")
 local shapes = require("modules/utils/navmesh/navmeshShapes")
@@ -14,18 +15,19 @@ local saveState = require("modules/utils/project/saveState")
 local navmeshScan = {}
 
 ---@class navmeshSuggestion
----@field kind string "floor", "stairs", "cut", "door" or "building".
+---@field kind string "floor", "stairs", "cut", "door", "ladder" or "building".
 ---@field built boolean? It is on something loaded in World Builder.
 ---@field x number Its middle.
 ---@field y number
 ---@field z number
----@field area number Square metres, 0 for a door.
+---@field area number Square metres, 0 for a door or a ladder.
 ---@field distance number Metres from where the scan was made.
 ---@field floors table[]? Outlines of new floor, each { points, surface }, and on what is built { stairs, boxes }.
 ---@field cuts table[]? Outlines to cut out, each { points }, { shrink } when a person's width is not in it yet, and { under } when it is only for the game's navmesh.
 ---@field low number? The least height of stairs, and the most as `high`.
 ---@field switched string? What the game can switch on in this gap, so it was left on purpose. Nil when nothing can be.
 ---@field door navmeshDoorLayout?
+---@field ladder navmeshLadderLayout?
 ---@field doors navmeshDoorLayout[]? The doors of a building.
 
 ---Whether a scan is under way.
@@ -46,7 +48,7 @@ navmeshScan.hovered = nil
 -- Seconds of measuring per frame.
 local FRAME_BUDGET = 0.01
 -- A suggestion this close (metres) to a rejected one of its kind is the same one.
-local SAME_SPOT = { floor = 3, stairs = 1, cut = 1.5, door = 1, building = 5 }
+local SAME_SPOT = { floor = 3, stairs = 1, cut = 1.5, door = 1, ladder = 1, building = 5 }
 
 -- Where the last scan was made.
 local centre = nil
@@ -281,6 +283,11 @@ function navmeshScan.accept(index)
         accepted[#accepted + 1] = { item = item, object = link }
     end
     if item.door then accepted[#accepted + 1] = { item = item, object = document.links[(doors.add(item.door))] } end
+    if item.ladder then
+        for _, at in ipairs(ladders.add(item.ladder.bottom, item.ladder.top) or {}) do
+            accepted[#accepted + 1] = { item = item, object = document.links[at] }
+        end
+    end
     describe()
 end
 
