@@ -1054,7 +1054,10 @@ local function findHover(ctx, mouseX, mouseY)
             local t = length > 0 and math.max(0, math.min(1, ((mouseX - ax) * ex + (mouseY - ay) * ey) / length)) or 0
             local distance = math.sqrt((ax + ex * t - mouseX) ^ 2 + (ay + ey * t - mouseY) ^ 2)
             if distance < sideDistance then
-                best, sideDistance = { side = index, at = { x = a.x + (b.x - a.x) * t, y = a.y + (b.y - a.y) * t, z = a.z + (b.z - a.z) * t } }, distance
+                -- The same spot in the world, where halfway on the screen is not halfway along.
+                local wa, wb = overlay.depth(ctx, a.x, a.y, a.z), overlay.depth(ctx, b.x, b.y, b.z)
+                local along = t * wa / math.max(1e-6, wb + (wa - wb) * t)
+                best, sideDistance = { side = index, ends = { a, b }, at = { x = a.x + (b.x - a.x) * along, y = a.y + (b.y - a.y) * along, z = a.z + (b.z - a.z) * along } }, distance
             end
         end
     end
@@ -1090,13 +1093,15 @@ function navmeshEditor.undoStep()
 end
 
 ---Takes hold of points with the mouse.
-local function take(points)
+---@param points table[]
+---@param side table? The spot on the side they are the ends of, when it is a side that is held.
+local function take(points, side)
     local first = points[1]
-    local from = #points > 1 and spotOn(navmeshEditor.editing.object) or dragTarget(first.z, true) or first
+    local from = side or #points > 1 and spotOn(navmeshEditor.editing.object) or dragTarget(first.z, true) or first
 
     -- One corner goes where the cursor is; many keep their places round it.
     local anchor = #points > 1 and from or first
-    grab = { points = {}, z = anchor.z, anchor = { x = anchor.x, y = anchor.y, z = anchor.z }, inAir = areInAir(points) }
+    grab = { points = {}, isSide = side ~= nil, z = anchor.z, anchor = { x = anchor.x, y = anchor.y, z = anchor.z }, inAir = areInAir(points) }
     for index, point in ipairs(points) do
         local alone = #points == 1
         grab.points[index] = { point = point, dx = alone and 0 or point.x - from.x, dy = alone and 0 or point.y - from.y, dz = alone and 0 or point.z - from.z }
@@ -1283,22 +1288,20 @@ local function updateEdit(ctx, clicked, undo, mouseX, mouseY)
     if clicked and alt and hover and hover.point then
         if canRemoveCorner() then removeCorner(hover.point) end
     elseif clicked and alt and hover and hover.side then
+        -- Held on, the new corner is dragged.
         keepStep()
         table.insert(object.points, hover.side + 1, hover.at)
+        take({ hover.at })
         edited()
     elseif clicked and hover then
         keepStep()
         if hover.point then
             take({ hover.point })
         elseif hover.side then
-            table.insert(object.points, hover.side + 1, hover.at)
-            take({ hover.at })
-            edited()
+            take(hover.ends, hover.at)
         else
             take(object.points)
         end
-    elseif undo and hover and hover.point and canRemoveCorner() then
-        removeCorner(hover.point)
     end
 end
 
@@ -1647,7 +1650,7 @@ local function describeHandle(alt)
     local object = navmeshEditor.editing.object
     local isLink = object.points == nil
     if grab then
-        local what = #grab.points > 1 and "the whole shape" or isLink and "an end of the link" or "a corner"
+        local what = grab.isSide and "a side" or #grab.points > 1 and "the whole shape" or isLink and "an end of the link" or "a corner"
         local how = ({ raise = " up or down", x = " along X", y = " along Y" })[dragMode()] or ""
         return "Moving " .. what .. how, "Hold X or Y: keep to one axis\nHold Shift or Z: up and down"
             .. (#grab.points == 1 and "\nHold Ctrl: snap to corners and edges" or ""), HANDLE_HELD
@@ -1659,12 +1662,14 @@ local function describeHandle(alt)
         for index, point in ipairs(object.points) do
             if point == hover.point then number = index end
         end
-        local text = canRemoveCorner() and "Drag: move\nAlt+click or right-click: remove" or "Drag: move"
+        local text = canRemoveCorner() and "Drag: move\nAlt+click: remove" or "Drag: move"
         if not alt then return "Corner " .. number, text end
         if canRemoveCorner() then return "Remove corner " .. number, text, HANDLE_REMOVE end
         return "A shape keeps at least 3 corners", text
     elseif hover.side then
-        return "Add a corner", "Drag: pull a new corner out of this side\nAlt+click: add one here", HANDLE_ADD
+        local text = "Drag: move the side\nAlt+click: add a corner"
+        if alt then return "Add a corner", text, HANDLE_ADD end
+        return "Side", text
     end
     return "Whole shape", "Drag: move\nR: rotate\nS: scale"
 end
@@ -1674,17 +1679,19 @@ local function drawHandles(ctx)
     local alt = isDown(ImGuiKey.LeftAlt, ImGuiKey.RightAlt)
     local held = {}
     for _, one in ipairs(grab and grab.points or {}) do held[one.point] = true end
+    local side = not grab and not alt and hover and hover.ends
+    if side then overlay.lines(ctx, outline(side, false), HANDLE_HOVER, 255, 4) end
 
     for _, point in ipairs(editPoints()) do
         local rgb = HANDLE_COLOR
         if held[point] then
             rgb = HANDLE_HELD
-        elseif not grab and hover and (hover.point == point or hover.whole) then
+        elseif not grab and hover and (hover.point == point or hover.whole or side and (side[1] == point or side[2] == point)) then
             rgb = hover.point and alt and canRemoveCorner() and HANDLE_REMOVE or HANDLE_HOVER
         end
         overlay.dot(ctx, point.x, point.y, point.z, rgb, rgb == HANDLE_COLOR and HANDLE_RADIUS or HANDLE_RADIUS + 2, HANDLE_EDGE)
     end
-    if not grab and hover and hover.side then
+    if not grab and alt and hover and hover.side then
         overlay.dot(ctx, hover.at.x, hover.at.y, hover.at.z, HANDLE_ADD, HANDLE_RADIUS, HANDLE_EDGE)
     end
 
