@@ -39,7 +39,8 @@ local named = {
     link = { { 190, 140, 20 }, { 255, 204, 51 } },
     linkOff = { { 110, 110, 110 }, { 165, 165, 165 } },
     switched = { { 215, 110, 0 }, { 255, 150, 0 } },   -- a gap that is there on purpose
-    labelText = { { 220, 216, 209 }, { 0, 0, 0 } }
+    labelText = { { 220, 216, 209 }, { 0, 0, 0 } },
+    worldText = { { 220, 216, 209 }, { 220, 216, 209 } } -- text in the world has a black edge, so it is always light
 }
 
 ---@return integer 1 or 2
@@ -47,7 +48,7 @@ local function variant()
     return tonumber(settings.wireframeColorStyle) == 2 and 2 or 1
 end
 
----@param name string One of gameLayer, added, cutOut, link, linkOff, switched, labelText.
+---@param name string One of gameLayer, added, cutOut, link, linkOff, switched, labelText, worldText.
 ---@return integer[] rgb
 function navmeshColors.get(name)
     return named[name][variant()]

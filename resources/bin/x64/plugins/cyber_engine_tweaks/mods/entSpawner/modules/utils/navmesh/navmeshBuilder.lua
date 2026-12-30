@@ -169,7 +169,7 @@ function navmeshBuilder.build(document)
                 link.twoWay and 1 or 0, link.radius or 0.5, link.area or 3 }) do
                 table.insert(links, value)
             end
-            table.insert(linkNames, string.format("Link %d", index))
+            table.insert(linkNames, document.names and document.names[link] or string.format("Link %d", index))
         end
     end
 
@@ -227,7 +227,8 @@ function navmeshBuilder.build(document)
         -- player gets there, and is nothing to report.
         if answer:sub(1, 2) ~= "ok" and not answer:find("no layer-0 tile", 1, true) then
             result.ok = false
-            table.insert(result.issues, string.format("Link %d could not be put in the game's navmesh: %s", entry.index, answer))
+            table.insert(result.issues, string.format("%s could not be put in the game's navmesh: %s",
+                document.names and document.names[link] or "Link " .. entry.index, answer))
         end
     end
 

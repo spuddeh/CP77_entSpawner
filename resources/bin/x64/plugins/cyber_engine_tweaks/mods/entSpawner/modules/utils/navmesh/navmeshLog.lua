@@ -621,7 +621,7 @@ function navmeshLog.install(ui)
     wrap(ui.builder, "clear", "build.clear")
     wrap(ui.builder, "keepTiles", "build.keepTiles", { quiet = true })
     wrap(ui.builder, "export", "export", {
-        args = function(all) return write(all) end,
+        args = function(all) return write({ shapes = all.shapes, links = all.links }) end,
         after = function(took, navmesh, problems)
             local sizes = {}
             for _, tile in ipairs(navmesh and navmesh.tiles or {}) do sizes[#sizes + 1] = #(tile.bytes or "") end

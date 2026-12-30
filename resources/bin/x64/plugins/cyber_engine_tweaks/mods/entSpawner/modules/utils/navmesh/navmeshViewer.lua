@@ -145,7 +145,7 @@ end
 
 ---Sends the scene to the game's renderer once; it stays until the next clear.
 local function sendToWorld()
-    local labelText = colors.get("labelText")
+    local labelText = colors.get("worldText")
     worldDraw.begin()
     for index, group in ipairs(scene.groups) do
         local id = index - 1

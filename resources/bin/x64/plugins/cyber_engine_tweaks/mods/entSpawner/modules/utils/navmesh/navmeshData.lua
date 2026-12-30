@@ -7,6 +7,7 @@ local ELEMENT = "modules/classes/editor/navmeshElement"
 ---@class navmeshProjectData
 ---@field shapes navmeshShape[]
 ---@field links navmeshLinkData[]
+---@field names table<table, string>? What problems call each shape and link.
 
 ---Whether a shape adds no floor, and only changes the surface of floor already there.
 ---@param shape table
@@ -62,22 +63,33 @@ end
 ---Collects the navmesh of a saved group that is to be exported.
 ---@param node table The group as it was saved.
 ---@param into navmeshProjectData
-function navmeshData.collect(node, into)
+---@param group string? The name of the group it is in.
+function navmeshData.collect(node, into, group)
     if node.exportDisabled == true then return end
+
+    into.names = into.names or {}
+    -- Names repeat between groups, so the group is told too.
+    local function add(navmesh, name)
+        if name and group then name = name .. " in " .. group end
+        if navmesh.shape then
+            into.shapes[#into.shapes + 1] = navmesh.shape
+            into.names[navmesh.shape] = name
+        end
+        for _, link in ipairs(navmesh.links or {}) do
+            into.links[#into.links + 1] = link
+            into.names[link] = name
+        end
+    end
 
     local own = type(node.navmesh) == "table" and node.navmesh or nil
     if own and node.modulePath == ELEMENT then
-        if own.shape then into.shapes[#into.shapes + 1] = own.shape end
-        for _, link in ipairs(own.links or {}) do into.links[#into.links + 1] = link end
+        add(own, node.name)
     elseif own then
         for _, made in ipairs(navmeshData.elementsOf(own)) do
-            if made.visible then
-                if made.navmesh.shape then into.shapes[#into.shapes + 1] = made.navmesh.shape end
-                for _, link in ipairs(made.navmesh.links or {}) do into.links[#into.links + 1] = link end
-            end
+            if made.visible then add(made.navmesh, made.name) end
         end
     end
-    for _, child in ipairs(node.childs or {}) do navmeshData.collect(child, into) end
+    for _, child in ipairs(node.childs or {}) do navmeshData.collect(child, into, node.name) end
 end
 
 return navmeshData

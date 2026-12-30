@@ -1069,7 +1069,7 @@ function exportUI.drawIssues()
     if exportUI.getCurrentIssue() == "navmesh" then
         ImGui.OpenPopup("Navmesh##wb-wui")
         if ImGui.BeginPopupModal("Navmesh##wb-wui", true, ImGuiWindowFlags.AlwaysAutoResize) then
-            ImGui.Text("Some of the navmesh cannot be exported:")
+            ImGui.Text("Some of the navmesh has problems:")
 
             ImGui.Separator()
 
