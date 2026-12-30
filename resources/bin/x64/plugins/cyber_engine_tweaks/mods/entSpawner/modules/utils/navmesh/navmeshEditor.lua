@@ -1039,6 +1039,9 @@ local function findHover(ctx, mouseX, mouseY)
     end
     if not object.points then return best end
 
+    -- The two sides at a corner run through it, so near one they would always be nearer than it is.
+    if bestDistance <= HANDLE_PICK_PIXELS then return best end
+
     -- A side is only reached for where no corner is as near.
     local sideDistance = math.min(EDIT_SIDE_PIXELS, bestDistance)
     for index, a in ipairs(object.points) do
@@ -1656,7 +1659,7 @@ local function describeHandle(alt)
         for index, point in ipairs(object.points) do
             if point == hover.point then number = index end
         end
-        local text = "Drag: move\nAlt+click or right-click: remove"
+        local text = canRemoveCorner() and "Drag: move\nAlt+click or right-click: remove" or "Drag: move"
         if not alt then return "Corner " .. number, text end
         if canRemoveCorner() then return "Remove corner " .. number, text, HANDLE_REMOVE end
         return "A shape keeps at least 3 corners", text

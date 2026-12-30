@@ -361,8 +361,8 @@ local function drawScan()
             local icon, name, tooltip = about.icon, about.name, about.tooltip
             if item.switched then
                 local warn = colors.get("switched")
-                icon, name = "AlertOutline", "Leave empty: objects can appear here"
-                tooltip = "The game can put objects in this gap, for example during a quest. Its name for them: " .. item.switched .. ".\nThey may be there already. If you fill the gap, NPCs can walk through them.\nReject it unless you know it is safe."
+                icon, name = "AlertOutline", "Check first: objects can appear here"
+                tooltip = "The game can put objects in this gap, for example during a quest. Its name for them: " .. item.switched .. ".\nThey may be there already. If you fill the gap, NPCs can walk through them.\nFill it only if you know it is safe."
                 ImGui.PushStyleColor(ImGuiCol.Text, warn[1] / 255, warn[2] / 255, warn[3] / 255, 1)
             end
             if ImGui.Selectable(string.format("%d  %s %s%s, %.0f m away", index, IconGlyphs[icon], name, size, item.distance), was) ~= was then
@@ -379,7 +379,7 @@ local function drawScan()
     if accepted then scan.accept(accepted) elseif rejected then scan.reject(rejected) end
 
     if ImGui.Button(IconGlyphs.CheckAll .. " Accept all##navmeshScan") then scan.acceptAll() end
-    style.wrappedTooltip("Accept everything on the list, also the gaps marked Leave empty.")
+    style.wrappedTooltip("Accept everything on the list, also the gaps marked Check first.")
     ImGui.SameLine()
     if ImGui.Button(IconGlyphs.CloseBoxMultipleOutline .. " Reject all##navmeshScan") then scan.rejectAll() end
     style.wrappedTooltip("Reject everything on the list.")
@@ -529,7 +529,7 @@ local function drawView()
         style.mutedText("What Scan found")
         drawSwatches({
             { name = "Gap you can fill", rgb = colors.get("added") },
-            { name = "Leave empty, striped", rgb = colors.get("switched") }
+            { name = "Check first, striped", rgb = colors.get("switched") }
         }, "scan")
     end
     if showsLoaded and #viewer.legend > 0 then

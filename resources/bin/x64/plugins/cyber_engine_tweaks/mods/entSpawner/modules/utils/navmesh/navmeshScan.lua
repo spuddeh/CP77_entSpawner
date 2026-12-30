@@ -80,12 +80,12 @@ local function describe(fresh)
     local warned = 0
     for _, item in ipairs(navmeshScan.suggestions) do warned = warned + (item.switched and 1 or 0) end
     if warned > 0 then
-        navmeshScan.status = navmeshScan.status .. string.format(" %d should stay empty: the game can put objects there.", warned)
+        navmeshScan.status = navmeshScan.status .. string.format(" %d to check first: the game can put objects there.", warned)
     end
     if fresh and switched.unknown then
-        navmeshScan.status = navmeshScan.status .. " Could not check for gaps that should stay empty, so look before you accept."
+        navmeshScan.status = navmeshScan.status .. " Could not check where the game can put objects, so look before you accept."
     elseif fresh and switched.partly then
-        navmeshScan.status = navmeshScan.status .. " Some of the world's files could not be read, so a gap that should stay empty may not be marked."
+        navmeshScan.status = navmeshScan.status .. " Some of the world's files could not be read, so a gap where objects can appear may not be marked."
     end
     if fresh and measure.clipped then
         navmeshScan.status = navmeshScan.status .. " A building at the edge of the ring is only partly in it. To replace the navmesh under that one, stand in its middle and scan again."
