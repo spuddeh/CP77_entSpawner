@@ -85,6 +85,10 @@ local SHAPE_PICK_HEIGHT = 2
 
 local PENDING_COLOR = { 0, 255, 178 }
 local SELECTED_COLOR = { 255, 255, 255 }
+-- The dots on what is being edited look like the points of a bended mesh's curve.
+local HANDLE_RADIUS, HANDLE_EDGE = 6, { 0, 0, 0 }
+local HANDLE_COLOR, HANDLE_HOVER, HANDLE_HELD = { 255, 204, 51 }, { 255, 255, 255 }, { 255, 139, 46 }
+local HANDLE_REMOVE, HANDLE_ADD = { 255, 51, 51 }, { 102, 230, 102 }
 -- The ring that sweeps out during a scan: seconds a sweep takes, rings in its trail, and how far
 -- apart they are as a share of the scan's reach.
 local SWEEP_SECONDS, SWEEP_TRAIL, SWEEP_GAP = 1.2, 14, 0.012
@@ -1193,6 +1197,41 @@ local function updateTurn(clicked, undo)
     end
 end
 
+local function isDown(...)
+    for _, key in ipairs({ ... }) do
+        if ImGui.IsKeyDown(key) then return true end
+    end
+    return false
+end
+
+---How the keys held change a drag: "raise", "x", "y", or nil for freely over the ground.
+local function dragMode()
+    if isDown(ImGuiKey.LeftShift, ImGuiKey.RightShift) then return "raise" end
+    -- With CTRL these letters are other shortcuts.
+    if isDown(ImGuiKey.LeftCtrl, ImGuiKey.RightCtrl) then return nil end
+    return isDown(ImGuiKey.Z) and "raise" or isDown(ImGuiKey.X) and "x" or isDown(ImGuiKey.Y) and "y" or nil
+end
+
+---Whether the outline being edited can lose a corner.
+local function canRemoveCorner()
+    local points = navmeshEditor.editing.object.points
+    return points ~= nil and #points > 3
+end
+
+---Takes a corner out of the outline being edited.
+local function removeCorner(corner)
+    keepStep()
+    local points = navmeshEditor.editing.object.points
+    for index, point in ipairs(points) do
+        if point == corner then
+            table.remove(points, index)
+            break
+        end
+    end
+    hover = nil
+    edited()
+end
+
 ---Editing one item: its corners, sides and middle are the only things the mouse reaches.
 local function updateEdit(ctx, clicked, undo, mouseX, mouseY)
     local object = navmeshEditor.editing.object
@@ -1215,13 +1254,15 @@ local function updateEdit(ctx, clicked, undo, mouseX, mouseY)
             edited()
         elseif grab.moving or ImGui.IsMouseDragging(ImGuiMouseButton.Left, DRAG_PIXELS) then
             grab.moving = true
-            if ImGui.IsKeyDown(ImGuiKey.LeftShift) or ImGui.IsKeyDown(ImGuiKey.RightShift) then
+            local mode = dragMode()
+            if mode == "raise" then
                 raiseHeld(object)
                 return
             end
             -- What is under the cursor is the ground: what is in the air keeps its height.
-            local to = #grab.points == 1 and not isFlying(object) and navmeshEditor.snapped or dragTarget(grab.z, isFlying(object) or grab.inAir)
+            local to = #grab.points == 1 and not isFlying(object) and navmeshEditor.snapped or dragTarget(grab.z, mode ~= nil or isFlying(object) or grab.inAir)
             if not to then return end
+            if mode then to = { x = mode == "y" and grab.anchor.x or to.x, y = mode == "x" and grab.anchor.y or to.y, z = to.z } end
             grab.z = to.z
             for _, held in ipairs(grab.points) do
                 held.point.x, held.point.y, held.point.z = to.x + held.dx, to.y + held.dy, to.z + held.dz
@@ -1235,7 +1276,14 @@ local function updateEdit(ctx, clicked, undo, mouseX, mouseY)
     end
 
     hover = findHover(ctx, mouseX, mouseY)
-    if clicked and hover then
+    local alt = isDown(ImGuiKey.LeftAlt, ImGuiKey.RightAlt)
+    if clicked and alt and hover and hover.point then
+        if canRemoveCorner() then removeCorner(hover.point) end
+    elseif clicked and alt and hover and hover.side then
+        keepStep()
+        table.insert(object.points, hover.side + 1, hover.at)
+        edited()
+    elseif clicked and hover then
         keepStep()
         if hover.point then
             take({ hover.point })
@@ -1246,16 +1294,8 @@ local function updateEdit(ctx, clicked, undo, mouseX, mouseY)
         else
             take(object.points)
         end
-    elseif undo and hover and hover.point and object.points and #object.points > 3 then
-        keepStep()
-        for index, point in ipairs(object.points) do
-            if point == hover.point then
-                table.remove(object.points, index)
-                break
-            end
-        end
-        hover = nil
-        edited()
+    elseif undo and hover and hover.point and canRemoveCorner() then
+        removeCorner(hover.point)
     end
 end
 
@@ -1553,7 +1593,7 @@ local function drawDocument(pen, onlyMarked)
 
         -- While one thing is edited the rest stands back.
         local alpha = editing and not isEditing and 90 or 255
-        local width, radius = isSelected and 4 or 2, isEditing and 8 or isSelected and 5 or 4
+        local width, radius = isSelected and 4 or 2, isSelected and 5 or 4
         local ring = isSelected and SELECTED_COLOR or nil
 
         for _, part in ipairs(isHovered and item.parts or {}) do
@@ -1561,7 +1601,6 @@ local function drawDocument(pen, onlyMarked)
         end
         for _, part in ipairs(item.parts) do
             local points, rgb = part.points, nil
-            local own = points or { part.from, part.to }
             if points then
                 if isFlying(part) then
                     local feet = feetOf(points)
@@ -1588,16 +1627,68 @@ local function drawDocument(pen, onlyMarked)
                 end
                 pen.lines(outline(points, false), rgb, alpha, width)
             end
-            for index, point in ipairs(points) do
-                local held = isEditing and hover and hover.point == own[index]
-                pen.dot(point.x, point.y, point.z, held and PENDING_COLOR or rgb, held and 11 or radius, not held and ring or nil)
+            -- What is being edited has its dots on the screen, over everything.
+            if not (isEditing and part == editing.object) then
+                for _, point in ipairs(points) do pen.dot(point.x, point.y, point.z, rgb, radius, ring) end
             end
         end
-
-        if isEditing and hover and hover.side then
-            pen.dot(hover.at.x, hover.at.y, hover.at.z, PENDING_COLOR, 8, SELECTED_COLOR)
-        end
         ::continue::
+    end
+end
+
+---What the mouse does to the spot of the edited item it is on, for the box beside it.
+---@return string title
+---@return string text
+---@return integer[]? rgb
+local function describeHandle(alt)
+    local object = navmeshEditor.editing.object
+    local isLink = object.points == nil
+    if grab then
+        local what = #grab.points > 1 and "the whole shape" or isLink and "an end of the link" or "a corner"
+        local how = ({ raise = " up or down", x = " along X", y = " along Y" })[dragMode()] or ""
+        return "Moving " .. what .. how, "Hold X or Y: keep to one axis\nHold Shift or Z: up and down"
+            .. (#grab.points == 1 and "\nHold Ctrl: snap to corners and edges" or ""), HANDLE_HELD
+    end
+
+    if hover.point then
+        if isLink then return "End of the link", "Drag: move" end
+        local number = 0
+        for index, point in ipairs(object.points) do
+            if point == hover.point then number = index end
+        end
+        local text = "Drag: move\nAlt+click or right-click: remove"
+        if not alt then return "Corner " .. number, text end
+        if canRemoveCorner() then return "Remove corner " .. number, text, HANDLE_REMOVE end
+        return "A shape keeps at least 3 corners", text
+    elseif hover.side then
+        return "Add a corner", "Drag: pull a new corner out of this side\nAlt+click: add one here", HANDLE_ADD
+    end
+    return "Whole shape", "Drag: move\nR: rotate\nS: scale"
+end
+
+---The dots of what is being edited, and what the mouse does to the one it is on.
+local function drawHandles(ctx)
+    local alt = isDown(ImGuiKey.LeftAlt, ImGuiKey.RightAlt)
+    local held = {}
+    for _, one in ipairs(grab and grab.points or {}) do held[one.point] = true end
+
+    for _, point in ipairs(editPoints()) do
+        local rgb = HANDLE_COLOR
+        if held[point] then
+            rgb = HANDLE_HELD
+        elseif not grab and hover and (hover.point == point or hover.whole) then
+            rgb = hover.point and alt and canRemoveCorner() and HANDLE_REMOVE or HANDLE_HOVER
+        end
+        overlay.dot(ctx, point.x, point.y, point.z, rgb, rgb == HANDLE_COLOR and HANDLE_RADIUS or HANDLE_RADIUS + 2, HANDLE_EDGE)
+    end
+    if not grab and hover and hover.side then
+        overlay.dot(ctx, hover.at.x, hover.at.y, hover.at.z, HANDLE_ADD, HANDLE_RADIUS, HANDLE_EDGE)
+    end
+
+    if (grab or hover) and not navmeshEditor.turning then
+        local mouseX, mouseY = ImGui.GetMousePos()
+        local title, text, rgb = describeHandle(alt)
+        overlay.hint(ctx, mouseX, mouseY, title, text, rgb or HANDLE_COLOR)
     end
 end
 
@@ -1927,6 +2018,7 @@ local function frame(overlayOpen)
     local pen = worldDraw.marks() or flatPen(ctx)
     -- With navmesh not shown, only what is picked or pointed at in the Spawned tab.
     drawDocument(pen, not showsAll)
+    if navmeshEditor.editing then drawHandles(ctx) end
     if isWorking then
         drawPending(ctx, pen)
         drawWalk(ctx, pen)

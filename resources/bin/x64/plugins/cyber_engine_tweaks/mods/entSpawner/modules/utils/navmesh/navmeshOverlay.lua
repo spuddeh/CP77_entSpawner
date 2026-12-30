@@ -296,4 +296,20 @@ function navmeshOverlay.badge(ctx, x, y, z, text, rgb, textRgb, scale)
     ctx.shapes = ctx.shapes + 2
 end
 
+---Draws a box beside the mouse: a title, a blank line, then what the mouse and keys do.
+---@param ctx navmeshOverlayContext
+---@param x number Pixels.
+---@param y number Pixels.
+---@param title string
+---@param text string
+---@param rgb integer[] Color of the title.
+function navmeshOverlay.hint(ctx, x, y, title, text, rgb)
+    local body = "\n\n" .. text
+    local width, height = ImGui.CalcTextSize(title .. body)
+    ImGui.ImDrawListAddRectFilled(ctx.list, x + 14, y + 14, x + 22 + width, y + 20 + height, pack(20, 20, 20, 180), 4)
+    ImGui.ImDrawListAddText(ctx.list, ctx.fontSize, x + 18, y + 17, pack(rgb[1], rgb[2], rgb[3], 255), title)
+    ImGui.ImDrawListAddText(ctx.list, ctx.fontSize, x + 18, y + 17, pack(232, 232, 232, 255), body)
+    ctx.shapes = ctx.shapes + 3
+end
+
 return navmeshOverlay

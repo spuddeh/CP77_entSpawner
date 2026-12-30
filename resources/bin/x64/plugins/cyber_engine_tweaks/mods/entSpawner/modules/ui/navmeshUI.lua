@@ -46,12 +46,14 @@ local SHORTCUTS = {
     { "EDITING",
         { "Move a corner, or all of it by its middle", "LMB Drag" },
         { "Pull a new corner out of a side", "LMB Drag" },
-        { "Remove a corner", "RMB" },
+        { "Add a corner on a side", "ALT + LMB" },
+        { "Remove a corner", "ALT + LMB / RMB" },
         { "Snap a corner to others and to edges", "Hold CTRL", "Magnet" },
         { "Rotate", "R", "RotateRight" },
         { "Rotate in steps of 15 degrees", "R -> Hold CTRL" },
         { "Scale", "S", "Resize" },
-        { "Raise or lower a corner, or all of it by its middle", "Hold SHIFT + LMB Drag", "ArrowUpDown" },
+        { "Raise or lower a corner, or all of it by its middle", "Hold SHIFT or Z + LMB Drag", "ArrowUpDown" },
+        { "Keep a drag to one axis", "Hold X or Y + LMB Drag" },
         { "Take back the last change", "CTRL + Z" },
         { "Merge selected into one", "CTRL + M", "VectorUnion" },
         { "Keep the changes", "ENTER", "CheckBold" },
@@ -359,8 +361,8 @@ local function drawScan()
             local icon, name, tooltip = about.icon, about.name, about.tooltip
             if item.switched then
                 local warn = colors.get("switched")
-                icon, name = "AlertOutline", "Gap on purpose"
-                tooltip = "The game can switch something on here: " .. item.switched .. ". It may be there already.\nNPCs could walk through it if you accept. Reject it unless you know it is safe."
+                icon, name = "AlertOutline", "Leave empty: objects can appear here"
+                tooltip = "The game can put objects in this gap, for example during a quest. Its name for them: " .. item.switched .. ".\nThey may be there already. If you fill the gap, NPCs can walk through them.\nReject it unless you know it is safe."
                 ImGui.PushStyleColor(ImGuiCol.Text, warn[1] / 255, warn[2] / 255, warn[3] / 255, 1)
             end
             if ImGui.Selectable(string.format("%d  %s %s%s, %.0f m away", index, IconGlyphs[icon], name, size, item.distance), was) ~= was then
@@ -377,7 +379,7 @@ local function drawScan()
     if accepted then scan.accept(accepted) elseif rejected then scan.reject(rejected) end
 
     if ImGui.Button(IconGlyphs.CheckAll .. " Accept all##navmeshScan") then scan.acceptAll() end
-    style.wrappedTooltip("Accept everything on the list, the gaps that are there on purpose too.")
+    style.wrappedTooltip("Accept everything on the list, also the gaps marked Leave empty.")
     ImGui.SameLine()
     if ImGui.Button(IconGlyphs.CloseBoxMultipleOutline .. " Reject all##navmeshScan") then scan.rejectAll() end
     style.wrappedTooltip("Reject everything on the list.")
@@ -527,7 +529,7 @@ local function drawView()
         style.mutedText("What Scan found")
         drawSwatches({
             { name = "Gap you can fill", rgb = colors.get("added") },
-            { name = "Gap on purpose, striped", rgb = colors.get("switched") }
+            { name = "Leave empty, striped", rgb = colors.get("switched") }
         }, "scan")
     end
     if showsLoaded and #viewer.legend > 0 then
