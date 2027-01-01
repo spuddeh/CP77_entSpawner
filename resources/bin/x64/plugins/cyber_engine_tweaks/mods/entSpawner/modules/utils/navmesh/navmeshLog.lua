@@ -468,6 +468,7 @@ function navmeshLog.report(text)
     add("PLACE", place)
     add("UNDER V", function() return Game.WBNavProbe(position, 0) end)
     add("BUILD", function() return { last = tools.builder.last, cut = tools.builder.lastGameCut, under = tools.builder.lastUnderCut } end)
+    add("EDITOR", function() return { tool = tools.editor.tool, error = tools.editor.error } end)
     add("SCAN", function() return { status = tools.scan.status, timing = tools.scan.measure.timing, roofs = tools.scan.measure.roofs } end)
     add("CHECK", function()
         local found = { status = tools.check.status }
@@ -559,7 +560,7 @@ function navmeshLog.install(ui)
             toldRejected = true
             line("rejected", write(document.rejected))
         end
-        if enabled and not ui.editor.enabled and ui.scan.status:find("stopped on an error", 1, true) then line("ERROR", ui.scan.status .. " " .. place()) end
+        if enabled and not ui.editor.enabled and ui.editor.error then line("ERROR", "The navmesh editor stopped on an error: " .. ui.editor.error .. " " .. place()) end
         local ok, err = pcall(watch)
         if not ok then line("ERROR", "watching: " .. tostring(err)) end
     end

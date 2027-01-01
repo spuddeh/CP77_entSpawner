@@ -434,12 +434,20 @@ end
 local function drawWalkable()
     style.sectionHeaderStart("SELECTION", "Select what you built in the Spawned tab: one thing, several or a whole group.")
     drawFromSelection("floor", IconGlyphs.AutoFix .. " Make walkable", "Find every floor and flight of stairs on what is selected in the Spawned tab, and give them navmesh. They go in a new group, where each can be changed or deleted."
-        .. "\nSelect stairs together with the floors they lead to, so that they join up.")
+        .. "\nSelect stairs together with the floors they lead to, so that they join up."
+        .. "\nFor a whole room or building, try Scan first: it also suggests cut-outs, doors and ladders.")
     ImGui.PushID("walkable")
     navmeshSettingsUI.drawStairs()
     ImGui.PopID()
     if objects.status ~= "" then style.styledTextWrapped(objects.status, style.mutedColor) end
     style.sectionHeaderEnd()
+end
+
+---An error that stopped the editor, whichever tool is in use.
+local function drawError()
+    if not navmeshEditor.error then return end
+    style.styledTextWrapped(IconGlyphs.AlertOutline .. " The navmesh tools stopped on an error, so what you just did may not have worked. Please send it in with Report a problem. Picking a tool clears this.", style.warnColor)
+    style.styledTextWrapped(navmeshEditor.error, style.mutedColor)
 end
 
 ---The tools, and what the one in use needs.
@@ -462,9 +470,11 @@ local function drawTools()
     if hint ~= "" then style.styledTextWrapped(hint, style.mutedColor) end
     if navmeshEditor.tool == navmeshEditor.tools.floor then
         drawSurfaces()
-    elseif navmeshEditor.tool == navmeshEditor.tools.cut or navmeshEditor.tool == navmeshEditor.tools.stairs then
+    elseif navmeshEditor.tool == navmeshEditor.tools.cut then
+        navmeshSettingsUI.drawCutKeepGap()
+    elseif navmeshEditor.tool == navmeshEditor.tools.stairs then
         navmeshSettingsUI.drawKeepGap()
-        if navmeshEditor.tool == navmeshEditor.tools.stairs then navmeshSettingsUI.drawStairs() end
+        navmeshSettingsUI.drawStairs()
     elseif navmeshEditor.tool == navmeshEditor.tools.link then
         navmeshSettingsUI.drawNewLinks()
     end
@@ -573,6 +583,7 @@ function navmeshUI.draw()
 
     navmeshLog.draw()
     drawTop()
+    drawError()
     ImGui.Separator()
     ImGui.Spacing()
     drawWalkable()

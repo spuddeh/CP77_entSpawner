@@ -87,6 +87,12 @@ function navmeshSettingsUI.drawKeepGap()
         "On: click along the walls, and the floor is pulled in so NPCs do not walk into them.\nOff: the floor is exactly what was clicked.")
 end
 
+---Whether drawn cut-outs are pushed out from their outline.
+function navmeshSettingsUI.drawCutKeepGap()
+    checkbox("Keep a person's width from cut-outs", "navmeshCutKeepGap",
+        "On: a cut-out is pushed out by 0.3 m, so NPCs do not brush against what is in it. It also closes a narrow strip between two cut-outs, which NPCs could walk along.\nOff: NPCs can walk right up to the outline.")
+end
+
 ---Whether what is made gets collision.
 function navmeshSettingsUI.drawStairs()
     checkbox("Add collision", "navmeshStairCollision",

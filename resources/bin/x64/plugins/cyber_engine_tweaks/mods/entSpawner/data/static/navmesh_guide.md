@@ -74,6 +74,7 @@ The surface tells the game what kind of ground it is. If you are not sure, use M
 3. **Do not close off a room by accident.** A cut-out across the only way in makes everything behind it an island.
 4. **Use few corners**, above all on open ground such as the Badlands, where a detailed cut-out can be slow.
 5. **Replace the old navmesh under a new building.** It was made for the empty ground, so it runs straight through your walls. Scan can do this for you: accept the suggestion called Building. By hand, draw a cut-out under the whole building with "Only the game's navmesh" on, then draw the floors.
+6. **Leave no narrow strip between cut-outs.** NPCs can walk along a strip a few centimetres wide, even inside a wall. Overlap the cut-outs, or keep "Keep a person's width from cut-outs" on, which pushes each one out by 0.3 m.
 
 A cut-out also cuts floor you drew, unless "Only the game's navmesh" is on.
 

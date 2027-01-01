@@ -212,6 +212,7 @@ function navmeshEditor.setTool(tool)
 
     navmeshEditor.tool = tool
     navmeshEditor.toolStatus = ""
+    navmeshEditor.error = nil
     navmeshEditor.pending = {}
     navmeshEditor.linkStart = nil
     navmeshEditor.walkStart = nil
@@ -427,7 +428,9 @@ function navmeshEditor.commitPending()
     local surface = settings.navmeshFloorSurface
     if surface == 0 then surface = kind == "floor" and builder.surfaceAround(points) or 3 end
 
-    local index = document.addShape(kind, points, surface, settings.navmeshKeepGap)
+    local keepsGap = settings.navmeshKeepGap
+    if kind == "cut" then keepsGap = settings.navmeshCutKeepGap end
+    local index = document.addShape(kind, points, surface, keepsGap)
     -- A cut-out takes away whatever navmesh is there, the game's own included.
     if kind == "cut" then
         document.shapes[index].gameTile = true
@@ -916,7 +919,7 @@ local function updateWalkTool(clicked, undo)
             walkTest.status = "There is no Drones floor over that spot. Draw one with the Floor tool, with Drones picked as its surface."
             return
         end
-    elseif not endLands(point, WALK_SNAP) then
+    elseif not builder.reaches(point, WALK_SNAP) then
         walkTest.status = string.format("That spot has no navmesh within %d m, so an NPC cannot stand there. Click on or beside navmesh.", WALK_SNAP)
         return
     end
@@ -1528,8 +1531,20 @@ end
 local SHOWN_SECONDS, shownAt, shownRevision = 3, 0, -1
 -- Navmesh is looked for at a corner and this far (metres) round it, and is its own within these.
 local SHOWN_REACH, SHOWN_BELOW, SHOWN_ABOVE = 0.15, 0.3, 1.2
+-- Navmesh further up than this (metres) is only a corner's own when nothing solid is between them.
+local SHOWN_CLEAR = 0.15
 -- The ground under the corners of floors in the air, by corner: where it was looked for, and its height.
 local postFeet = setmetatable({}, { __mode = "k" })
+
+---Whether something solid is between a corner and the navmesh over it, as with a corner under the ground.
+---@param point table
+---@param off number How far up the navmesh is.
+---@return boolean
+local function isCovered(point, off)
+    local hit = Game.GetSpatialQueriesSystem():SyncRaycastByCollisionGroup(Vector4.new(point.x, point.y, point.z + off + 0.05, 1),
+        Vector4.new(point.x, point.y, point.z + 0.05, 1), "PlayerBlocker", true, false)
+    return hit == true
+end
 
 ---Reads the navmesh's height at the corners of everything that lies on the ground.
 local function readShownHeights()
@@ -1560,9 +1575,11 @@ local function readShownHeights()
             local off = heights[n + 1] - corner.point.z
             if heights[n + 2] ~= navmeshEditor.DRONES and off >= -SHOWN_BELOW and off <= SHOWN_ABOVE and not best then best = off end
         end
+        local covered = best ~= nil and best > SHOWN_CLEAR and isCovered(corner.point, best)
+        if covered then best = 0 end
         corner.off = best
         local sum = sums[corner.shape] or { 0, 0 }
-        if best then sum[1], sum[2] = sum[1] + best, sum[2] + 1 end
+        if best and not covered then sum[1], sum[2] = sum[1] + best, sum[2] + 1 end
         sums[corner.shape] = sum
     end
     -- A corner with no navmesh by it goes as far up as the others of its outline.
@@ -2106,7 +2123,7 @@ function navmeshEditor.onDraw(overlayOpen)
         navmeshEditor.enabled = false
         viewer.forceShown = false
         scan.cancel()
-        scan.status = "The navmesh editor stopped on an error: " .. tostring(err)
+        navmeshEditor.error = tostring(err)
         print("[World Builder] navmesh editor: " .. tostring(err))
     end
 end
