@@ -129,7 +129,7 @@ end
 ---The tools in the order the Navmesh tab lists them, with what each one's clicks do.
 navmeshEditor.toolList = {
     { id = "scan", icon = "Radar", label = "Scan",
-      hint = "Finds missing floor, navmesh with something solid on it, and doors with no link, inside the ring round V." },
+      hint = "Press Start scan to look for missing floor, navmesh with something solid on it, and doors with no link, inside the ring round V." },
     { id = "door", icon = "DoorOpen", label = "Door",
       hint = "Point at a door to see its link, then click. It gets the link the game gives its own doors, in the middle of the doorway, so NPCs can walk through and the door opens for them." },
     { id = "ladder", icon = "Ladder", label = "Ladder",

@@ -310,6 +310,7 @@ local function drawScan()
     ImGui.PopID()
 
     if not scan.placed then
+        style.styledTextWrapped(IconGlyphs.AlertOutline .. " Not started yet. Press Start scan.", 0xFF0000FF)
         if style.successButton(IconGlyphs.Radar .. " Start scan##navmeshScan") then scan.start() end
         style.wrappedTooltip("Scan inside the ring. It stays where it is until Re-scan.")
     elseif scan.running then
