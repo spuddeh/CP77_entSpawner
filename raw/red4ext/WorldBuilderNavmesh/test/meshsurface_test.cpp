@@ -82,6 +82,34 @@ void Print(const std::vector<Surface> &aSurfaces) {
   }
 }
 
+// Whether a place is on one of the surfaces and in none of its holes, in the shape's own space.
+bool On(const std::vector<Surface> &aSurfaces, double x, double y, double aLow = -1e30, double aHigh = 1e30) {
+  const double wx = s_x + x * std::cos(s_turn) - y * std::sin(s_turn), wy = s_y + x * std::sin(s_turn) + y * std::cos(s_turn);
+  const auto in = [&](const std::vector<Point> &points) {
+    bool inside = false;
+    for (size_t i = 0; i < points.size(); ++i) {
+      const Point &a = points[i], &b = points[(i + 1) % points.size()];
+      if ((a.y > wy) != (b.y > wy) && wx < (b.x - a.x) * (wy - a.y) / (b.y - a.y) + a.x) {
+        inside = !inside;
+      }
+    }
+    return inside;
+  };
+  for (const Surface &s : aSurfaces) {
+    if (s.corners[0].z - s_z < aLow || s.corners[0].z - s_z > aHigh || !in(s.corners)) {
+      continue;
+    }
+    bool open = true;
+    for (const auto &hole : s.holes) {
+      open = open && !in(hole);
+    }
+    if (open) {
+      return true;
+    }
+  }
+  return false;
+}
+
 void Flight(double aRise, double aDeep, int aSteps, bool aLanding) {
   std::vector<double> t;
   for (int i = 0; i < aSteps; ++i) {
@@ -181,14 +209,94 @@ int main(int argc, char **argv) {
       snprintf(name, sizeof name, "a room each side of a %.2f m wall, turned %.1f", thick, turn);
       Expect(name, static_cast<double>(found.size()), 2, 0);
       if (found.size() == 2) {
-        Expect(name, found[0].area, (4 - thick) * 4, 0.45);
-        Expect(name, found[1].area, 24, 0.45);
+        Expect(name, found[0].area, (3.7 - thick) * 4, 0.45);
+        Expect(name, found[1].area, 5.7 * 4, 0.45);
       }
     }
     t.clear();
     Box(t, 0, 0, -0.2, 10, 4, 0);
     Box(t, 6, 0, 0, 6.1, 2.5, 3);
     Expect("a wall with a way past it", static_cast<double>(FindSurfaces(t).size()), 1, 0);
+
+    // A person's width from what is solid.
+    t.clear();
+    Box(t, 0, 0, -0.2, 10, 4, 0);
+    Box(t, 5, 0, 0, 5.1, 4, 1.1);
+    Box(t, 2, 2, 0, 2.1, 2.1, 1.1);
+    Box(t, 8, 1, 0, 9, 1.2, 0.3);
+    found = FindSurfaces(t);
+    for (const double far : {0.1, 0.2, 0.27}) {
+      Expect("beside a railing", On(found, 5 - far, 2), 0, 0);
+      Expect("beside a railing", On(found, 5.1 + far, 2), 0, 0);
+      Expect("beside a post", On(found, 2 - far, 2.05), 0, 0);
+      Expect("beside a post", On(found, 2.05, 2.1 + far), 0, 0);
+    }
+    Expect("clear of a railing", On(found, 4.6, 2), 1, 0);
+    Expect("clear of a post", On(found, 1.6, 2.05), 1, 0);
+    Expect("beside a kerb", On(found, 8.5, 1.3), 1, 0);
+    Expect("at an open edge", On(found, 0.03, 3), 1, 0);
+    bool clear = false;
+    for (const Surface &s : found) {
+      for (const bool each : s.holesClear) {
+        clear = clear || each;
+      }
+    }
+    Expect("a post's hole is clear of it", clear, 1, 0);
+    t.clear();
+    Box(t, 0, 0, -0.2, 10, 4, 0);
+    Box(t, 5, 0, 0, 5.1, 4, 1.1);
+    found = FindSurfaces(t);
+    Expect("floors beside a railing", static_cast<double>(found.size()), 2, 0);
+    for (const Surface &s : found) {
+      Expect("collision goes up to a railing", s.slabs.size() == 1 ? s.slabs[0].half[0] * s.slabs[0].half[1] * 4 : 0, 19.6, 0.4);
+    }
+
+    // Ways through: wide enough for a person, narrower, and too narrow for anyone.
+    for (const double wide : {1.0, 0.7, 0.5, 0.4, 0.2}) {
+      for (const double thick : {0.1, 0.5}) {
+        t.clear();
+        Box(t, 0, 0, -0.2, 10, 4, 0);
+        Box(t, 5, 0, 0, 5 + thick, 2 - wide / 2, 3);
+        Box(t, 5, 2 + wide / 2, 0, 5 + thick, 4, 3);
+        found = FindSurfaces(t);
+        bool through = true;
+        for (double x = 4; x <= 6.5; x += 0.05) {
+          bool any = false;
+          for (double y = 1.5; y <= 2.5; y += 0.025) {
+            any = any || On(found, x, y, -0.1, 0.1);
+          }
+          through = through && any;
+        }
+        char name[64];
+        snprintf(name, sizeof name, "a way %.1f m wide through a %.1f m wall, turned %.1f", wide, thick, turn);
+        Expect(name, through, wide > 0.3, 0);
+      }
+    }
+
+    // Stairs between two walls, from one room up to another.
+    for (const double wide : {1.2, 0.7, 0.6}) {
+      t.clear();
+      Box(t, 0, -3, -0.2, 4, 0, 0);
+      for (int i = 0; i < 8; ++i) {
+        Box(t, 2 - wide / 2, i * 0.28, -0.2, 2 + wide / 2, (i + 1) * 0.28, (i + 1) * 0.18);
+      }
+      const double end = 8 * 0.28;
+      Box(t, 0, end, -0.2, 4, end + 3, 9 * 0.18);
+      Box(t, 0, 0, 0, 2 - wide / 2, end, 4);
+      Box(t, 2 + wide / 2, 0, 0, 4, end, 4);
+      found = FindSurfaces(t);
+      bool through = true;
+      for (double y = -1; y <= end + 1; y += 0.02) {
+        bool any = false;
+        for (double x = 1.75; x <= 2.25; x += 0.025) {
+          any = any || On(found, x, y, -1, 2);
+        }
+        through = through && any;
+      }
+      char name[64];
+      snprintf(name, sizeof name, "stairs %.1f m wide between walls, turned %.1f", wide, turn);
+      Expect(name, through, 1, 0);
+    }
 
     // Walls on all sides of a room, with a ceiling that has only its top, as the floor over it.
     t.clear();

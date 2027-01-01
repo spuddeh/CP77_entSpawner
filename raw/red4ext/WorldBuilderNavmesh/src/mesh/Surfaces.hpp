@@ -21,12 +21,14 @@ struct Surface {
   bool stairs = false;
   std::vector<Point> corners;            // counter-clockwise from above
   std::vector<std::vector<Point>> holes; // what stands on it or goes through it
+  std::vector<bool> holesClear;          // for each hole, whether its outline keeps a person's width already
   std::vector<Slab> slabs;
   double area = 0; // on plan, square metres
 };
 
 // Finds them from triangles in the world, nine numbers each, with their front counter-clockwise. Stairs come first, then
-// floors from the smallest up, as an earlier floor is cut out of a later one when tiles are built.
+// floors from the smallest up, as an earlier floor is cut out of a later one when tiles are built. The outline of a floor keeps
+// half a person's width from what is solid beside it, and less where there is no other way through. Its slabs do not.
 std::vector<Surface> FindSurfaces(const std::vector<double> &aTriangles);
 
 // Which cells something solid is over. Cells are x, y and the height of the floor, three numbers each, on a grid with sides of

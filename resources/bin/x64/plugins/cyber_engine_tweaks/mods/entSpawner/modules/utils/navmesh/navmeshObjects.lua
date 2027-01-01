@@ -178,9 +178,9 @@ function navmeshObjects.addSurfaces(asked, made)
             boxes = boxes + #surface.boxes
         end
         made[#made + 1] = shape
-        for hole, points in ipairs(surface.holes) do
-            local cut = document.shapes[document.addShape("cut", points, REGULAR, true)]
-            cut.name, cut.together = shape.name .. " cut-out " .. hole, together
+        for index, hole in ipairs(surface.holes) do
+            local cut = document.shapes[document.addShape("cut", hole.points, REGULAR, hole.shrink)]
+            cut.name, cut.together = shape.name .. " cut-out " .. index, together
             made[#made + 1] = cut
         end
     end

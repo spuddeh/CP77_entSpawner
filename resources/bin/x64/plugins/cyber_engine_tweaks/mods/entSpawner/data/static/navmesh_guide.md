@@ -125,7 +125,7 @@ Stairs need two things: navmesh, and collision marked as stairs.
 
 1. Finish the build and add its collision. If you move a wall later, you have to fix the navmesh too.
 2. Turn on the eye button to see the navmesh that is already there.
-3. Run **Scan** inside the build, or select what you built and use **Make walkable**. For an upper floor, stand on that floor and scan again.
+3. Run **Scan** inside the build, or select what you built and use **Make walkable**. Floors it makes stay 0.3 m from walls, railings and posts in the selection, so they do not need "Keep a person's width". For an upper floor, stand on that floor and scan again.
 4. Look at each suggestion before you accept it, above all floor that fills a hole in the game's own navmesh. Scan does most of the work, and you fix the rest by hand.
 5. Set **Color by** to **Island**. Places NPCs should walk between must have the same color.
 6. Run **Check** and fix what it lists.

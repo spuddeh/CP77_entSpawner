@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <map>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace meshshape {
 
@@ -29,6 +30,10 @@ constexpr double kStepWide = 0.45, kStepDeep = 0.75, kLeastRise = 0.04;
 constexpr double kBump = 0.1;
 // A strip narrower than this, such as the rounded edge of a step, belongs to what it is beside.
 constexpr double kStrip = 0.11;
+// The middle of a person stays this far from what is solid, and this far where the way is narrow.
+constexpr double kClear = 0.3, kSqueeze = 0.15;
+// A piece of floor smaller than this is left out when it is cut off by that.
+constexpr double kLeastPiece = 0.1;
 constexpr double kGap = 0.15;
 constexpr double kJoin = 0.035;
 constexpr double kLeastHole = 0.06;
@@ -117,6 +122,11 @@ bool HeightIn(const Triangle &t, double u, double v, double &aZ) {
   return true;
 }
 
+struct Solid {
+  int64_t column;
+  double low, high;
+};
+
 class Finder {
 public:
   std::vector<Surface> Run(const std::vector<double> &aTriangles) {
@@ -152,6 +162,7 @@ private:
   int m_wide = 0, m_deep = 0;
   std::vector<Cell> m_cells;
   std::unordered_map<int64_t, std::pair<int, int>> m_columns; // first cell and how many
+  std::vector<Solid> m_solids; // by column
   std::vector<Patch> m_patches;
   std::vector<Surface> m_stairs, m_floors;
   // Triangles that can be stood on, by the squares of kBucket metres they touch.
@@ -276,12 +287,8 @@ private:
       int triangle;
       bool stand;
     };
-    struct Solid {
-      int64_t column;
-      double low, high;
-    };
     std::vector<Level> levels;
-    std::vector<Solid> solids;
+    std::vector<Solid> &solids = m_solids;
     std::vector<P3> row, cell, spare;
     for (size_t index = 0; index < m_triangles.size(); ++index) {
       const Triangle &t = m_triangles[index];
@@ -937,7 +944,7 @@ private:
       surface.stairs = true;
       std::vector<P2> outline;
       std::vector<std::vector<P2>> holes;
-      Outline(id, outline, holes);
+      Outline(id, m_patches[id].cells, outline, holes);
       if (outline.size() < 3) {
         continue;
       }
@@ -1180,15 +1187,205 @@ private:
     }
   }
 
-  // The outlines of a patch on plan: the outer one counter-clockwise, and its holes.
-  void Outline(int aPatch, std::vector<P2> &aOuter, std::vector<std::vector<P2>> &aHoles) {
+  // Whether something a person walks into is in a column, seen from a floor at a height. The steps of stairs are not.
+  bool IsSolid(int i, int j, double aZ) const {
+    const int64_t column = Key(i, j);
+    bool solid = false;
+    for (auto s = std::lower_bound(m_solids.begin(), m_solids.end(), column, [](const Solid &a, int64_t b) { return a.column < b; });
+         !solid && s != m_solids.end() && s->column == column; ++s) {
+      solid = s->high > aZ + kClimb + 0.03 && s->low < aZ + kTall;
+    }
+    const auto found = solid ? m_columns.find(column) : m_columns.end();
+    if (found != m_columns.end()) {
+      for (int n = found->second.first; n < found->second.first + found->second.second; ++n) {
+        if (m_cells[n].patch >= 0 && m_patches[m_cells[n].patch].used && std::fabs(m_cells[n].z - aZ) < kTall) {
+          return false;
+        }
+      }
+    }
+    return solid;
+  }
+
+  // The pieces of a floor where the middle of a person can be, the largest first. A piece that is cut off from the others, or
+  // from what is beside the floor, is joined to them by a narrower way when there is one.
+  std::vector<std::vector<int>> ClearOf(int aPatch) const {
+    const std::vector<int> &cells = m_patches[aPatch].cells;
+    std::unordered_map<int64_t, int> places; // the cell of each column, as its number in the patch
+    places.reserve(cells.size());
+    for (size_t n = 0; n < cells.size(); ++n) {
+      places[Key(m_cells[cells[n]].i, m_cells[cells[n]].j)] = static_cast<int>(n);
+    }
+    const auto beside = [&](int n, int di, int dj) {
+      const auto found = places.find(Key(m_cells[cells[n]].i + di, m_cells[cells[n]].j + dj));
+      return found == places.end() ? -1 : found->second;
+    };
+    std::vector<std::pair<int, int>> disc;
+    const int reach = (std::max)(1, static_cast<int>(std::lround(kClear / m_step)));
+    const double squeeze = kSqueeze / m_step;
+    for (int i = -reach; i <= reach; ++i) {
+      for (int j = -reach; j <= reach; ++j) {
+        if (i * i + j * j <= reach * reach) {
+          disc.push_back({i, j});
+        }
+      }
+    }
+    std::unordered_set<int64_t> looked;
+    std::vector<uint8_t> room(cells.size(), 2); // 0 beside something solid, 1 with room to squeeze past, 2 clear of it
+    for (size_t n = 0; n < cells.size(); ++n) {
+      const Cell &cell = m_cells[cells[n]];
+      bool edge = false;
+      for (const auto &side : kSides) {
+        edge = edge || beside(static_cast<int>(n), side[0], side[1]) < 0;
+      }
+      if (!edge) {
+        continue;
+      }
+      for (const auto &[di, dj] : disc) {
+        const int i = cell.i + di, j = cell.j + dj;
+        if (places.count(Key(i, j)) || !looked.insert(Key(i, j)).second || !IsSolid(i, j, cell.z)) {
+          continue;
+        }
+        for (const auto &[ei, ej] : disc) {
+          const auto found = places.find(Key(i + ei, j + ej));
+          if (found != places.end()) {
+            uint8_t &at = room[found->second];
+            at = (std::min)(at, static_cast<uint8_t>(ei * ei + ej * ej <= squeeze * squeeze ? 0 : 1));
+          }
+        }
+      }
+    }
+
+    std::vector<int> piece(cells.size(), -1);
+    std::vector<std::vector<int>> pieces;
+    const auto split = [&](double aLeast) {
+      std::fill(piece.begin(), piece.end(), -1);
+      pieces.clear();
+      for (size_t start = 0; start < cells.size(); ++start) {
+        if (room[start] != 2 || piece[start] != -1) {
+          continue;
+        }
+        std::vector<int> part{static_cast<int>(start)};
+        piece[start] = static_cast<int>(pieces.size());
+        for (size_t head = 0; head < part.size(); ++head) {
+          for (const auto &side : kSides) {
+            const int other = beside(part[head], side[0], side[1]);
+            if (other >= 0 && room[other] == 2 && piece[other] == -1) {
+              piece[other] = piece[start];
+              part.push_back(other);
+            }
+          }
+        }
+        if (part.size() * m_step * m_step < aLeast) {
+          for (const int n : part) {
+            piece[n] = -2;
+          }
+          continue;
+        }
+        pieces.push_back(std::move(part));
+      }
+      for (size_t n = 0; n < cells.size(); ++n) {
+        room[n] = piece[n] == -2 ? 1 : room[n];
+      }
+    };
+    split(kLeastPiece);
+    if (pieces.empty()) {
+      return {cells};
+    }
+
+    // Makes a way from some cells to the nearest one that is wanted.
+    const auto join = [&](const std::vector<int> &aFrom, const auto &aWanted) {
+      std::unordered_map<int, int> from;
+      std::vector<int> queue = aFrom;
+      for (const int n : queue) {
+        from[n] = -1;
+      }
+      for (size_t head = 0; head < queue.size(); ++head) {
+        const int n = queue[head];
+        if (aWanted(n)) {
+          for (int at = n; at >= 0; at = from[at]) {
+            for (int di = -2; di <= 2; ++di) {
+              for (int dj = -2; dj <= 2; ++dj) {
+                const int other = beside(at, di, dj);
+                if (other >= 0 && room[other] == 1) {
+                  room[other] = 3;
+                }
+              }
+            }
+          }
+          return n;
+        }
+        for (const auto &side : kSides) {
+          const int other = beside(n, side[0], side[1]);
+          if (other >= 0 && room[other] != 0 && from.emplace(other, n).second) {
+            queue.push_back(other);
+          }
+        }
+      }
+      return -1;
+    };
+    const size_t largest = std::max_element(pieces.begin(), pieces.end(), [](const auto &a, const auto &b) { return a.size() < b.size(); }) - pieces.begin();
+    std::vector<uint8_t> joined(pieces.size(), 0);
+    joined[largest] = 1;
+    std::vector<int> all = pieces[largest];
+    for (;;) {
+      const int reached = join(all, [&](int n) { return piece[n] >= 0 && !joined[piece[n]]; });
+      if (reached < 0) {
+        break;
+      }
+      joined[piece[reached]] = 1;
+      all.insert(all.end(), pieces[piece[reached]].begin(), pieces[piece[reached]].end());
+    }
+    for (const auto &[id, border] : BordersOf(aPatch)) {
+      if ((!m_patches[id].floor && !m_patches[id].used) || border.sides * m_step < kStepWide * 0.7) {
+        continue;
+      }
+      const int other = id;
+      const auto meets = [&](int n) {
+        const Cell &cell = m_cells[cells[n]];
+        return std::any_of(std::begin(cell.beside), std::end(cell.beside), [&](int c) { return c >= 0 && m_cells[c].patch == other; });
+      };
+      bool has = false;
+      for (size_t n = 0; !has && n < cells.size(); ++n) {
+        has = room[n] >= 2 && meets(static_cast<int>(n));
+      }
+      if (!has) {
+        join(all, meets);
+      }
+    }
+    for (uint8_t &at : room) {
+      at = at == 3 ? 2 : at;
+    }
+    split(0);
+    std::stable_sort(pieces.begin(), pieces.end(), [](const auto &a, const auto &b) { return a.size() > b.size(); });
+    std::vector<std::vector<int>> out;
+    for (const auto &part : pieces) {
+      if (!out.empty() && part.size() * m_step * m_step < kLeastPiece) {
+        break;
+      }
+      out.emplace_back();
+      for (const int n : part) {
+        out.back().push_back(cells[n]);
+      }
+    }
+    return out;
+  }
+
+  // The outlines of cells of a patch on plan: the outer one counter-clockwise, and its holes. Says of each hole whether more of
+  // the patch is in it.
+  void Outline(int aPatch, const std::vector<int> &aCells, std::vector<P2> &aOuter, std::vector<std::vector<P2>> &aHoles, std::vector<bool> *aClear = nullptr) {
+    std::unordered_set<int64_t> whole;
+    if (aClear) {
+      for (const int c : m_patches[aPatch].cells) {
+        whole.insert(Key(m_cells[c].i, m_cells[c].j));
+      }
+    }
     std::unordered_map<int64_t, int> own;
-    for (const int c : m_patches[aPatch].cells) {
+    for (const int c : aCells) {
       own[Key(m_cells[c].i, m_cells[c].j)] = c;
     }
     // Sides of cells with nothing beyond, from corner to corner, the patch on the left.
     std::multimap<std::pair<int, int>, std::pair<int, int>> sides;
-    for (const int c : m_patches[aPatch].cells) {
+    for (const int c : aCells) {
       const int i = m_cells[c].i, j = m_cells[c].j;
       if (!own.count(Key(i + 1, j))) {
         sides.insert({{i + 1, j}, {i + 1, j + 1}});
@@ -1209,6 +1406,7 @@ private:
       std::vector<P2> loop;
       auto at = start;
       std::pair<int, int> way{0, 0};
+      size_t clear = 0;
       do {
         auto [begin, end] = sides.equal_range(at);
         if (begin == end) {
@@ -1224,6 +1422,9 @@ private:
         }
         loop.push_back({static_cast<double>(at.first), static_cast<double>(at.second)});
         way = {pick->second.first - at.first, pick->second.second - at.second};
+        // The cell beyond a side is on its right.
+        clear += whole.count(Key(at.first + (way.first < 0 || way.second > 0 ? (way.first < 0 ? -1 : 0) : (way.second < 0 ? -1 : 0)),
+                                 at.second + (way.first > 0 || way.second < 0 ? -1 : 0)));
         at = pick->second;
         sides.erase(pick);
       } while (at != start);
@@ -1233,6 +1434,9 @@ private:
         aOuter = Straight(loop, aPatch, kOverlap);
       } else if (area < -kLeastHole) {
         aHoles.push_back(Straight(loop, aPatch, 0));
+        if (aClear) {
+          aClear->push_back(clear * 2 > loop.size());
+        }
       }
     }
   }
@@ -1367,11 +1571,21 @@ private:
   void MakeFloor(int aPatch) {
     Patch &patch = m_patches[aPatch];
     Measure(patch);
+    bool first = true;
+    for (const std::vector<int> &cells : ClearOf(aPatch)) {
+      AddFloor(aPatch, cells, first);
+      first = false;
+    }
+  }
+
+  void AddFloor(int aPatch, const std::vector<int> &aCells, bool aSlabs) {
+    const Patch &patch = m_patches[aPatch];
     std::vector<P2> outer;
     std::vector<std::vector<P2>> holes;
-    Outline(aPatch, outer, holes);
+    std::vector<bool> clear;
+    Outline(aPatch, aCells, outer, holes, &clear);
     const double area = AreaOf(outer);
-    if (outer.size() < 3 || area < kLeastFloor / 2) {
+    if (outer.size() < 3 || area < kLeastPiece / 2) {
       return;
     }
     Surface surface;
@@ -1379,7 +1593,8 @@ private:
     for (const P2 &p : outer) {
       surface.corners.push_back(World(p, patch.plane.At(p.u, p.v)));
     }
-    for (std::vector<P2> &hole : holes) {
+    for (size_t n = 0; n < holes.size(); ++n) {
+      const std::vector<P2> &hole = holes[n];
       if (hole.size() < 3) {
         continue;
       }
@@ -1388,8 +1603,11 @@ private:
         points.push_back(World(*it, patch.plane.At(it->u, it->v)));
       }
       surface.holes.push_back(std::move(points));
+      surface.holesClear.push_back(clear[n]);
     }
-    AddSlabs(surface, patch);
+    if (aSlabs) {
+      AddSlabs(surface, patch);
+    }
     m_floors.push_back(std::move(surface));
   }
 

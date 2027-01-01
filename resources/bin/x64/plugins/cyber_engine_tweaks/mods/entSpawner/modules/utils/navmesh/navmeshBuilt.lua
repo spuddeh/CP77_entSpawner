@@ -223,7 +223,7 @@ function navmeshBuilt.choose(surfaces, place, out)
                     item.area = item.area + part.area
                     for _, point in ipairs(part.points) do item.low, item.high = math.min(item.low, point.z), math.max(item.high, point.z) end
                     item.floors[#item.floors + 1] = { points = part.points, stairs = part.stairs, boxes = part.boxes, surface = part.stairs and STAIRS or builder.surfaceAround(part.points) }
-                    for _, hole in ipairs(part.holes) do item.cuts[#item.cuts + 1] = { points = hole, shrink = true } end
+                    for _, hole in ipairs(part.holes) do item.cuts[#item.cuts + 1] = { points = hole.points, shrink = hole.shrink } end
                 end
                 if not place.isRejected(item) then
                     out.items[#out.items + 1] = item

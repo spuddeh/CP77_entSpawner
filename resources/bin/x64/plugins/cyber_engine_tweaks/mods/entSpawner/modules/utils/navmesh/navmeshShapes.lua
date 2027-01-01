@@ -19,14 +19,24 @@ local COLLISION_GROUPS = { "Static", "Terrain" }
 ---@field others table[] Elements with no mesh that can be read.
 
 ---Gathers the meshes of some elements. Those of one build are read as one thing, so that its stairs meet its floors and its
----walls are in the way.
+---walls are in the way. A collision mesh is often one smooth ramp over the steps of a flight, so it is only read when there
+---is nothing else to read.
 ---@param elements table[]
 ---@return navmeshShapesJob
 function navmeshShapes.gather(elements)
     local job = { elements = elements, owners = {}, paths = {}, places = {}, others = {} }
     local paths, places = job.paths, job.places
+    local function partsOf(element, collision)
+        local kind = element.spawnable.modulePath
+        if kind == "collision/collider" or (kind == "collision/meshCollider") ~= collision then return {} end
+        return pick.partsOf(element.spawnable) or {}
+    end
+    local collision = true
     for _, element in ipairs(elements) do
-        local parts = element.spawnable.modulePath ~= "collision/collider" and pick.partsOf(element.spawnable) or {}
+        if #partsOf(element, false) > 0 then collision = false break end
+    end
+    for _, element in ipairs(elements) do
+        local parts = partsOf(element, collision)
         for _, part in ipairs(parts) do
             local place, scale = part.component:GetLocalToWorld(), part.scale
             paths[#paths + 1], job.owners[#job.owners + 1] = part.mesh, element
@@ -36,7 +46,7 @@ function navmeshShapes.gather(elements)
                 for _, value in ipairs({ axis[1].x * axis[2], axis[1].y * axis[2], axis[1].z * axis[2] }) do places[#places + 1] = value end
             end
         end
-        if #parts == 0 then job.others[#job.others + 1] = element end
+        if #parts == 0 and (collision or element.spawnable.modulePath ~= "collision/meshCollider") then job.others[#job.others + 1] = element end
     end
     return job
 end
@@ -103,7 +113,11 @@ function navmeshShapes.surfacesOf(values, at, origin)
     local function way() return { x = number(), y = number(), z = number() } end
     while at < #values do
         local surface = { stairs = number() == 1, area = number(), points = points(), holes = {}, boxes = {} }
-        for index = 1, number() do surface.holes[index] = points() end
+        for index = 1, number() do
+            -- One that keeps a person's width already is not pushed out again when it is built.
+            local clear = number() == 1
+            surface.holes[index] = { points = points(), shrink = not clear }
+        end
         for index = 1, number() do
             local middle, right, forward = point(), way(), way()
             local half = way()

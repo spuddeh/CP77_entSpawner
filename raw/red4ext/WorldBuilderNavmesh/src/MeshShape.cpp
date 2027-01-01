@@ -271,9 +271,9 @@ std::vector<float> Told(const std::vector<meshshape::Surface> &aSurfaces) {
       point(p);
     }
     add(static_cast<double>(surface.holes.size()));
-    for (const auto &hole : surface.holes) {
-      add(static_cast<double>(hole.size()));
-      for (const meshshape::Point &p : hole) {
+    for (size_t n = 0; n < surface.holes.size(); ++n) {
+      add(surface.holesClear[n]), add(static_cast<double>(surface.holes[n].size()));
+      for (const meshshape::Point &p : surface.holes[n]) {
         point(p);
       }
     }
