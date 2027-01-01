@@ -163,7 +163,49 @@ int main(int argc, char **argv) {
 
     Box(t, 2, 1, 0, 3, 2, 3);
     found = FindSurfaces(t);
+    int low = 0;
+    for (const Surface &s : found) {
+      low += std::fabs(s.corners[0].z - s_z - 0.2) < 0.05;
+    }
+    Expect("no floor inside a pillar", low, 1, 0);
     Expect("a pillar is a hole", found.empty() ? -1 : static_cast<double>(found.back().holes.size()), 1, 0);
+
+    for (const double thick : {0.02, 0.05, 0.1, 0.15, 0.3, 1.0}) {
+      t.clear();
+      Box(t, 0, 0, -0.2, 10, 4, 0);
+      Box(t, 6, 0, 0, 6 + thick, 4, 3);
+      found = FindSurfaces(t);
+      // A thick wall has a floor on top as well.
+      std::erase_if(found, [](const Surface &s) { return s.corners[0].z - s_z > 1; });
+      char name[64];
+      snprintf(name, sizeof name, "a room each side of a %.2f m wall, turned %.1f", thick, turn);
+      Expect(name, static_cast<double>(found.size()), 2, 0);
+      if (found.size() == 2) {
+        Expect(name, found[0].area, (4 - thick) * 4, 0.45);
+        Expect(name, found[1].area, 24, 0.45);
+      }
+    }
+    t.clear();
+    Box(t, 0, 0, -0.2, 10, 4, 0);
+    Box(t, 6, 0, 0, 6.1, 2.5, 3);
+    Expect("a wall with a way past it", static_cast<double>(FindSurfaces(t).size()), 1, 0);
+
+    // Walls on all sides of a room, with a ceiling that has only its top, as the floor over it.
+    t.clear();
+    Box(t, 0, 0, -0.2, 10, 10, 0);
+    Box(t, 3, 3, 0, 7, 3.1, 3);
+    Box(t, 3, 6.9, 0, 7, 7, 3);
+    Box(t, 3, 3.1, 0, 3.1, 6.9, 3);
+    Box(t, 6.9, 3.1, 0, 7, 6.9, 3);
+    for (const auto &[x, y] : {std::pair{3.0, 3.0}, {7.0, 3.0}, {7.0, 7.0}, {3.0, 3.0}, {7.0, 7.0}, {3.0, 7.0}}) {
+      Corner(t, x, y, 3.1);
+    }
+    found = FindSurfaces(t);
+    int level = 0;
+    for (const Surface &s : found) {
+      level += std::fabs(s.corners[0].z - s_z) < 0.05;
+    }
+    Expect("a closed room inside another", level, 2, 0);
 
     t.clear();
     Box(t, 0, 0, 0, 5, 2, 0.2);

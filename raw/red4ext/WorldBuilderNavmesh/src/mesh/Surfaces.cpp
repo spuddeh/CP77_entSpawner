@@ -133,6 +133,7 @@ public:
     MakeSmallSteps();
     // What is left is uneven, or made of narrow pieces nearly level with each other.
     GrowRest();
+    SplitFloors();
     for (size_t i = 0; i < m_patches.size(); ++i) {
       if (m_patches[i].floor) {
         MakeFloor(static_cast<int>(i));
@@ -1082,6 +1083,100 @@ private:
     m_borders.resize(m_patches.size());
     for (size_t i = first; i < m_patches.size(); ++i) {
       m_patches[i].floor = m_patches[i].room >= kRoom && SizeOf(m_patches[i]) >= kLeastFloor;
+    }
+  }
+
+  // Whether the walls round a cell all face away from it, as those of something closed do from inside it.
+  bool InsideSolid(const Cell &aCell) const {
+    const double u = U(aCell.i), v = V(aCell.j), z = aCell.z + kTall / 2;
+    for (const auto &side : kSides) {
+      double nearest = 1e30;
+      bool away = false;
+      for (const Triangle &t : m_triangles) {
+        const double along = side[0] * t.nu + side[1] * t.nv;
+        if (std::fabs(along) < 1e-6) {
+          continue;
+        }
+        const double far = ((t.p[0].u - u) * t.nu + (t.p[0].v - v) * t.nv + (t.z[0] - z) * t.nz) / along;
+        if (far < 0 || far > nearest + 1e-3) {
+          continue;
+        }
+        const double at[3] = {u + side[0] * far, v + side[1] * far, z};
+        bool in = true;
+        for (int c = 0; in && c < 3; ++c) {
+          const int d = (c + 1) % 3;
+          const double eu = t.p[d].u - t.p[c].u, ev = t.p[d].v - t.p[c].v, ez = t.z[d] - t.z[c];
+          const double pu = at[0] - t.p[c].u, pv = at[1] - t.p[c].v, pz = at[2] - t.z[c];
+          in = (ev * pz - ez * pv) * t.nu + (ez * pu - eu * pz) * t.nv + (eu * pv - ev * pu) * t.nz >= -1e-9;
+        }
+        if (in) {
+          // With both sides of a wall there, the one that faces the cell counts.
+          away = along > 0 && (away || far < nearest - 1e-3);
+          nearest = (std::min)(nearest, far);
+        }
+      }
+      if (!away) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  // Cells are joined across the sides of a wall, so one patch can have the floors of several rooms. Each gets its own.
+  void SplitFloors() {
+    const size_t count = m_patches.size();
+    for (size_t id = 0; id < count; ++id) {
+      if (!m_patches[id].floor) {
+        continue;
+      }
+      std::unordered_map<int64_t, std::vector<int>> left;
+      for (const int c : m_patches[id].cells) {
+        left[Key(m_cells[c].i, m_cells[c].j)].push_back(c);
+      }
+      std::vector<std::vector<int>> parts;
+      for (const int start : m_patches[id].cells) {
+        const auto first = left.find(Key(m_cells[start].i, m_cells[start].j));
+        if (first == left.end()) {
+          continue;
+        }
+        std::vector<int> part = std::move(first->second);
+        left.erase(first);
+        for (size_t head = 0; head < part.size(); ++head) {
+          for (const auto &side : kSides) {
+            const auto beside = left.find(Key(m_cells[part[head]].i + side[0], m_cells[part[head]].j + side[1]));
+            if (beside != left.end()) {
+              part.insert(part.end(), beside->second.begin(), beside->second.end());
+              left.erase(beside);
+            }
+          }
+        }
+        parts.push_back(std::move(part));
+      }
+      if (parts.size() < 2) {
+        continue;
+      }
+      std::stable_sort(parts.begin(), parts.end(), [](const auto &a, const auto &b) { return a.size() > b.size(); });
+      m_patches[id].cells = std::move(parts[0]);
+      for (size_t n = 1; n < parts.size(); ++n) {
+        Patch patch;
+        patch.loose = m_patches[id].loose;
+        patch.cells = std::move(parts[n]);
+        if (SizeOf(patch) < kLeastFloor) {
+          break;
+        }
+        Measure(patch);
+        double u = 0, v = 0;
+        for (const int c : patch.cells) {
+          u += U(m_cells[c].i) / patch.cells.size(), v += V(m_cells[c].j) / patch.cells.size();
+        }
+        const auto off = [&](int c) { return std::hypot(U(m_cells[c].i) - u, V(m_cells[c].j) - v); };
+        const int middle = *std::min_element(patch.cells.begin(), patch.cells.end(), [&](int a, int b) { return off(a) < off(b); });
+        patch.floor = patch.room >= kRoom && !InsideSolid(m_cells[middle]);
+        for (const int c : patch.cells) {
+          m_cells[c].patch = static_cast<int>(m_patches.size());
+        }
+        m_patches.push_back(std::move(patch));
+      }
     }
   }
 
