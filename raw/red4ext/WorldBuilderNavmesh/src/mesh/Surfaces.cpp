@@ -32,7 +32,7 @@ constexpr double kBump = 0.1;
 constexpr double kStrip = 0.11;
 // The middle of a person stays this far from what is solid, and this far where the way is narrow.
 constexpr double kClear = 0.3, kSqueeze = 0.15;
-// A piece of floor smaller than this is left out when it is cut off by that.
+// A piece of floor smaller than this gets no way made to it when it is cut off by that.
 constexpr double kLeastPiece = 0.1;
 constexpr double kGap = 0.15;
 constexpr double kJoin = 0.035;
@@ -1359,7 +1359,7 @@ private:
     std::stable_sort(pieces.begin(), pieces.end(), [](const auto &a, const auto &b) { return a.size() > b.size(); });
     std::vector<std::vector<int>> out;
     for (const auto &part : pieces) {
-      if (!out.empty() && part.size() * m_step * m_step < kLeastPiece) {
+      if (!out.empty() && part.size() * m_step * m_step < kLeastFloor) {
         break;
       }
       out.emplace_back();
